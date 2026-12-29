@@ -4,7 +4,7 @@ import { t } from '../text';
 import { message, type Action } from '../ui/message.svelte';
 import { session } from '../session.svelte';
 import { detailsOf, type Photo } from './api';
-import { archive, isOtherNumber, most, send, type Change, type Outcome, type Refusal, type Step, type Which } from './changes';
+import { archive, isOtherNumber, leaves, most, send, takeBack, type Change, type Outcome, type Refusal, type Step, type Which } from './changes';
 import { refreshLists, type PhotoList } from './list.svelte';
 import { refusalWords } from './refusals';
 
@@ -43,13 +43,14 @@ const working = (done: number, all: number) => message.work(t.done.working(done,
  * Without words for it, only problems are said.
  */
 export async function act(
-  list: PhotoList, target: Target, changes: Change[], said?: (photos: string) => string, ...more: Action[]
+  list: PhotoList, target: Target, changes: Change[], said?: (photos: string, along: number) => string, ...more: Action[]
 ): Promise<boolean> {
   const which = target.which();
   if (tooMany(which)) return false;
   const months = new Set<string>();
-  const undo: Step[] = [];
+  const undo: Back[] = [];
   let changed = 0;
+  let along = 0;
   const refused = new Map<string, Refusal>();
   let refusals = 0;
   try {
@@ -58,8 +59,10 @@ export async function act(
       changed = Math.max(changed, outcome.changed);
       refusals = Math.max(refusals, outcome.refused_total);
       for (const { id, reason } of outcome.refused) refused.set(id, reason);
+      along += outcome.along ?? 0;
       undo.unshift(...(outcome.undo ?? []));
-      if (outcome.changed && ('trash' in change || 'restore' in change)) target.leave?.();
+      if (outcome.id && outcome.changed) undo.unshift({ entry: outcome.id, photos: outcome.changed });
+      if (outcome.changed && leaves(change, list.question)) target.leave?.();
       for (const month of list.show(change, (id) => target.has(id) && !refused.has(id))) months.add(month);
     }
   } catch (error) {
@@ -70,24 +73,27 @@ export async function act(
   void refreshLists([...months]);
 
   const words: string[] = [];
-  if (changed && said) words.push(said(t.photos.count(changed)));
+  if (changed && said) words.push(said(t.photos.count(changed), along));
   if (refusals) words.push(refusalWords([...refused.values()], refusals));
   if (!changed && !refusals && said) words.push(t.done.nothing);
-  const back = undo.length ? [{ label: t.common.undo, run: () => void takeBack(undo, [...months]).then(target.back) }] : [];
+  const back = undo.length ? [{ label: t.common.undo, run: () => void goBack(undo, [...months]).then(target.back) }] : [];
   if (words.length) message.say(words.join('. ').replace('..', '.'), ...(changed ? [...more, ...back] : []));
   return true;
 }
 
-async function takeBack(steps: Step[], months: string[]) {
+/** One thing that leads back. An entry of the log is undone as a whole. */
+type Back = Step | { entry: string; photos: number };
+
+async function goBack(steps: Back[], months: string[]) {
   // There can be a step for each photo, for example if all had other dates.
-  const sizes = steps.map((step) => ('photos' in step ? step.photos.length : step.expected));
+  const sizes = steps.map((step) => ('entry' in step ? step.photos : 'photos' in step ? step.photos.length : step.expected));
   const all = sizes.reduce((sum, size) => sum + size, 0);
   const started = Date.now();
   let before = 0;
   try {
     let complete = true;
     for (const [index, step] of steps.entries()) {
-      const outcome = await send(step, (done) => working(before + done, all));
+      const outcome = 'entry' in step ? await takeBack(step.entry) : await send(step, (done) => working(before + done, all));
       complete = !outcome.refused_total && complete;
       before += sizes[index];
       if (Date.now() - started > 700) working(before, all);

@@ -1,6 +1,6 @@
 <!-- What a change needs to know first, in a dialog of its own. -->
 <script lang="ts" module>
-  export type Question = 'album' | 'tags' | 'date' | 'place';
+  export type Question = 'album' | 'tags' | 'date' | 'place' | 'folder' | 'name';
 
   /** The same for each of these dialogs */
   export type Asked = {
@@ -20,12 +20,14 @@
   import type { Photo } from './api';
   import DateDialog from './DateDialog.svelte';
   import type { PhotoList } from './list.svelte';
+  import MoveDialog from './MoveDialog.svelte';
+  import NameDialog from './NameDialog.svelte';
   import PlaceDialog from './PlaceDialog.svelte';
   import TagDialog from './TagDialog.svelte';
 
   let { question, ...asked }: Asked & { question: Question } = $props();
 
-  const dialogs = { album: AlbumDialog, tags: TagDialog, date: DateDialog, place: PlaceDialog };
+  const dialogs = { album: AlbumDialog, tags: TagDialog, date: DateDialog, place: PlaceDialog, folder: MoveDialog, name: NameDialog };
   const Dialog = $derived(dialogs[question]);
 </script>
 

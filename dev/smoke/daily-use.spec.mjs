@@ -1,5 +1,5 @@
 import { expect, test as plain } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { networkInterfaces } from 'node:os';
 
@@ -14,7 +14,8 @@ const test = plain.extend({
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => {
-      if (message.type() === 'error') errors.push(`${message.text()} ${message.location().url}`);
+      // The gallery first asks what is in a folder that is to go to the trash, and the answer to that is an error.
+      if (message.type() === 'error' && !/ 409 .*\/trash$/.test(`${message.text()} ${message.location().url}`)) errors.push(`${message.text()} ${message.location().url}`);
     });
     await page.goto(patterns);
     await page.getByLabel('Username', { exact: true }).fill('dev.admin');
@@ -354,6 +355,18 @@ test('put photos on a map, and open them there', async ({ page }, testInfo) => {
   await expect(page.getByRole('link', { name: 'Honolulu', exact: true })).toHaveCount(0);
 });
 
+/** Takes a folder of the server out of the gallery again, if it is there. */
+async function removeSource(page, name) {
+  const folder = page.getByRole('listitem', { name });
+  await page.goto('/settings/folders');
+  await expect(button(page, 'Add a folder')).toBeVisible();
+  await expect(page.getByText('Loading…')).toHaveCount(0);
+  if (await folder.count() === 0) return;
+  await folder.getByRole('button', { name: 'Remove', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(folder).toHaveCount(0);
+}
+
 test('add a folder of the server, leave a part of it out, and let it in again', async ({ page }, testInfo) => {
   // The invented library has a beach as well.
   const { memberships } = await (await page.request.get('/api/v1/auth/session')).json();
@@ -373,17 +386,7 @@ test('add a folder of the server, leave a part of it out, and let it in again', 
     await expect(folder.getByRole('checkbox', { name: 'Work', exact: true })).toBeVisible();
   };
 
-  const remove = async () => {
-    await page.goto('/settings/folders');
-    await expect(button(page, 'Add a folder')).toBeVisible();
-    await expect(page.getByText('Loading…')).toHaveCount(0);
-    if (await folder.count() === 0) return;
-    await folder.getByRole('button', { name: 'Remove', exact: true }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
-    await expect(folder).toHaveCount(0);
-  };
-
-  await remove(); // An interrupted run may have left it there.
+  await removeSource(page, 'Family'); // An interrupted run may have left it there.
   await button(page, 'Add a folder').click();
   await button(page, 'Family').click();
   await button(page, 'Add “Family”').click();
@@ -448,8 +451,129 @@ test('add a folder of the server, leave a part of it out, and let it in again', 
   await expect(page.getByText('The folders are saved.')).toBeVisible();
   await found(names.without);
 
-  await remove();
+  await removeSource(page, 'Family');
   await found([]);
+});
+
+test('make a folder, move folders and photos, and take everything back', async ({ page }, testInfo) => {
+  const place = new URL('../../var/dev/photos/Garden/', import.meta.url);
+  const there = () => readdirSync(place, { recursive: true }).filter((path) => !path.startsWith('.')).sort();
+  const before = ['Flowers', 'Flowers/list.txt', 'Flowers/rose.png', 'Flowers/rose.png.xmp'];
+  await removeSource(page, 'Garden');
+  // An interrupted run may have left the files anywhere.
+  if (there().join() !== before.join()) {
+    const rose = readFileSync(new URL('../../var/dev/fixtures/rose.png', import.meta.url));
+    for (const name of readdirSync(place)) rmSync(new URL(encodeURIComponent(name), place), { recursive: true });
+    mkdirSync(new URL('Flowers/', place), { mode: 0o700 });
+    writeFileSync(new URL('Flowers/rose.png', place), rose);
+    writeFileSync(new URL('Flowers/rose.png.xmp', place), 'what another program says about the rose');
+    writeFileSync(new URL('Flowers/list.txt', place), 'water the roses');
+  }
+
+  const source = page.getByRole('listitem', { name: 'Garden' });
+  await button(page, 'Add a folder').click();
+  await button(page, 'Garden').click();
+  await button(page, 'Add “Garden”').click();
+  await expect(source.getByText('One photo', { exact: true })).toBeVisible({ timeout: 90_000 });
+  await source.getByText('What the gallery may do here').click();
+  await source.getByRole('radio', { name: 'Change files too' }).click();
+  await button(page, 'Let it change files').click();
+  await expect(source.getByText('The gallery may change files in this folder now.')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('allowed.png'), fullPage: true });
+
+  const summer = `Summer on ${testInfo.project.name}`;
+  const main = page.getByRole('main');
+  const dialog = page.getByRole('dialog');
+  const heading = (name) => expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+  const choose = async (entry) => {
+    await button(page, 'More').click();
+    await button(page, entry).click();
+  };
+  const openGarden = async () => {
+    await page.goto('/folders');
+    const garden = main.getByRole('link', { name: /^Garden/ });
+    await expect(garden.or(main.getByRole('link', { name: /^Flowers/ })).first()).toBeVisible();
+    if (await garden.count()) await garden.click(); // If there is only this one, its page opens at once.
+    await heading('Garden');
+  };
+
+  await openGarden();
+  await choose('New folder');
+  await dialog.getByLabel('Name', { exact: true }).fill(summer);
+  await button(page, 'Create').click();
+  await says(page, `Folder “${summer}” created`);
+  await heading(summer);
+  await expect(page.getByText('There is no photo here yet')).toBeVisible();
+
+  await openGarden();
+  await main.getByRole('link', { name: /^Flowers/ }).click();
+  await choose('Move');
+  await dialog.getByRole('button', { name: summer, exact: true }).click();
+  await page.screenshot({ path: testInfo.outputPath('move.png') });
+  await button(page, `Move to “${summer}”`).click();
+  await says(page, `“Flowers” is now in “${summer}”`);
+  await choose('Rename');
+  await dialog.getByLabel('Name', { exact: true }).fill('Roses');
+  await dialog.getByRole('button', { name: 'Rename', exact: true }).click();
+  await says(page, '“Flowers” is now called “Roses”');
+  await heading('Roses');
+  await picturesOf(tiles(page).first().locator('img'));
+  await fits(page);
+  const roses = (...names) => [summer, `${summer}/Roses`, ...names.map((name) => `${summer}/Roses/${name}`)];
+  expect(there()).toEqual(roses('list.txt', 'rose.png', 'rose.png.xmp'));
+
+  // What another program has written about the photo goes wherever the photo goes.
+  await tiles(page).first().click();
+  const viewer = page.getByRole('dialog', { name: 'Photo', exact: true });
+  await viewer.getByRole('button', { name: 'Details', exact: true }).click();
+  await viewer.getByRole('button', { name: 'Rename the file', exact: true }).click();
+  const rename = page.getByRole('dialog', { name: 'Rename “rose.png”', exact: true });
+  await rename.getByLabel('Name', { exact: true }).fill('Red rose');
+  await rename.getByRole('button', { name: 'Rename', exact: true }).click();
+  await says(page, 'The file is now called “Red rose.png”');
+  const renamed = roses('Red rose.png', 'Red rose.png.xmp', 'list.txt');
+  expect(there()).toEqual(renamed);
+  await viewer.getByRole('button', { name: 'Move to another folder', exact: true }).click();
+  const move = page.getByRole('dialog', { name: 'Move 1 photo', exact: true });
+  await move.getByRole('button', { name: 'Garden', exact: true }).click();
+  await page.screenshot({ path: testInfo.outputPath('move-photo.png') });
+  await move.getByRole('button', { name: 'Move to “Garden”', exact: true }).click();
+  await says(page, '1 photo moved to “Garden”, together with 1 other file');
+  expect(there()).toEqual(['Red rose.png', 'Red rose.png.xmp', ...roses('list.txt')]);
+  await button(page, 'Undo').click();
+  await says(page, 'Everything is as it was before.');
+  expect(there()).toEqual(renamed);
+
+  await openGarden();
+  await main.getByRole('link', { name: new RegExp(`^${summer}`) }).click();
+  await choose('Move to the trash');
+  await expect(dialog.getByText(/^With it go 1 photo and 1 folder, for everybody\./)).toBeVisible();
+  await expect(dialog.getByText(/^2 other files go along\./)).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('trash.png') });
+  await dialog.getByRole('button', { name: 'Move to the trash', exact: true }).click();
+  await says(page, `“${summer}” is in the trash`);
+  await heading('Garden');
+  expect(there()).toEqual([]);
+  await button(page, 'Undo').click();
+  await says(page, 'Everything is as it was before.');
+  await heading(summer);
+  await main.getByRole('link', { name: /^Roses/ }).click();
+  await expect(tiles(page)).toHaveCount(1);
+
+  await page.goto('/folders/changes');
+  await expect(main.getByText('Undone').first()).toBeVisible();
+  for (const said of ['The file is now called “Red rose”', '“Flowers” is now called “Roses”', `“Flowers” is now in “${summer}”`, `Folder “${summer}” created`]) {
+    const entry = main.getByRole('listitem').filter({ hasText: said }).first();
+    await entry.getByRole('button', { name: `Undo: ${said}`, exact: true }).click();
+    await expect(entry.getByText('Undone', { exact: true })).toBeVisible();
+  }
+  await page.screenshot({ path: testInfo.outputPath('changes.png') });
+  await fits(page);
+  expect(there()).toEqual(before);
+  await openGarden();
+  await main.getByRole('link', { name: /^Flowers/ }).click();
+  await expect(tiles(page)).toHaveCount(1);
+  await removeSource(page, 'Garden');
 });
 
 /** A server that answers like a model behind the interface of OpenAI. It sees nothing, but it knows what it is asked. */

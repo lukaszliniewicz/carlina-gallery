@@ -8,6 +8,7 @@
   import { session } from '../session.svelte';
   import { locale, t } from '../text';
   import Icon, { type IconName } from '../ui/Icon.svelte';
+  import Menu from '../ui/Menu.svelte';
   import { message } from '../ui/message.svelte';
   import { act, download } from './actions';
   import Asking, { type Question } from './Asking.svelte';
@@ -33,7 +34,6 @@
   let asking = $state<Question>();
   let describing = $state(false);
   let busy = $state(false);
-  let more = $state<HTMLElement>();
 
   const roles = $derived((session.current?.memberships ?? []).map(({ role }) => role));
   const mayChange = $derived(roles.some((role) => role !== 'viewer'));
@@ -94,6 +94,7 @@
       { icon: 'download', name: t.actions.download, title: t.actions.downloadLong, run: save },
       { icon: 'date', name: t.actions.date, title: t.actions.dateLong, run: () => (asking = 'date'), when: mayChange, rare: Boolean(mine) },
       { icon: 'place', name: t.actions.place, title: t.actions.placeLong, run: () => (asking = 'place'), when: session.mayPlace(), rare: Boolean(mine) },
+      { icon: 'folder', name: t.actions.folder, title: t.actions.folderLong, run: () => (asking = 'folder'), when: mayChange && Boolean(session.config?.manage_files), rare: true },
       { icon: 'words', name: t.actions.describe, title: t.actions.describeLong, run: () => (describing = true), when: mayChange && !trashed, rare: true },
       ...(mine ? [
         { icon: 'remove', name: t.actions.takeOut, title: t.actions.takeOutLong, run: () => takeOut(mine) },
@@ -107,11 +108,6 @@
       { icon: 'trash', name: t.actions.trash, title: t.actions.trashLong, run: trash, when: mayChange, rare: Boolean(mine) }
     ] satisfies Button[])
   ] satisfies Button[] as Button[]).filter(({ when = true }) => when));
-
-  function start(action: () => void) {
-    more?.hidePopover();
-    action();
-  }
 
   function end() {
     if (placing) placing = false;
@@ -172,11 +168,7 @@
       </div>
     {/if}
   </div>
-  <div id="more-actions" popover bind:this={more}>
-    {#each buttons.filter(({ rare }) => rare) as { icon, title, run: action } (icon)}
-      <button type="button" disabled={busy} onclick={() => start(action)}><Icon name={icon} />{title}</button>
-    {/each}
-  </div>
+  <div class="at-the-bottom"><Menu id="more-actions" entries={buttons.filter(({ rare }) => rare)} disabled={busy} /></div>
 {/if}
 {#if describing}
   <Start
@@ -191,7 +183,11 @@
 {#if asking}
   <Asking
     question={asking} {list} target={chosen} count={chosen.count} photos={chosen.known()}
-    onclose={() => (asking = undefined)}
+    onclose={(done) => {
+      // They can be in a folder that this page does not show.
+      if (done && asking === 'folder') chosen.clear();
+      asking = undefined;
+    }}
   />
 {/if}
 
@@ -259,25 +255,6 @@
     gap: 2px;
   }
 
-  [popover] {
-    position: fixed;
-    inset: calc(var(--bar) - 4px) 16px auto auto;
-    width: 268px;
-    margin: 0;
-    padding: 8px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    color: var(--ink);
-    background: var(--ground);
-    box-shadow: var(--shade);
-  }
-
-  [popover] button {
-    justify-content: start;
-    width: 100%;
-    gap: 12px;
-  }
-
   @media (max-width: 1380px) {
     .actions button:not(.wordy) {
       padding: 0;
@@ -313,7 +290,7 @@
     }
 
     .actions button {
-      flex: 1;
+      flex: auto;
       min-width: 0;
       min-height: 62px;
     }
@@ -331,10 +308,6 @@
     .wordy span {
       overflow: hidden;
       text-overflow: ellipsis;
-    }
-
-    [popover] {
-      inset: auto 8px calc(70px + env(safe-area-inset-bottom)) auto;
     }
   }
 </style>

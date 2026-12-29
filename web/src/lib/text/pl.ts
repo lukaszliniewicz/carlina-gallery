@@ -1,5 +1,5 @@
 import type { Text } from './en';
-import { faces, many, number, photos as count } from './pl-count';
+import { faces, files, many, number, photos as count } from './pl-count';
 import { polishSettingsTexts } from './pl-settings';
 
 /**
@@ -124,6 +124,7 @@ export const pl: Text = {
     change: 'Zmień',
     changeDate: 'Zmień datę',
     changePlace: 'Zmień miejsce',
+    changeName: 'Zmień nazwę pliku',
     changeTags: 'Zmień tagi',
     addTags: 'Dodaj tagi',
     noPlace: 'Bez miejsca',
@@ -311,7 +312,7 @@ export const pl: Text = {
       originals: 'Pobierać oryginały',
       organise: 'Zmieniać ulubione, oceny, podpisy, tagi i albumy',
       correct: 'Zmieniać daty i miejsca',
-      files: 'Przesyłać zdjęcia, przenosić je do kosza i przywracać',
+      files: 'Przesyłać i przenosić zdjęcia, zmieniać nazwy plików, przenosić je do kosza i przywracać',
       taglist: 'Tworzyć i łączyć tagi oraz zmieniać ich nazwy',
       describe: 'Opisywać zdjęcia, które na to czekają',
       queue: 'Wybierać zdjęcia do opisania',
@@ -564,6 +565,54 @@ export const pl: Text = {
     leavesSoon: (folder) => `Zdjęcia z folderu „${folder}” za chwilę znikną z galerii`
   },
 
+  files: {
+    newFolder: 'Nowy folder',
+    newFolderIn: (folder) => `Nowy folder w „${folder}”`,
+    create: 'Utwórz',
+    name: 'Nazwa',
+    noSlash: 'W nazwie nie może być ukośnika.',
+    badName: 'Taka nazwa nie jest możliwa. Spróbuj innej.',
+    rename: 'Zmień nazwę',
+    renameTitle: (name) => `Zmień nazwę „${name}”`,
+    move: 'Przenieś',
+    moveTitle: (folder) => `Przenieś „${folder}”`,
+    movePhotos: (photos) => `Przenieś ${photos}`,
+    moveTo: (folder) => `Przenieś do „${folder}”`,
+    onDisk: 'To zmienia sam folder, więc tak samo zobaczy go każdy inny program.',
+    belongs: 'Pliki RAW, filmy zdjęć Live Photo i pliki z poprawkami pozostają przy swoim zdjęciu.',
+    number: 'Dodaj numer, jeśli nazwa jest zajęta',
+    numberHelp: 'W przeciwnym razie takie zdjęcie zostaje na swoim miejscu.',
+    created: (folder) => `Utworzono folder „${folder}”`,
+    renamed: (old, now) => `„${old}” nazywa się teraz „${now}”`,
+    movedFolder: (folder, to) => `„${folder}” jest teraz w „${to}”`,
+    trashed: (folder) => `Folder „${folder}” jest w koszu`,
+    trashTitle: (folder) => `Przenieść „${folder}” do kosza?`,
+    trashHelp: (photos, folders) =>
+      photos || folders
+        ? `Razem z nim trafią tam, u wszystkich: ${[photos && count(photos), folders && many('folder', 'foldery', 'folderów')(folders)].filter(Boolean).join(' i ')}. Zdjęcia można przywrócić z kosza.`
+        : 'Nie ma w nim zdjęć.',
+    trashOthers: (others) =>
+      `Trafią tam też inne pliki: ${number(others)}. Galeria ich nie pokazuje, więc wrócą tylko wtedy, gdy to cofniesz. Można to zrobić także później, w części „Co się zmieniło”.`,
+    looking: 'Sprawdzam, co w nim jest…',
+    otherContents: 'W międzyczasie coś się w tym folderze zmieniło. Spójrz jeszcze raz na liczby.',
+    empty: 'Nie ma tu jeszcze żadnego zdjęcia',
+    emptyHelp: 'Prześlij zdjęcia do tego folderu albo przenieś je tu z innego.',
+    history: 'Co się zmieniło',
+    nothing: 'Nie zmieniono jeszcze żadnego pliku ani folderu.',
+    problems: {
+      name_taken: 'Coś o tej nazwie już istnieje.',
+      chosen_folder: 'Ten folder wybrano dla galerii, więc jego nazwa i miejsce się nie zmieniają.',
+      used_elsewhere: 'Ten folder albo folder w nim pokazuje też inna biblioteka. Straciłaby swoje zdjęcia.',
+      inside_itself: 'Folder nie może trafić do samego siebie.',
+      left_out: 'Reguły folderu pokazywałyby wtedy inne zdjęcia niż dotąd. Najpierw zmień je w ustawieniach, w części „Foldery ze zdjęciami”.',
+      busy: 'Pliki w tym folderze są właśnie przenoszone. Spróbuj ponownie, gdy to się skończy.',
+      too_many_photos: 'Jest w nim zbyt wiele zdjęć. Przenieś do kosza po kolei foldery, które w nim są.',
+      other_drive: 'Galeria przenosi pliki tylko w obrębie jednego wybranego folderu.',
+      changed_since: 'Od tamtej pory coś się zmieniło, więc nie można tego cofnąć.',
+      not_allowed: 'Mogą to zrobić tylko właściciele i zarządzający biblioteką.'
+    }
+  },
+
   folderChoice: {
     title: 'Wybierz foldery',
     what: 'Do czego wybierasz foldery',
@@ -786,6 +835,8 @@ export const pl: Text = {
     dateLong: 'Zmień datę',
     place: 'Miejsce',
     placeLong: 'Zmień miejsce',
+    folder: 'Folder',
+    folderLong: 'Przenieś do innego folderu',
     describe: 'Opisz',
     describeLong: 'Niech opisze je model',
     trash: 'Kosz',
@@ -813,6 +864,8 @@ export const pl: Text = {
     landmarks: (photos) => `Zmieniono znane miejsca: ${photos}`,
     date: (photos) => `Zmieniono datę: ${photos}`,
     place: (photos) => `Zmieniono miejsce: ${photos}`,
+    move: (photos, folder, along) => `Przeniesiono do folderu „${folder}”: ${photos}${along ? `, a oprócz tego ${files(along)}` : ''}`,
+    rename: (name) => `Plik nazywa się teraz „${name}”`,
     trash: (photos) => `Przeniesiono do kosza: ${photos}`,
     restore: (photos) => `Przywrócono: ${photos}`,
     cover: 'Album ma nową okładkę.',
@@ -842,7 +895,14 @@ export const pl: Text = {
       read_only: (photos) => `Nie przeniesiono: ${photos}. Galeria może tylko czytać ten folder.`,
       not_in_trash: (photos) => `Nie przywrócono: ${photos}. Tych plików nie ma już w koszu ich folderu.`,
       busy: (photos) => `Teraz nie można zmienić: ${photos}. Pliki są jeszcze przenoszone.`,
-      changed_since: (photos) => `Zmienione od tamtej pory jeszcze raz: ${photos}. To pozostaje.`
+      changed_since: (photos) => `Zmienione od tamtej pory jeszcze raz: ${photos}. To pozostaje.`,
+      taken: (photos) => `Bez zmian: ${photos}. Plik o tej samej nazwie już tam jest.`,
+      other_drive: (photos) => `Nie przeniesiono: ${photos}. Galeria przenosi pliki tylko w obrębie jednego wybranego folderu.`,
+      left_out: (photos) => `Bez zmian: ${photos}. Z nową nazwą lub w nowym miejscu reguły folderu pominęłyby te pliki.`,
+      changed: (photos) => `Bez zmian: ${photos}. Ktoś właśnie zmienił lub przeniósł te pliki.`,
+      away: (photos) => `Bez zmian: ${photos}. Folderu teraz nie ma, może jego dysk nie jest podłączony.`,
+      disk_full: (photos) => `Nie przeniesiono: ${photos}. Dysk jest pełny.`,
+      not_permitted: (photos) => `Bez zmian: ${photos}. Galeria działa jako użytkownik, który nie może zmieniać tych plików.`
     }
   },
 

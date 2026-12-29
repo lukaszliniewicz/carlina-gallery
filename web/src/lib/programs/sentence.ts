@@ -1,10 +1,16 @@
 import { t } from '../text';
 import type { Deed } from './api';
 
-/** What a program has done, in the words that a person reads after doing the same. */
+/** What has been done, in the words that a person reads after doing the same. */
 export function sentence(deed: Deed): string {
   if (deed.about === 'setting') return t.programs.setting[deed.change.of](deed.change.name, deed.change.what);
   if (deed.about === 'person' && !deed.change.name) return t.programs.nameless;
+  if (deed.about === 'folder') {
+    const { what, name, to = '' } = deed.change;
+    if (what === 'renamed') return t.files.renamed(name, to);
+    if (what === 'moved') return t.files.movedFolder(name, to);
+    return what === 'created' ? t.files.created(name) : t.files.trashed(name);
+  }
   if (deed.about !== 'photos') return t.programs.deed(deed.about, deed.change.what, deed.change.name);
   const { change, names } = deed;
   const photos = t.photos.count(deed.photos);
@@ -18,5 +24,7 @@ export function sentence(deed: Deed): string {
   if ('caption' in change) return t.done.caption(photos);
   if ('text' in change) return t.done.text(photos);
   if ('landmarks' in change) return t.done.landmarks(photos);
+  if ('move' in change) return t.done.move(photos, names[change.move.to] ?? t.picker.folder, 0);
+  if ('rename' in change) return t.done.rename(change.rename.name);
   return 'trash' in change ? t.done.trash(photos) : t.done.restore(photos);
 }

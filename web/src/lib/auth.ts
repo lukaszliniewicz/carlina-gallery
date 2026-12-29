@@ -60,6 +60,8 @@ export type PublicConfig = {
   search_results_enabled: boolean;
   /** The gallery looks for faces. */
   people?: boolean;
+  /** There is a folder whose files the gallery may change. */
+  manage_files?: boolean;
 };
 
 export type LibraryMember = {
@@ -343,10 +345,10 @@ export async function request(fetcher: Fetcher, input: RequestInfo | URL, init: 
     let message = `Request failed (${response.status})`;
     let details: Record<string, unknown> = {};
     try {
-      const payload = (await response.json()) as { error?: Record<string, unknown> };
-      details = payload.error ?? {};
-      if (typeof payload.error?.code === 'string') code = payload.error.code;
-      if (typeof payload.error?.message === 'string') message = payload.error.message;
+      const { error, ...rest } = (await response.json()) as { error?: Record<string, unknown> };
+      details = { ...rest, ...error };
+      if (typeof error?.code === 'string') code = error.code;
+      if (typeof error?.message === 'string') message = error.message;
     } catch {
       // Keep the bounded generic error for a non-JSON proxy response.
     }

@@ -123,8 +123,10 @@
     <div>
       <dt><Icon name="file" /><span class="sr-only">{t.photo.file}</span></dt>
       <dd>{photo.name}</dd>
+      {#if may?.files}<dd class="fix"><button type="button" aria-label={t.photo.changeName} onclick={() => onask('name')}>{t.photo.change}</button></dd>{/if}
       <dd>{measures(photo, details?.file.size)}</dd>
       {#if details?.file.folder}<dd>{#if details.file.source}{`${details.file.source}, `}{/if}<a href="/folders/{details.file.folder.id}">{details.file.folder.path}</a></dd>{/if}
+      {#if may?.files}<dd><button class="fix" type="button" onclick={() => onask('folder')}>{t.actions.folderLong}</button></dd>{/if}
       {#if details?.may.no_download}<dd>{t.photo.noDownload}</dd>{/if}
     </div>
     {#if library}

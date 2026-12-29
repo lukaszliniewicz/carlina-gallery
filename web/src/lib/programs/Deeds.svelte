@@ -1,12 +1,17 @@
-<!-- What programs have changed, the newest first, with the way back. -->
+<!-- What programs have changed, or everything that has happened to files, the newest first, with the way back. -->
 <script lang="ts">
   import { onMount } from 'svelte';
   import { APIError } from '../auth';
+  import { folderProblem } from '../folders/doing.svelte';
+  import { takeBack } from '../photos/changes';
   import { refusalWords } from '../photos/refusals';
   import { locale, t } from '../text';
   import Picture from '../ui/Picture.svelte';
-  import { deeds, takeBack, type Deed } from './api';
+  import { deeds, type Deed } from './api';
   import { sentence } from './sentence';
+
+  /** Changes of files are there also if the person has made them without a program. */
+  let { files = false }: { files?: boolean } = $props();
 
   let known = $state.raw<Deed[]>();
   let next = $state<string>();
@@ -22,7 +27,7 @@
 
   async function load(before?: string) {
     try {
-      const { changes, next: more } = await deeds(before);
+      const { changes, next: more } = await deeds({ files, before });
       known = before ? [...(known ?? []), ...changes] : changes;
       next = more;
       problem = undefined;
@@ -41,7 +46,7 @@
       // Photos on their way to the trash or back can follow later.
       if (!reasons.includes('busy')) known = known?.map((deed) => (deed.id === id ? { ...deed, undo: 'done' } : deed));
     } catch (error) {
-      problem = { id, text: error instanceof APIError && error.status === 409 ? t.programs.notUndone : t.done.problem };
+      problem = { id, text: files ? folderProblem(error) : error instanceof APIError && error.status === 409 ? t.programs.notUndone : t.done.problem };
     } finally {
       busy = '';
     }
@@ -49,15 +54,15 @@
 </script>
 
 <section class="settings-card" aria-labelledby="deeds">
-  <h2 id="deeds">{t.programs.history}</h2>
-  {#if known && !known.length}<p class="settings-note">{t.programs.nothing}</p>{/if}
+  <h2 id="deeds" class={{ 'sr-only': files }}>{files ? t.files.history : t.programs.history}</h2>
+  {#if known && !known.length}<p class="settings-note">{files ? t.files.nothing : t.programs.nothing}</p>{/if}
   {#if known?.length}
     <ul>
       {#each known as deed (deed.id)}
         <li>
           <p>
             <b>{sentence(deed)}</b>
-            <span>{t.programs.by(deed.program.name, time.format(new Date(deed.at)))}</span>
+            <span>{deed.program ? t.programs.by(deed.program.name, time.format(new Date(deed.at))) : time.format(new Date(deed.at))}</span>
           </p>
           {#if deed.undo === 'possible'}
             <button class="secondary-action" type="button" disabled={busy !== ''} aria-label="{t.common.undo}: {sentence(deed)}" onclick={() => undo(deed)}>{t.common.undo}</button>

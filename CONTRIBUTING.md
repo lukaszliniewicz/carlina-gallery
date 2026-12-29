@@ -44,7 +44,8 @@ for working on the web interface and its tests.
 
 `make dev-up` builds and starts everything in containers that belong to your
 checkout, and `make dev-seed` adds a few generated pictures. Others wait in
-`var/dev/photos`, which is a folder of the server in the settings. With
+`var/dev/photos`, which is a folder of the server in the settings. The gallery can change what
+is in `var/dev/photos/Garden` if you allow it. With
 `make dev-seed PHOTOS=142000`, a whole invented library follows, with folders, dates,
 places, tags, albums and people. It never reads your own settings, photos or Nextcloud account.
 Open <http://127.0.0.1:8088> and sign in as `dev.admin` with the password in

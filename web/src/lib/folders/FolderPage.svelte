@@ -6,14 +6,14 @@
   import Photos from '../photos/Photos.svelte';
   import { questionIn } from '../photos/question';
   import { t } from '../text';
-  import Icon from '../ui/Icon.svelte';
   import Toast from '../ui/Toast.svelte';
   import { session } from '../session.svelte';
   import { destinations, type Destination } from '../uploads/api';
   import UploadButton from '../uploads/UploadButton.svelte';
   import { allIn, folderOf, sourceFolders, type Folder } from './api';
   import FolderList from './FolderList.svelte';
-  import LeaveThisOut from './LeaveThisOut.svelte';
+  import { folders } from './doing.svelte';
+  import FolderMenu from './FolderMenu.svelte';
 
   let { id }: { id: string } = $props();
 
@@ -23,9 +23,11 @@
   let destination = $state.raw<Destination>();
   /** Whether there is anything above the folder of a source. */
   let several = $state(false);
-  let leaving = $state(false);
 
-  $effect(() => keepTrying((signal) => folderOf(id, signal), (found) => (folder = found), (why) => (failed = why)));
+  $effect(() => {
+    void folders.changes;
+    return keepTrying((signal) => folderOf(id, signal), (found) => (folder = found), (why) => (failed = why));
+  });
   $effect(() => {
     if (!folder) return;
     const source = folder.path[0]?.id ?? folder.id;
@@ -39,6 +41,15 @@
 
   const within = $derived(`?inside=${id}`);
   const all = $derived(folder ? allIn(folder) : 0);
+  const empty = $derived(folder !== undefined && !all);
+  // The gallery may still be reading the photos in it.
+  $effect(() => {
+    if (!empty) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') folders.changes++;
+    }, 5000);
+    return () => clearInterval(timer);
+  });
   const above = $derived(folder?.path.at(-1));
 </script>
 
@@ -47,9 +58,7 @@
   {:else if several || failed}<Back href="/folders" label={t.folders.back} />{/if}
 {/snippet}
 {#snippet end()}
-  {#if folder?.source && folder.path.length && session.config?.source_management_enabled}
-    <button class="quiet-action" type="button" aria-label={t.folders.leaveOut} title={t.folders.leaveOut} onclick={() => (leaving = true)}><Icon name="remove" /></button>
-  {/if}
+  {#if folder}<FolderMenu {folder} />{/if}
   {#if folder && destination}<UploadButton destination={{ ...destination, folder: folder.id, name: folder.name }} />{/if}
 {/snippet}
 {#snippet inside()}
@@ -62,7 +71,7 @@
       {/if}
       {#if folder.folders.length}
         <FolderList folders={folder.folders} />
-        <a class="all" href="/?folder={id}">{t.folders.all(all)}</a>
+        {#if all}<a class="all" href="/?folder={id}">{t.folders.all(all)}</a>{/if}
       {/if}
     </div>
   {/if}
@@ -72,14 +81,21 @@
   <Photos question={questionIn(within)} {within} title={folder.name} above={inside} before={back} {end} />
 {:else if folder}
   <Bar title={folder.name} before={back} children={end} />
-  <main>{@render inside()}</main>
+  <main>
+    {@render inside()}
+    {#if !all && !folder.folders.length}
+      <div class="gone">
+        <h2>{t.files.empty}</h2>
+        {#if folder.may_receive}<p>{t.files.emptyHelp}</p>{/if}
+      </div>
+    {/if}
+  </main>
   <Toast />
 {:else}
   <Bar title={t.pages.folders} before={back} />
   {#if failed === 'gone'}<main class="gone"><h2>{t.folders.gone}</h2><p>{t.folders.goneHelp}</p></main><Toast />
   {:else if failed}<main class="gone"><p role="alert">{t.common.tryingAgain}</p></main>{/if}
 {/if}
-{#if leaving && folder?.source}<LeaveThisOut {folder} source={folder.source} onclose={() => (leaving = false)} />{/if}
 
 <style>
   .inside {

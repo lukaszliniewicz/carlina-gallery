@@ -60,7 +60,7 @@ export const settingsTexts = {
     chooseLater: 'You can choose folders as soon as it is available again.',
     remove: 'Remove',
     removeQuestion: (folder: string, library: string) => `Remove ${folder} from ${library}?`,
-    removeHelp: 'Its photos disappear from the gallery, for everybody. The files stay as they are.',
+    removeHelp: 'Its photos disappear from the gallery, for everybody. The files stay as they are. If you add the folder again, the photos come back with their albums and tags.',
     removeProblem: 'The folder could not be removed.',
 
     unavailable: {
@@ -68,7 +68,7 @@ export const settingsTexts = {
       not_found: 'The folder does not exist any more.',
       not_permitted: 'The gallery may not read the folder.',
       folder_empty: 'The folder is empty. Perhaps a drive is not connected.',
-      other_folder: 'Something else is in its place. Perhaps another drive is connected.',
+      other_folder: 'Something else is in its place. Perhaps another drive is connected. If it is the right one, remove the folder here and add it again.',
       password_refused: 'Nextcloud does not accept the password any more. Connect the account again.',
       nextcloud_off: 'An administrator has switched Nextcloud off.',
       not_offered: 'The folder is no longer available to the gallery on this server.'
@@ -79,7 +79,10 @@ export const settingsTexts = {
       not_permitted: 'The gallery may not read the file.',
       changed: 'The file changed again and again.',
       unreadable: 'The file could not be read.',
-      broken: 'The file is damaged, or of an unusual kind.'
+      broken: 'The file is damaged, or of an unusual kind.',
+      unsupported: 'It has several pictures in it, for example an animation. The gallery cannot show that yet.',
+      too_many_pixels: 'It has more pixels than the gallery can read.',
+      interrupted: 'The gallery was interrupted several times while it read the file.'
     } as Record<string, string>,
     failureOther: 'The file could not be read.',
     skipped: {
@@ -104,11 +107,11 @@ export const settingsTexts = {
     look: 'Only look',
     lookHelp: 'The gallery shows the photos and changes nothing in the folder.',
     change: 'Change files too',
-    changeHelp: 'You can upload photos into this folder, move them to the trash and restore them.',
+    changeHelp: 'You can upload photos into this folder, sort them into other folders, rename them and move them to the trash.',
     question: (folder: string) => `Let the gallery change files in “${folder}”?`,
     means: (library: string, others: string) => [
       `Everybody who may change photos in ${library} can upload some into this folder, also from a phone.`,
-      `Whoever manages ${library} can move every photo in the folder to the trash, also those that somebody else has put there.`,
+      `Whoever manages ${library} can rename, move and delete the photos and folders in it, also those that somebody else has put there.`,
       'Photos in the trash go into a hidden folder in it, named “.carlina-trash”. They can be restored, and they need their space until the owner of the library deletes them for good.',
       ...(others ? [`This folder is also shown in ${others}. What goes to the trash is gone there as well.`] : [])
     ],

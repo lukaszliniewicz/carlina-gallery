@@ -22,10 +22,15 @@ export type Change =
   /** Both take the place of what a model has seen. */
   | { text: string }
   | { landmarks: string[] }
+  /** Into a folder. A file whose name is taken there stays where it is, or gets a number. */
+  | { move: { to: string; number: boolean } }
+  /** For one photo. The name has no ending, because that stays. */
+  | { rename: { name: string } }
   | { trash: true }
   | { restore: true };
 
-export type Refusal = 'gone' | 'not_allowed' | 'not_yours' | 'other_nextcloud' | 'other_library' | 'new_tag' | 'read_only' | 'not_in_trash' | 'busy' | 'changed_since';
+export type Refusal = 'gone' | 'not_allowed' | 'not_yours' | 'other_nextcloud' | 'other_library' | 'new_tag' | 'read_only' | 'not_in_trash' | 'busy' | 'changed_since'
+  | 'taken' | 'other_drive' | 'left_out' | 'changed' | 'away' | 'disk_full' | 'not_permitted';
 
 export type Outcome = {
   changed: number;
@@ -36,15 +41,25 @@ export type Outcome = {
   pending: boolean;
   /** What leads back to how it was. Left out if that would be too much. */
   undo?: Step[];
+  /** The entry in the log for a change of files, which leads back as well. */
+  id?: string;
+  /** Files that went along because they belong to a photo, such as its edits. */
+  along?: number;
 };
 
 /** One change as the server takes it. */
 export type Step = Which & { change: Change };
 
+/** With its dot, or nothing. */
+export const endingOf = (name: string) => /\.[^.]+$/.exec(name)?.[0] ?? '';
+
 /** The most photos that can be named one by one. */
 export const most = 10_000;
 
 export const send = (step: Step, onprogress: (done: number, all: number) => void = () => {}) => follow<Outcome>('/api/v1/photos/changes', step, onprogress);
+
+/** Undoes an entry of the log. */
+export const takeBack = (id: string) => ask<Outcome>(`/api/v1/changes/${encodeURIComponent(id)}/undo`, { method: 'POST', body: {} });
 
 /** Somebody has added or removed photos since the person saw their number. */
 export const isOtherNumber = (error: unknown) => error instanceof APIError && error.code === 'other_number';
@@ -81,10 +96,18 @@ export type KnownPlace = { id: number; name: string; region?: string; country: s
 export const placesCalled = async (text: string, signal?: AbortSignal) =>
   (await ask<{ places: KnownPlace[] }>(`/api/v1/places?${new URLSearchParams({ text })}`, { signal })).places;
 
+/** The page of a folder has only the photos that are directly in it. */
+const leavesFolder = (change: Change, { selection }: Question) =>
+  'move' in change && typeof selection?.folder === 'string' && !selection.subfolders && selection.folder !== change.move.to;
+
+/** Whether the photos are somewhere else afterwards, so that a page with one of them goes on to the next. */
+export const leaves = (change: Change, question: Question) => 'trash' in change || 'restore' in change || leavesFolder(change, question);
+
 /** What a list of these photos can show at once, without asking the server again. */
-export function applied(photo: Photo, change: Change, { selection }: Question): Photo | undefined {
-  if ('trash' in change || 'restore' in change) return undefined;
-  if ('remove_from_album' in change && selection?.album === change.remove_from_album) return undefined;
+export function applied(photo: Photo, change: Change, question: Question): Photo | undefined {
+  if (leaves(change, question)) return undefined;
+  if ('remove_from_album' in change && question.selection?.album === change.remove_from_album) return undefined;
+  if ('rename' in change) return { ...photo, name: change.rename.name + endingOf(photo.name) };
   if ('favourite' in change) return { ...photo, favourite: change.favourite };
   if ('rating' in change) return { ...photo, rating: change.rating ?? undefined };
   return photo;
