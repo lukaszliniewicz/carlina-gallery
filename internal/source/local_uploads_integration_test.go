@@ -289,8 +289,32 @@ func TestAnUploadThatStopsInTheMiddle(t *testing.T) {
 	if len(left) != 1 || os.Rename(left[0], strings.TrimSuffix(left[0], "-kept")) != nil {
 		t.Fatalf("the part is not there: %v", left)
 	}
+	// Or somebody does, but the drive is away. The part is still known after that.
+	g.takeAway(false)
+	var problem *source.CannotChange
+	if _, err := g.upload("/", "never.jpg", "never", "never"); !errors.As(err, &problem) {
+		t.Errorf("an upload goes on without its drive: %v", err)
+	}
+	g.bringBack()
+	// Many others have left something in a folder that is not there any more.
+	if err := os.Mkdir(filepath.Join(g.folder, "gone"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gone := g.inAnotherLibrary(t, "Gone", "/gone")
+	if err := os.Remove(filepath.Join(g.folder, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	g.exec(t, `
+		INSERT INTO carlina.upload_intents (upload_id, actor_user_id, actor_session_id, library_id, membership_revision, destination_kind, destination_id,
+			source_binding_id, relative_child, filename, declared_media_type, idempotency_key, initial_request_id, spool_token, remote_final_path,
+			remote_outcome, state, failure_code, completed_at, updated_at)
+		SELECT ('00000000-0000-4000-8000-' || lpad(number::text, 12, '0'))::uuid, actor_user_id, actor_session_id, source.library_id, membership_revision,
+			destination_kind, destination_id, source.source_binding_id, relative_child, filename, declared_media_type, 'gone-' || number,
+			initial_request_id, lpad(number::text, 43, '0'), remote_final_path, 'pending', 'failed', 'expired', clock_timestamp(), clock_timestamp() + interval '1 hour'
+		FROM carlina.upload_intents, generate_series(1, 1000) AS number, carlina.source_bindings AS source
+		WHERE idempotency_key = 'never' AND source.source_binding_id = $1::uuid`, gone)
 	for _, hours := range []int{0, 25} {
-		g.exec(t, `UPDATE carlina.upload_intents SET updated_at = clock_timestamp() - make_interval(hours => $1)`, hours)
+		g.exec(t, `UPDATE carlina.upload_intents SET updated_at = clock_timestamp() - make_interval(hours => $1) WHERE failure_code IS NULL`, hours)
 		if _, err := g.uploads.Expire(t.Context()); err != nil {
 			t.Fatal(err)
 		}
