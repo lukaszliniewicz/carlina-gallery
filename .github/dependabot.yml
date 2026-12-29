@@ -1,0 +1,23 @@
+# Once a month, one pull request for each kind of dependency. What does not keep to the old
+# interface comes by itself, so that the others need not wait for it. The versions of
+# libvips, libraw, libjxl and the models for faces are in the Dockerfile and changed by hand.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: { interval: monthly }
+    groups: { go: { update-types: [minor, patch] } }
+  - package-ecosystem: npm
+    directories: [/web, /dev]
+    schedule: { interval: monthly }
+    groups: { web: { update-types: [minor, patch] } }
+  - package-ecosystem: docker
+    directories: [/, /docker]
+    schedule: { interval: monthly }
+    # A new major version of PostgreSQL cannot read the files of the old one.
+    ignore: [{ dependency-name: postgres, update-types: [version-update:semver-major] }]
+    groups: { images: { update-types: [minor, patch] } }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups: { actions: { patterns: ["*"] } }
