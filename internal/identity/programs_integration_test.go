@@ -132,6 +132,14 @@ func TestTheKeyOfAProgramEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	test.wantKey(t, "after somebody else has disconnected it", key, true)
+	gone := test.signIn(t, "bea", firstPassword, "lost phone").Session
+	if err := test.RevokeSession(t.Context(), gone, "logout", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := test.DisconnectProgram(t.Context(), gone, program.ID, "test"); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("disconnected with a session that has ended: %v", err)
+	}
+	test.wantKey(t, "after somebody has tried with a session that has ended", key, true)
 	for range 2 {
 		if err := test.DisconnectProgram(t.Context(), here, program.ID, "test"); err != nil {
 			t.Fatal(err)

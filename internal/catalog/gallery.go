@@ -44,7 +44,7 @@ type Delivery struct {
 }
 
 type GalleryService interface {
-	RequestPreviews(ctx context.Context, userID string, assetIDs []string, large bool, priority int16) ([]PreviewedPhoto, error)
+	RequestPreviews(ctx context.Context, userID, sessionID string, assetIDs []string, large bool, priority int16) ([]PreviewedPhoto, error)
 	OpenPreview(ctx context.Context, userID, previewID string, jxl bool) (Delivery, error)
 	OpenPreviewFile(ctx context.Context, file previews.File) (Delivery, error)
 	OpenOriginal(context.Context, string, string, ByteRange) (Delivery, error)

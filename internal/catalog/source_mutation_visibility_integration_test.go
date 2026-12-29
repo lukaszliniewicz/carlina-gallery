@@ -67,7 +67,7 @@ func TestBrowserCatalogManagedSourceMutationVisibilityPostgreSQL(t *testing.T) {
 	if _, err = browser.DeepZoomInfo(ctx, fixture.UserID, fixture.ManagedAssetID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("pending DeepZoomInfo = %v, want ErrNotFound", err)
 	}
-	if photos, err := browser.RequestPreviews(ctx, fixture.UserID, []string{fixture.ManagedAssetID}, false, previews.PriorityOpen); err != nil || len(photos) != 0 {
+	if photos, err := browser.RequestPreviews(ctx, fixture.UserID, mutationActor.SessionID, []string{fixture.ManagedAssetID}, false, previews.PriorityOpen); err != nil || len(photos) != 0 {
 		t.Fatalf("pending RequestPreviews = %+v, %v, want nothing", photos, err)
 	}
 

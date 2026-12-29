@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/computer"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
@@ -76,7 +77,11 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 		if wanted.Next {
 			priority = previews.PriorityNext
 		}
-		photos, err := dependencies.Gallery.RequestPreviews(request.Context(), session.User.ID, wanted.AssetIDs, wanted.Large, priority)
+		photos, err := dependencies.Gallery.RequestPreviews(request.Context(), session.User.ID, session.ID, wanted.AssetIDs, wanted.Large, priority)
+		if errors.Is(err, access.ErrSignedOut) {
+			writeError(writer, request, http.StatusUnauthorized, "authentication_required", "authentication is required")
+			return
+		}
 		if err != nil {
 			dependencies.Logger.Error("request previews", "request_id", requestID(request), "error", err)
 			writeError(writer, request, http.StatusInternalServerError, "preview_request_failed", "the previews could not be requested")
