@@ -40,7 +40,8 @@
   async function giveAccess(person: string) {
     for (const { library_id } of offered) {
       const role = access[library_id] ?? usual;
-      if (role !== 'none') await setMembership(library_id, person, role, 'exact', auth.csrf_token);
+      // A second attempt may find a part of it done.
+      if (role !== 'none') await setMembership(library_id, person, role, 'exact', undefined, auth.csrf_token);
     }
     if (own) await createLibrary(freeName(name.trim()), person);
   }

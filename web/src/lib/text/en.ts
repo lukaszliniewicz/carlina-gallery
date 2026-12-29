@@ -527,6 +527,7 @@ export const en = {
     remove: 'Take access away',
     lastOwner: 'A library needs at least one owner. Choose another owner first.',
     accessProblem: 'The access could not be changed. Try again.',
+    accessChanged: 'Somebody else has just changed this access. This is how it is now.',
     usernameTaken: 'This username is taken.',
     addProblem: 'The account could not be created. Try again.',
     adding: 'Creating…',

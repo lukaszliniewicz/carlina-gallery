@@ -42,7 +42,8 @@
       question = undefined;
       if (done) message = done;
     } catch (error) {
-      problem = error instanceof APIError && error.code === 'identity_conflict' ? t.accounts.lastOwner : failure;
+      const code = error instanceof APIError ? error.code : '';
+      problem = code === 'identity_conflict' ? t.accounts.lastOwner : code === 'access_changed' ? t.accounts.accessChanged : failure;
       refused += 1;
     } finally {
       await onchanged();
@@ -51,7 +52,8 @@
   }
 
   function choose(library: LibraryDirectory, role: Membership['role'] | 'none', precision: Membership['location_precision']) {
-    if (role !== 'none') return change(() => setMembership(library.library_id, person.id, role, precision, auth.csrf_token), undefined, t.accounts.saved(person.display_name));
+    const seen = library.members.find(({ user_id }) => user_id === person.id)?.revision ?? 0;
+    if (role !== 'none') return change(() => setMembership(library.library_id, person.id, role, precision, seen, auth.csrf_token), undefined, t.accounts.saved(person.display_name));
     question = {
       title: t.accounts.removeQuestion(person.display_name, library.name),
       help: t.accounts.removeHelp,

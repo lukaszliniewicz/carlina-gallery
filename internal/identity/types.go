@@ -93,6 +93,9 @@ type LibraryMember struct {
 type SetMembershipInput struct {
 	Role              string
 	LocationPrecision LocationPrecision
+	// Seen is the revision of the membership that somebody has looked at, or 0 if there
+	// was none. If it is another one by now, the answer is ErrAccessChanged.
+	Seen *int64
 }
 
 // AdministrationService isolates system-administrator mutations from the

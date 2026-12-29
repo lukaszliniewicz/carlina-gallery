@@ -166,3 +166,18 @@ func TestSettingsChangeOneAfterTheOther(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessIsChangedAsItWasSeen(t *testing.T) {
+	t.Parallel()
+	dependencies := mcpDependencies(identity.ScopeAdmin)
+	administration := dependencies.Admin.(*stubAdministration)
+	administration.directories[0].Members = append(administration.directories[0].Members,
+		identity.LibraryMember{UserID: authTestUUID(5), Role: identity.MembershipRoleManager, LocationPrecision: identity.LocationExact, Revision: 7})
+	session := connect(t, New(dependencies), authTestKey)
+	for person, want := range map[string]int64{authTestUUID(5): 7, authTestUUID(6): 0} {
+		use(t, session, "change_library", map[string]any{"library": authTestUUID(8), "person": person, "role": "viewer", "locations": "coarse"})
+		if seen := administration.input.Seen; seen == nil || *seen != want {
+			t.Errorf("for %s it says that it has seen %v, and not %d", person, seen, want)
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 type membershipRequest struct {
 	Role              string                     `json:"role"`
 	LocationPrecision identity.LocationPrecision `json:"location_precision"`
+	Seen              *int64                     `json:"revision"`
 }
 
 func registerMembershipAdministrationRoutes(mux *routes, dependencies Dependencies) {
@@ -46,7 +47,7 @@ func registerMembershipAdministrationRoutes(mux *routes, dependencies Dependenci
 		}
 		membership, err := dependencies.Admin.SetMembership(request.Context(), session,
 			request.PathValue("libraryID"), request.PathValue("userID"), identity.SetMembershipInput{
-				Role: body.Role, LocationPrecision: body.LocationPrecision,
+				Role: body.Role, LocationPrecision: body.LocationPrecision, Seen: body.Seen,
 			}, requestID(request))
 		if err != nil {
 			writeIdentityServiceError(writer, request, dependencies, "set library membership", err)

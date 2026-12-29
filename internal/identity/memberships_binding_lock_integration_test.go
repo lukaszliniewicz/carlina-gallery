@@ -278,6 +278,83 @@ func waitForBindingLockWait(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	}
 }
 
+// Access changes only as whoever changes it has seen it.
+func TestAccessIsNotChangedBlindly(t *testing.T) {
+	ctx := t.Context()
+	pool, err := database.Open(ctx, testdb.URL(t), database.PoolSettings{MaxConnections: 8, ConnectTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
+	repository, adminID, libraryID, cleanup := newBindingLockIdentityFixture(t, ctx, pool, suffix)
+	t.Cleanup(func() { cleanup(t) })
+	admin := Session{ID: testsupport.SignedIn(t, pool, adminID), User: User{ID: adminID}}
+	member := insertBindingLockRevocationTarget(t, ctx, pool, libraryID, suffix).TargetUserID
+	set := func(ctx context.Context, role string, seen *int64) error {
+		_, err := repository.SetMembership(ctx, admin, libraryID, member, SetMembershipInput{Role: role, Seen: seen}, "test")
+		return err
+	}
+	if err := set(ctx, MembershipRoleManager, new(int64(1))); err != nil {
+		t.Fatal(err)
+	}
+	for _, seen := range []int64{0, 1, 3} {
+		if err := set(ctx, MembershipRoleOwner, &seen); !errors.Is(err, ErrAccessChanged) {
+			t.Errorf("whoever has seen %d: %v", seen, err)
+		}
+	}
+}
+
+// Somebody can add a folder again while a program waits to take their access away.
+func TestAProgramSeesAFolderThatIsAddedMeanwhile(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pool, err := database.Open(ctx, testdb.URL(t), database.PoolSettings{MaxConnections: 8, ConnectTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
+	repository, adminID, libraryID, cleanup := newBindingLockIdentityFixture(t, ctx, pool, suffix)
+	t.Cleanup(func() { cleanup(t) })
+	member := insertBindingLockRevocationTarget(t, ctx, pool, libraryID, suffix).TargetUserID
+	if _, err := pool.Exec(ctx, `
+		UPDATE carlina.source_grants SET state = 'revoked', revoked_at = clock_timestamp()
+		WHERE connector_account_id IN (SELECT connector_account_id FROM carlina.connector_accounts WHERE user_id = $1::uuid)`, member); err != nil {
+		t.Fatal(err)
+	}
+	adding, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adding.Rollback(ctx) //nolint:errcheck
+	// The locks are those of source.Repository.createGrant.
+	if _, err := adding.Exec(ctx, `SELECT FROM carlina.library_memberships WHERE library_id = $1::uuid AND user_id = $2::uuid FOR KEY SHARE`, libraryID, member); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adding.Exec(ctx, `
+		UPDATE carlina.source_grants SET state = 'active', revoked_at = NULL
+		WHERE root_path = '/One' AND connector_account_id IN (SELECT connector_account_id FROM carlina.connector_accounts WHERE user_id = $1::uuid)`, member); err != nil {
+		t.Fatal(err)
+	}
+	program := Session{ID: testsupport.SignedIn(t, pool, adminID), User: User{ID: adminID}, Program: &Program{}}
+	answer := make(chan error, 1)
+	go func() { answer <- repository.RevokeMembership(ctx, program, libraryID, member, "test") }()
+	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `
+			SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+				AND query LIKE '%FOR UPDATE OF membership%')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := adding.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-answer; !errors.Is(err, ErrOwnFolders) {
+		t.Errorf("a program takes away the folder that was added meanwhile: %v", err)
+	}
+}
+
 func assertBindingLockMembershipRevocation(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	targetUserID string, grantIDs []string,
 ) {

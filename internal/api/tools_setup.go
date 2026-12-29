@@ -696,15 +696,17 @@ func (visit *visit) changeAccess(library string, input libraryInput) error {
 	if err := visit.ask(http.MethodGet, "/api/v1/admin/libraries", nil, &answer); err != nil {
 		return err
 	}
-	access := accessOf(answer.Libraries, library, input.Person)
+	member := memberOf(answer.Libraries, library, input.Person)
 	address := "/api/v1/admin/libraries/" + url.PathEscape(library) + "/members/" + url.PathEscape(input.Person)
 	if input.Role == "none" {
 		return visit.tell(http.MethodDelete, address, nil)
 	}
-	access.Role = cmp.Or(input.Role, access.Role)
-	access.LocationPrecision = cmp.Or(identity.LocationPrecision(input.Locations), access.LocationPrecision)
+	access := identity.Access{
+		Role:              cmp.Or(input.Role, member.Role),
+		LocationPrecision: cmp.Or(identity.LocationPrecision(input.Locations), member.LocationPrecision),
+	}
 	if access.Role == "" {
 		return errors.New("this person has no access yet, so say which role they get")
 	}
-	return visit.tell(http.MethodPut, address, access)
+	return visit.tell(http.MethodPut, address, membershipRequest{access.Role, access.LocationPrecision, &member.Revision})
 }

@@ -114,7 +114,8 @@ func putBack(ctx context.Context, dependencies Dependencies, session identity.Se
 			if before == (identity.Access{}) {
 				return dependencies.Admin.RevokeMembership(ctx, session, libraryID, userID, requestID)
 			}
-			_, err := dependencies.Admin.SetMembership(ctx, session, libraryID, userID, identity.SetMembershipInput(before), requestID)
+			_, err := dependencies.Admin.SetMembership(ctx, session, libraryID, userID,
+				identity.SetMembershipInput{Role: before.Role, LocationPrecision: before.LocationPrecision}, requestID)
 			return err
 		})
 	case changelog.Rules:
@@ -141,16 +142,21 @@ func change[Setting comparable](step changelog.SettingStep, now Setting, err err
 	return save(before)
 }
 
-// accessOf is empty for somebody who is not a member.
-func accessOf(libraries []identity.LibraryDirectory, libraryID, userID string) identity.Access {
+// memberOf is empty for somebody who is not a member.
+func memberOf(libraries []identity.LibraryDirectory, libraryID, userID string) identity.LibraryMember {
 	for _, library := range libraries {
 		for _, member := range library.Members {
 			if library.LibraryID == libraryID && member.UserID == userID {
-				return identity.Access{Role: member.Role, LocationPrecision: member.LocationPrecision}
+				return member
 			}
 		}
 	}
-	return identity.Access{}
+	return identity.LibraryMember{}
+}
+
+func accessOf(libraries []identity.LibraryDirectory, libraryID, userID string) identity.Access {
+	member := memberOf(libraries, libraryID, userID)
+	return identity.Access{Role: member.Role, LocationPrecision: member.LocationPrecision}
 }
 
 // putFolderBack removes a folder that a program has added, or adds one that it has
