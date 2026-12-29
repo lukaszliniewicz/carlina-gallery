@@ -204,6 +204,8 @@ func (g *gallery) check(t *testing.T) {
 			SELECT count(*) FROM carlina.exemplars AS exemplar JOIN carlina.person_faces AS face USING (face_id) WHERE exemplar.person_id <> face.person_id`,
 		"faces with somebody from whom they were taken": `
 			SELECT count(*) FROM carlina.person_faces JOIN carlina.faces_taken_away USING (face_id, person_id)`,
+		"IDs that lead to somebody else than their person": `
+			SELECT count(*) FROM carlina.people_joined JOIN carlina.people ON people.person_id = gone_id`,
 		"photos that are counted wrongly": `
 			SELECT count(*) FROM (SELECT FROM carlina.person_faces GROUP BY person_id, asset_id HAVING count(*) FILTER (WHERE NOT again) <> 1) AS wrong`,
 		"faces with a wrong origin": `

@@ -213,6 +213,78 @@ func TestWhoMayChangePeople(t *testing.T) {
 	}
 }
 
+// An album or an address can have the ID of somebody who is part of another person now.
+func TestAnIDLeadsToWhereItsFacesAre(t *testing.T) {
+	g := newGallery(t)
+	one, other := g.two(t)
+	g.arrive(t, seen{name: "c1", looks: 1}, seen{name: "c2", looks: 1}, seen{name: "c3", looks: 1})
+	third := g.of(t, "c1")
+	viewer, stranger := g.AddMember(t, "viewer", "viewer"), testsupport.NewGallery(t, g.pool, "another").UserID
+	const nobody = ""
+	leads := func(when, userID string, want ...string) {
+		t.Helper()
+		for index, id := range []string{one, other, third} {
+			person, err := g.Person(t.Context(), userID, id)
+			if person.ID != want[index] || (want[index] == nobody) != errors.Is(err, photolist.ErrNotFound) {
+				t.Errorf("%s, the ID %d leads to %q, %v, want %q", when, index, person.ID, err, want[index])
+			}
+			faces, err := g.Unsure(t.Context(), userID, id, 48)
+			if len(faces) != person.Unsure || (want[index] == nobody) != errors.Is(err, photolist.ErrNotFound) {
+				t.Errorf("%s, the ID %d has %d faces, %v, want %d", when, index, len(faces), err, person.Unsure)
+			}
+		}
+	}
+	do := func(undo string, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.check(t)
+		return undo
+	}
+	takeBack := func(undo string) {
+		t.Helper()
+		do("", g.Undo(t.Context(), by(g.UserID), undo))
+	}
+
+	first := do(g.Join(t.Context(), by(g.UserID), one, other, Faces{}))
+	leads("after a join", g.UserID, other, other, third)
+	second := do(g.Join(t.Context(), by(g.UserID), other, third, Faces{}))
+	leads("after two", g.UserID, third, third, third)
+	leads("without the right to see groups", viewer, nobody, nobody, nobody)
+	name := "Carla"
+	named := do(g.Change(t.Context(), by(g.UserID), third, Change{Name: &name}))
+	leads("with a name", viewer, third, third, third)
+	leads("in another library", stranger, nobody, nobody, nobody)
+	takeBack(named)
+	takeBack(second)
+	leads("after taking back the second", g.UserID, other, other, third)
+	g.sort(t)
+
+	gone := do(g.Check(t.Context(), by(g.UserID), other, Faces{AreNot: g.faces("a1", "a2", "a3", "a4", "b1", "b2", "b3")}, nil))
+	leads("without a face", g.UserID, nobody, nobody, third)
+	takeBack(gone)
+	leads("with the faces again", g.UserID, other, other, third)
+	takeBack(first)
+	leads("after taking back everything", g.UserID, one, other, third)
+
+	// a4 is not other, so it cannot stay with one either.
+	testsupport.Exec(t, g.pool, `INSERT INTO carlina.faces_taken_away (face_id, person_id) VALUES ($1::uuid, $2::uuid)`, g.ids["a4"], other)
+	do(g.Join(t.Context(), by(g.UserID), one, other, Faces{}))
+	g.expect(t, "a1 a2 a3 b1 b2 b3 | a4 | c1 c2 c3")
+	leads("after a join without one of the faces", g.UserID, other, other, third)
+}
+
+// Somebody has said that x and another face are the same person, and the other photo
+// is gone since. The gallery does not put x with others then, because the IDs would end.
+func TestAFaceOfJoinedPeopleDoesNotMoveByItself(t *testing.T) {
+	g := newGallery(t)
+	g.arrive(t, seen{name: "x", degrees: 55})
+	g.AddJoined(t, g.of(t, "x"))
+	g.arrive(t, seen{name: "a1"}, seen{name: "a2", degrees: 1}, seen{name: "a3", degrees: 2})
+	g.expect(t, "a1 a2 a3 | x")
+}
+
 // everything is all that a step can change.
 func (g *gallery) everything(t *testing.T) string {
 	t.Helper()
@@ -220,7 +292,8 @@ func (g *gallery) everything(t *testing.T) string {
 		(SELECT string_agg(concat_ws(' ', person_id, name, hidden, cover_id), E'\n' ORDER BY person_id) FROM carlina.people),
 		(SELECT string_agg(concat_ws(' ', face_id, person_id, confirmed, likeness, again), E'\n' ORDER BY face_id) FROM carlina.person_faces),
 		(SELECT string_agg(concat_ws(' ', 'not', face_id, person_id), E'\n' ORDER BY face_id, person_id) FROM carlina.faces_taken_away),
-		(SELECT string_agg(concat_ws(' ', pair_id, one, other, likeness, different), E'\n' ORDER BY pair_id) FROM carlina.people_pairs))`)
+		(SELECT string_agg(concat_ws(' ', pair_id, one, other, likeness, different), E'\n' ORDER BY pair_id) FROM carlina.people_pairs),
+		(SELECT string_agg(concat_ws(' ', gone_id, 'is', person_id), E'\n' ORDER BY gone_id) FROM carlina.people_joined))`)
 }
 
 func TestEveryStepCanBeTakenBack(t *testing.T) {

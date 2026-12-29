@@ -20,6 +20,16 @@ func (gallery *Gallery) AddPerson(t testing.TB, name string) (personID string) {
 	return personID
 }
 
+// AddJoined adds somebody who was joined into a person, of whom only the ID is left.
+func (gallery *Gallery) AddJoined(t testing.TB, personID string) (goneID string) {
+	t.Helper()
+	gallery.in(t, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			INSERT INTO carlina.people_joined (gone_id, person_id) VALUES (gen_random_uuid(), $1::uuid) RETURNING gone_id::text`, personID).Scan(&goneID)
+	})
+	return goneID
+}
+
 // AddFace says that somebody is in a photo. x is the left side of the face. The file of
 // the cut-out does not exist, but it would have the text "face".
 func (gallery *Gallery) AddFace(t testing.TB, photo Photo, personID string, x float64) (faceID string) {

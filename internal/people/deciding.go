@@ -110,7 +110,8 @@ func (repository *Repository) Check(ctx context.Context, actor changelog.Actor, 
 }
 
 // Join gives the faces of somebody to another person, who stays. Those that somebody
-// has taken from the other one before are left where they are, unless they are in Are.
+// has taken from the other one before are on their own then, unless they are in Are. The
+// ID of the one who goes leads to the other one from now on.
 func (repository *Repository) Join(ctx context.Context, actor changelog.Actor, id, other string, faces Faces) (undo string, err error) {
 	if !isID(other) {
 		return "", photolist.ErrNotFound
@@ -246,9 +247,9 @@ func (step *step) join(ctx context.Context, goes, stays string, faces Faces) err
 	for _, change := range []string{
 		`UPDATE carlina.people AS person SET name = gone.name FROM carlina.people AS gone
 		WHERE person.person_id = $2::uuid AND gone.person_id = $1::uuid AND person.name = ''`,
-		`UPDATE carlina.person_faces AS face SET person_id = $2::uuid
-		WHERE person_id = $1::uuid AND NOT EXISTS (
-			SELECT FROM carlina.faces_taken_away AS taken WHERE taken.face_id = face.face_id AND taken.person_id = $2::uuid)`,
+		`UPDATE carlina.person_faces SET person_id = $2::uuid WHERE person_id = $1::uuid`,
+		`UPDATE carlina.people_joined SET person_id = $2::uuid WHERE person_id = $1::uuid`,
+		`INSERT INTO carlina.people_joined (gone_id, person_id) VALUES ($1::uuid, $2::uuid)`,
 		`INSERT INTO carlina.faces_taken_away (face_id, person_id)
 		SELECT taken.face_id, $2::uuid FROM carlina.faces_taken_away AS taken JOIN carlina.person_faces AS face USING (face_id)
 		WHERE taken.person_id = $1::uuid AND NOT (face.person_id = $2::uuid AND face.confirmed)

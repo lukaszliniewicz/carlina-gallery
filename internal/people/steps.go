@@ -71,6 +71,7 @@ type face struct {
 type said struct {
 	TakenAway []takenAway `json:"taken_away"`
 	Pairs     []pair      `json:"pairs"`
+	Joined    []joined    `json:"joined"`
 }
 
 type takenAway struct {
@@ -84,6 +85,12 @@ type pair struct {
 	Other     string  `json:"other"`
 	Likeness  float32 `json:"likeness"`
 	Different bool    `json:"different"`
+}
+
+// joined is the ID of somebody who is part of another person now.
+type joined struct {
+	Gone   string `json:"gone"`
+	Person string `json:"person"`
 }
 
 // step runs a change and returns the ID under which it can be taken back. That of a
@@ -227,7 +234,11 @@ func (step *step) said(ctx context.Context) (known said, err error) {
 	rows, _ = step.Query(ctx, `
 		SELECT pair_id::text, one::text, other::text, likeness, different FROM carlina.people_pairs WHERE one = ANY($1::uuid[]) OR other = ANY($1::uuid[])`,
 		step.people())
-	known.Pairs, err = pgx.CollectRows(rows, pgx.RowToStructByPos[pair])
+	if known.Pairs, err = pgx.CollectRows(rows, pgx.RowToStructByPos[pair]); err != nil {
+		return known, err
+	}
+	rows, _ = step.Query(ctx, `SELECT gone_id::text, person_id::text FROM carlina.people_joined WHERE person_id = ANY($1::uuid[])`, step.people())
+	known.Joined, err = pgx.CollectRows(rows, pgx.RowToStructByPos[joined])
 	return known, err
 }
 
@@ -240,8 +251,7 @@ func (step *step) finish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	step.before.Added = said{without(after.TakenAway, step.before.Said.TakenAway), without(after.Pairs, step.before.Said.Pairs)}
-	step.before.Said = said{without(step.before.Said.TakenAway, after.TakenAway), without(step.before.Said.Pairs, after.Pairs)}
+	step.before.Said, step.before.Added = step.before.Said.without(after), after.without(step.before.Said)
 
 	covers := map[string]string{}
 	var id, cover string
@@ -409,6 +419,10 @@ func (step *step) undo(ctx context.Context) error {
 			FROM jsonb_to_recordset($1::jsonb) AS was (id uuid, one uuid, other uuid, likeness real, different boolean)
 			JOIN carlina.people AS one ON one.person_id = was.one JOIN carlina.people AS other ON other.person_id = was.other
 			ON CONFLICT (one, other) DO NOTHING`, []any{step.before.Said.Pairs}},
+		{`DELETE FROM carlina.people_joined WHERE gone_id IN (SELECT gone FROM jsonb_to_recordset($1::jsonb) AS added (gone uuid))`, []any{step.before.Added.Joined}},
+		{`INSERT INTO carlina.people_joined (gone_id, person_id)
+			SELECT was.gone, person.person_id FROM jsonb_to_recordset($1::jsonb) AS was (gone uuid, person uuid)
+			JOIN carlina.people AS person ON person.person_id = was.person`, []any{step.before.Said.Joined}},
 	} {
 		if _, err := step.Exec(ctx, change.sql, change.arguments...); err != nil {
 			return err
@@ -438,6 +452,10 @@ func each[T any](list []T, of func(T) string) []string {
 		ids[index] = of(item)
 	}
 	return ids
+}
+
+func (known said) without(other said) said {
+	return said{without(known.TakenAway, other.TakenAway), without(known.Pairs, other.Pairs), without(known.Joined, other.Joined)}
 }
 
 // without returns what is in a list and not in another one.

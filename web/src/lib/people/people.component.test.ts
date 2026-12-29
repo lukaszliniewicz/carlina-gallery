@@ -165,6 +165,20 @@ describe('checking faces', () => {
     expect(await screen.findByRole('heading', { name: 'All faces are checked' })).toBeTruthy();
     expect(server.calls('POST /api/v1/people/anna/faces')[0].body).toEqual({ are: ['a', 'c'], are_not: ['b'] });
   });
+
+  it('goes on with the person into whom somebody was joined', async () => {
+    window.scrollTo = vi.fn();
+    let left = [face('a')];
+    server.on('GET /api/v1/people/before', () => ({ ...anna, unsure: left.length }));
+    server.on('GET /api/v1/people/before/faces', () => ({ faces: left }));
+    server.on('POST /api/v1/people/anna/faces', () => {
+      left = [];
+      return { undo: 'u' };
+    });
+    render(Check, { id: 'before' });
+    await user.click(await button('This is Anna'));
+    expect(await screen.findByRole('heading', { name: 'All faces are checked' })).toBeTruthy();
+  });
 });
 
 describe('the details of a photo', () => {

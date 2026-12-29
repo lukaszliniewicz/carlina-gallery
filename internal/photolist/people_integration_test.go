@@ -33,6 +33,7 @@ func TestPeopleInSelections(t *testing.T) {
 	gallery.AddFace(t, hidden, anna, 0.5)
 	testsupport.Exec(t, pool, `UPDATE carlina.source_bindings SET state = 'revoked'`)
 
+	formerAnna, formerGroup, formerSecret := gallery.AddJoined(t, anna), gallery.AddJoined(t, group), gallery.AddJoined(t, secret)
 	is := func(id string) string { return `{"person":"` + id + `"}` }
 	for _, test := range []struct {
 		selection, owner, viewer string
@@ -46,6 +47,10 @@ func TestPeopleInSelections(t *testing.T) {
 		{is(group), "2", "", 1},
 		{is(stranger), "3", "", 1},
 		{is(secret), "", "", 1},
+		{is(formerAnna), "0 1", "0 1", 0},
+		{`{"all":[` + is(formerAnna) + `,` + is(ben) + `]}`, "1", "1", 0},
+		{is(formerGroup), "2", "", 1},
+		{is(formerSecret), "", "", 1},
 		{is(gone), "", "", 1},
 		{is("00000000-0000-4000-8000-000000000001"), "", "", 1},
 		{`{"person":null}`, "2", "", 0},
@@ -90,6 +95,7 @@ func TestSuggestedPeople(t *testing.T) {
 		gallery.AddFace(t, face.photo, face.person, 0)
 	}
 	testsupport.Exec(t, pool, `UPDATE carlina.people SET hidden = TRUE WHERE person_id = $1::uuid`, hidden)
+	former, formerSecret := gallery.AddJoined(t, anna), gallery.AddJoined(t, secret)
 	inFolder := gallery.AddFolderPhoto(t, testsupport.Original{SHA256: strings.Repeat("a", 64)})
 	gallery.AddFace(t, inFolder, secret, 0)
 	gallery.WithdrawFolder(t)
@@ -126,6 +132,8 @@ func TestSuggestedPeople(t *testing.T) {
 		{`"` + group + `"`, `{"kind":"person","condition":{"person":"` + group + `"}}`, `{"kind":"person","condition":{"person":"` + group + `"},"missing":true}`},
 		{`"` + hidden + `"`, `{"kind":"person","label":"Annoying","condition":{"person":"` + hidden + `"}}`, `{"kind":"person","label":"Annoying","condition":{"person":"` + hidden + `"}}`},
 		{`"` + secret + `"`, `{"kind":"person","condition":{"person":"` + secret + `"},"missing":true}`, `{"kind":"person","condition":{"person":"` + secret + `"},"missing":true}`},
+		{`"` + former + `"`, `{"kind":"person","label":"Anna Żuk","condition":{"person":"` + former + `"}}`, `{"kind":"person","label":"Anna Żuk (Photos)","condition":{"person":"` + former + `"}}`},
+		{`"` + formerSecret + `"`, `{"kind":"person","condition":{"person":"` + formerSecret + `"},"missing":true}`, `{"kind":"person","condition":{"person":"` + formerSecret + `"},"missing":true}`},
 		{`null`, `{"kind":"person","condition":{"person":null}}`, `{"kind":"person","condition":{"person":null}}`},
 	} {
 		for userID, want := range map[string]string{gallery.UserID: test.owner, viewer: test.viewer} {
