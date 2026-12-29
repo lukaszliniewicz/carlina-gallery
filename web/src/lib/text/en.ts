@@ -938,6 +938,8 @@ export const en = {
     withoutPlaces: (missing: number, all: number) =>
       `The download is without ${missing.toLocaleString('en-GB')} of these ${count(all)}. Their files say exactly where they were taken, and you may not see that here.`,
     allPlaces: 'You cannot download these files, because they say exactly where the photos were taken.',
+    noneToDownload: (outOfReach: number, withPlaces: number) =>
+      `You cannot download these files. Some are in a folder that is not available now (${outOfReach.toLocaleString('en-GB')}), and the others say exactly where the photos were taken (${withPlaces.toLocaleString('en-GB')}).`,
     otherNumber: 'Photos have been added or removed in the meantime. Look at the number again, and then try once more.',
     tooMany: (most: string) => `No more than ${most} can be chosen one by one. Choose all of them instead, or fewer.`,
     refused: {

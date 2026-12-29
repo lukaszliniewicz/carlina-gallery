@@ -49,7 +49,10 @@ describe('Nextcloud setting', () => {
     expect(screen.queryByText(/also passwords/)).toBeNull();
     await user.clear(address);
     await user.type(address, 'http://192.168.1.20/nextcloud');
-    expect(screen.getByText(/also passwords/)).toBeTruthy();
+    // A screen reader says it, and also reads it with the address.
+    const notices = screen.getByText(/also passwords/).parentElement!;
+    expect(notices.getAttribute('aria-live')).toBe('polite');
+    expect(address.getAttribute('aria-describedby')?.split(' ')).toContain(notices.id);
   });
 
   it('warns before connected accounts are affected', async () => {

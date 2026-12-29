@@ -143,7 +143,7 @@ export async function download(target: Target) {
       fetchFile(address);
       const missing = [unavailable && t.done.incomplete(unavailable, photos), withheld && t.done.withoutPlaces(withheld, photos)].filter(Boolean);
       if (missing.length) message.say(missing.join(' '));
-    } else if (photos) message.say(unavailable ? t.done.outOfReach : t.done.allPlaces);
+    } else if (photos) message.say(unavailable && withheld ? t.done.noneToDownload(unavailable, withheld) : unavailable ? t.done.outOfReach : t.done.allPlaces);
   } catch (error) {
     explain(error);
   }

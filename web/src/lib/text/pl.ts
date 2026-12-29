@@ -910,6 +910,8 @@ export const pl: Text = {
     withoutPlaces: (missing, all) =>
       `Pobrany plik nie zawiera części tych zdjęć (${number(missing)} z ${number(all)}). Ich pliki podają dokładne miejsce, a tutaj go nie widzisz.`,
     allPlaces: 'Nie możesz pobrać tych plików, bo podają dokładne miejsce zrobienia zdjęć.',
+    noneToDownload: (outOfReach, withPlaces) =>
+      `Nie możesz pobrać tych plików. Część jest w folderze, który jest teraz niedostępny (${number(outOfReach)}), a pozostałe podają dokładne miejsce zrobienia zdjęć (${number(withPlaces)}).`,
     otherNumber: 'W międzyczasie dodano lub usunięto zdjęcia. Spójrz jeszcze raz na ich liczbę i dopiero spróbuj ponownie.',
     tooMany: (most) => `Pojedynczo można zaznaczyć najwyżej ${most}. Zaznacz zamiast tego wszystkie albo mniej.`,
     refused: {

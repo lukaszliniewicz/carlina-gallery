@@ -78,27 +78,30 @@
         <label for="nextcloud-address">{t.nextcloudServer.address}</label>
         <input
           id="nextcloud-address" type="text" inputmode="url" bind:value={address} maxlength="2048" autocomplete="off"
-          spellcheck="false" placeholder="https://cloud.example.com" aria-describedby="nextcloud-address-help"
+          spellcheck="false" placeholder="https://cloud.example.com" aria-describedby="nextcloud-address-help nextcloud-notices"
         />
         <small id="nextcloud-address-help">{t.nextcloudServer.addressHelp}</small>
       </div>
 
-      <label class="choice">
-        <input type="checkbox" bind:checked={ownNetwork} />
-        <span>
-          <strong>{t.nextcloudServer.ownNetwork}</strong>
-          <small>{t.nextcloudServer.ownNetworkHelp}</small>
-        </span>
-      </label>
-
-      {#if ownNetwork && /^http:/i.test(server.url)}<p class="form-message notice">{t.nextcloudServer.notEncrypted}</p>{/if}
-      {#if moves}
-        <p class="form-message notice">{t.nextcloudServer.moves(saved!.accounts)}</p>
-      {:else if turnsOff}
-        <p class="form-message notice">{t.nextcloudServer.turnsOff}</p>
-      {:else if turnsOnAgain}
-        <p class="form-message notice">{t.nextcloudServer.turnsOnAgain(saved!.accounts)}</p>
-      {/if}
+      <div>
+        <label class="choice">
+          <input type="checkbox" bind:checked={ownNetwork} />
+          <span>
+            <strong>{t.nextcloudServer.ownNetwork}</strong>
+            <small>{t.nextcloudServer.ownNetworkHelp}</small>
+          </span>
+        </label>
+        <div id="nextcloud-notices" class="notices" aria-live="polite">
+          {#if ownNetwork && /^http:/i.test(server.url)}<p class="form-message notice">{t.nextcloudServer.notEncrypted}</p>{/if}
+          {#if moves}
+            <p class="form-message notice">{t.nextcloudServer.moves(saved!.accounts)}</p>
+          {:else if turnsOff}
+            <p class="form-message notice">{t.nextcloudServer.turnsOff}</p>
+          {:else if turnsOnAgain}
+            <p class="form-message notice">{t.nextcloudServer.turnsOnAgain(saved!.accounts)}</p>
+          {/if}
+        </div>
+      </div>
 
       <div class="actions">
         <button class="primary-action" type="submit">{busy === 'save' ? t.common.saving : t.common.save}</button>
@@ -112,3 +115,9 @@
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
   </form>
 </div>
+
+<style>
+  .notices p {
+    margin-top: 20px;
+  }
+</style>

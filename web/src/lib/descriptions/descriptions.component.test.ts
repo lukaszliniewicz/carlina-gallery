@@ -254,6 +254,7 @@ describe('results', () => {
       photos: query.get('state') === 'done'
         ? [{ photo, state: 'done', caption: 'A kite above the beach', tags: [{ id: 'b', name: 'Beach' }], proposed: ['kite'], landmarks: [], model: 'Haiku', at: '2026-12-26T10:00:00Z' }]
         : [{ photo: other, state: 'failed', reason: 'the answer was not complete', tags: [], proposed: [], landmarks: [] },
+          { photo: { ...photo, id: 'third' }, state: 'failed', reason: 'constructor', tags: [], proposed: [], landmarks: [] },
           { photo: photos[2], state: 'failed', reason: 'rejected', tags: [], proposed: [], landmarks: [] }]
     }));
     server.on('POST /api/v1/queue/a/retry', entry({ failed: 0 }));
@@ -262,6 +263,7 @@ describe('results', () => {
     expect(screen.getByText('Beach')).toBeTruthy();
     await user.click(await screen.findByRole('button', { name: 'Did not work 4' }));
     expect(await screen.findByText('the answer was not complete')).toBeTruthy();
+    expect(screen.getByText('constructor')).toBeTruthy(); // Whatever a model says stays as it is.
     expect(screen.getByText('The provider did not accept this picture.')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Try these again' }));
     await waitFor(() => expect(server.calls('POST /api/v1/queue/a/retry')).toHaveLength(1));
