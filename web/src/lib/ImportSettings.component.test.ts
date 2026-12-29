@@ -8,8 +8,13 @@ import { session } from '../test/fixtures';
 const path = '/api/v1/admin/settings/importing';
 const GB = 1024 ** 3;
 
-async function show(current = { largest_file_bytes: 2 * GB, temporary_space_bytes: 4 * GB, rescan_minutes: 15 }) {
-  const server = fakeServer({ [`GET ${path}`]: current, [`PUT ${path}`]: ({ body }: RecordedRequest) => body });
+const computer = { processors: 6, memory_bytes: 12e9, at_once: { full: 6, background: 1 } };
+
+async function show(limits = { largest_file_bytes: 2 * GB, temporary_space_bytes: 4 * GB, rescan_minutes: 15 }) {
+  const server = fakeServer({
+    [`GET ${path}`]: { ...limits, pace: 'full', computer },
+    [`PUT ${path}`]: ({ body }: RecordedRequest) => ({ ...(body as object), computer })
+  });
   render(ImportSettings, { auth: session() });
   const field = (name: string) => screen.getByRole<HTMLSelectElement>('combobox', { name });
   await waitFor(() => expect(field('Largest file').closest('fieldset')?.disabled).toBe(false));
@@ -26,7 +31,7 @@ describe('import settings', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect((await screen.findByRole('status')).textContent).toContain('Saved.');
     expect(server.calls(`PUT ${path}`).map((request) => request.body)).toEqual([
-      { largest_file_bytes: 2 * GB, temporary_space_bytes: 4 * GB, rescan_minutes: 60 }
+      { largest_file_bytes: 2 * GB, temporary_space_bytes: 4 * GB, rescan_minutes: 60, pace: 'full' }
     ]);
   });
 
@@ -53,5 +58,15 @@ describe('import settings', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByRole('status');
     expect(options(field('Look for new photos'))).not.toContain('every 45 minutes');
+  });
+
+  it('leaves a part of the computer to others', async () => {
+    const { server, user } = await show();
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: /6 photos at a time/ }).checked).toBe(true);
+    await user.click(screen.getByRole('radio', { name: /^Only a part of it.*One photo at a time/ }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('status');
+    expect(server.calls(`PUT ${path}`)[0].body).toMatchObject({ pace: 'background' });
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: /^Only a part/ }).checked).toBe(true);
   });
 });

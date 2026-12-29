@@ -46,7 +46,7 @@ describe('opening the gallery', () => {
     expect(await photos()).toBeTruthy();
     expect(server.calls('POST /api/v1/auth/login')[2].body).toEqual({ username: 'ada', password: 'right-test-password' });
     // The browser only remembers that nothing is left to offer in this gallery.
-    await waitFor(() => expect({ ...localStorage }).toEqual({ 'steps-behind': 'search faces family' }));
+    await waitFor(() => expect({ ...localStorage }).toEqual({ 'steps-behind': 'previews search faces family' }));
     expect(sessionStorage.length).toBe(0);
   });
 

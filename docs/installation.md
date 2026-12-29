@@ -113,6 +113,26 @@ Photos in Nextcloud need no folder. An administrator enters the address of the s
 in the settings, and then everybody connects their own account. The address takes
 effect at once.
 
+## Choose how the previews look
+
+The gallery makes smaller copies of all photos, so that its pages open quickly. An
+administrator chooses under **Previews** how good they look and what kind of files they are,
+and can compare the choices on a photo of the gallery. The best time for that is before
+the first folder, but it can be changed at any time. The page shows what a choice means for
+the photos that are there. As a rough guide, 10,000 photos need:
+
+| | JPEG | JPEG XL |
+|---|---|---|
+| Smaller files | 6 GB | 5 GB |
+| Balanced | 7.5 GB | 6 GB |
+| Finest | 10 GB | 9 GB |
+| Without the large previews | 1.5 to 2 GB | 1 to 1.5 GB |
+
+Without the large previews, a photo takes about a second longer when somebody opens it for
+the first time, and its large preview is kept from then on. Edge and the browser on Samsung
+phones cannot show JPEG XL yet. The gallery converts each picture for them, which costs a
+moment every time.
+
 ## Leave room for other programs
 
 While photos come in, the gallery reads one for each processor at the same time, as far as

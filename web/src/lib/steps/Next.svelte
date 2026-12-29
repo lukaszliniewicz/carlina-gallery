@@ -9,10 +9,10 @@
 </script>
 
 {#if next.step}
-  {@const { title, help, go } = t.steps[next.step]}
+  {@const { title, go } = t.steps[next.step]}
   <section aria-labelledby="next-step">
     <h2 id="next-step">{title}</h2>
-    <p>{help}</p>
+    <p>{next.help}</p>
     <div class="actions">
       <a class="secondary-action" href={next.to}>{go}</a>
       <button class="quiet-action" type="button" onclick={() => next.notNow()}>{t.steps.notNow}</button>
