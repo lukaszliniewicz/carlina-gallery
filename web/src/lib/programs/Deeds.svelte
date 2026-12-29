@@ -41,15 +41,17 @@
     }
   }
 
-  async function undo({ id }: Deed) {
+  async function undo({ id, about }: Deed) {
     busy = id;
     problem = undefined;
     try {
-      const { refused, refused_total } = await takeBack(id);
+      const { refused, refused_total, pending } = await takeBack(id);
       const reasons = refused.map(({ reason }) => reason);
-      left = { ...left, [id]: refused_total ? refusalWords(reasons, refused_total) : '' };
+      // Other folders can take a while. Photos are in their new place in the lists already.
+      const soon = about === 'setting' && pending;
+      left = { ...left, [id]: soon ? t.programs.undoneSoon : refused_total ? refusalWords(reasons, refused_total) : '' };
       // Photos on their way to the trash or back can follow later.
-      if (!reasons.includes('busy')) known = known?.map((deed) => (deed.id === id ? { ...deed, undo: 'done' } : deed));
+      if (!reasons.includes('busy')) known = known?.map((deed) => (deed.id === id ? { ...deed, undo: soon ? 'impossible' : 'done' } : deed));
     } catch (error) {
       problem = { id, text: files ? folderProblem(error) : error instanceof APIError && error.status === 409 ? t.programs.notUndone : t.done.problem };
     } finally {

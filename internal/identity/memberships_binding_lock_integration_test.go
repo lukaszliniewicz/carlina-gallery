@@ -4,12 +4,14 @@ package identity
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -278,7 +280,8 @@ func waitForBindingLockWait(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	}
 }
 
-// Access changes only as whoever changes it has seen it.
+// Access changes only as whoever changes it has seen it, and is only put back if it is
+// still as the program has left it.
 func TestAccessIsNotChangedBlindly(t *testing.T) {
 	ctx := t.Context()
 	pool, err := database.Open(ctx, testdb.URL(t), database.PoolSettings{MaxConnections: 8, ConnectTimeout: 5 * time.Second})
@@ -302,6 +305,23 @@ func TestAccessIsNotChangedBlindly(t *testing.T) {
 		if err := set(ctx, MembershipRoleOwner, &seen); !errors.Is(err, ErrAccessChanged) {
 			t.Errorf("whoever has seen %d: %v", seen, err)
 		}
+	}
+
+	back := func(left string) context.Context {
+		after, err := json.Marshal(Access{left, LocationExact})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return changelog.TakingBack(ctx, "", changelog.SettingStep{Of: changelog.Member, ID: libraryID + "/" + member, After: after})
+	}
+	if err := set(back(MembershipRoleViewer), MembershipRoleContributor, nil); !errors.Is(err, changelog.ErrChangedSince) {
+		t.Errorf("access that somebody else has changed since is put back: %v", err)
+	}
+	if err := repository.RevokeMembership(back(MembershipRoleViewer), admin, libraryID, member, "test"); !errors.Is(err, changelog.ErrChangedSince) {
+		t.Errorf("access that somebody else has changed since is taken away: %v", err)
+	}
+	if err := set(back(MembershipRoleManager), MembershipRoleContributor, nil); err != nil {
+		t.Errorf("access is not put back: %v", err)
 	}
 }
 

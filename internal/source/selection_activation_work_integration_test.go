@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
@@ -441,4 +442,87 @@ func assertSelectionActivationAuthorityLocks(t *testing.T, ctx context.Context, 
 			t.Fatalf("activation helper after replacement release: %v", helperErr)
 		}
 	})
+}
+
+// The entry in the log is done when the rules from before take effect, and not when
+// somebody stops them on their way.
+func TestTakingBackTheRulesOfManyPhotos(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	pool, err := database.Open(ctx, testdb.URL(t), database.PoolSettings{MaxConnections: 6, ConnectTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	fixture := newCreateGrantBindingLockFixture(t, ctx, pool)
+	coordinator := &Coordinator{repository: fixture.sources}
+	for _, statement := range []string{
+		`UPDATE carlina.library_memberships SET role = 'manager' WHERE library_id = $1::uuid`,
+		`INSERT INTO carlina.source_objects (source_binding_id, source_grant_id, connector_account_id, library_id, external_id, identity_kind, path, name, media_type, etag, content_length)
+		SELECT binding.source_binding_id, source_grant.source_grant_id, source_grant.connector_account_id, binding.library_id, 'many-' || number, 'fileid',
+			'/Existing/many-' || number || '.jpg', 'many-' || number || '.jpg', 'image/jpeg', 'v1', 1
+		FROM carlina.source_bindings AS binding JOIN carlina.source_grants AS source_grant ON source_grant.source_grant_id = binding.nextcloud_source_grant_id, generate_series(1, 501) AS number
+		WHERE binding.library_id = $1::uuid`,
+	} {
+		if _, err := pool.Exec(ctx, statement, fixture.libraryID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		WITH session AS (UPDATE carlina.sessions SET kind = 'program' WHERE session_id = $1::uuid RETURNING session_id)
+		INSERT INTO carlina.programs (session_id, name, scopes) SELECT session_id, 'Example', '{import}' FROM session`, fixture.session.ID); err != nil {
+		t.Fatal(err)
+	}
+	log := func() (entries, open int, done bool) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `
+			SELECT count(*), (SELECT count(*) FROM carlina.change_log_undo JOIN carlina.change_log USING (change_id) WHERE session_id = $1::uuid), COALESCE(bool_and(undone_at IS NOT NULL), FALSE)
+			FROM carlina.change_log WHERE session_id = $1::uuid`, fixture.session.ID).Scan(&entries, &open, &done); err != nil {
+			t.Fatal(err)
+		}
+		return entries, open, done
+	}
+	before, err := coordinator.GetSelection(ctx, fixture.session, fixture.bindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nothing, err := coordinator.CreateSelectionPolicy(ctx, fixture.session, fixture.bindingID, CreateSelectionPolicyInput{
+		Definition: SelectionDefinition{Name: "Folders", DefaultAction: SelectionExclude, CaseMode: SelectionCaseSensitive}}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	activate := func(ctx context.Context, policyID string) SelectionActivationResult {
+		t.Helper()
+		result, err := coordinator.ActivateSelectionPolicy(ctx, fixture.session, fixture.bindingID, policyID, "test", nil)
+		if err != nil || result.Activation == nil || result.Activated {
+			t.Fatalf("the rules take effect at once: %+v, %v", result, err)
+		}
+		return result
+	}
+	driveSelectionActivationWork(t, ctx, pool, coordinator, fixture.session, fixture.bindingID, activate(ctx, nothing.Policy.ID))
+	if entries, open, done := log(); entries != 1 || open != 1 || done {
+		t.Fatalf("after the change, the log has %d entries, %d can be taken back, done %t", entries, open, done)
+	}
+
+	var id string
+	var text []byte
+	if err := pool.QueryRow(ctx, `SELECT change_id::text, undo.change FROM carlina.change_log JOIN carlina.change_log_undo AS undo USING (change_id) WHERE session_id = $1::uuid`, fixture.session.ID).Scan(&id, &text); err != nil {
+		t.Fatal(err)
+	}
+	var step changelog.SettingStep
+	if err := json.Unmarshal(text, &step); err != nil {
+		t.Fatal(err)
+	}
+	back := changelog.TakingBack(ctx, id, step)
+	stopped := activate(back, before.ActivePolicy.ID)
+	if _, err := coordinator.CancelSelectionActivation(ctx, fixture.session, fixture.bindingID, stopped.Activation.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if entries, open, done := log(); entries != 1 || open != 1 || done {
+		t.Errorf("after somebody stops it, the log has %d entries, %d can be taken back, done %t", entries, open, done)
+	}
+	driveSelectionActivationWork(t, ctx, pool, coordinator, fixture.session, fixture.bindingID, activate(back, before.ActivePolicy.ID))
+	if entries, open, done := log(); entries != 1 || open != 0 || !done {
+		t.Errorf("in the end, the log has %d entries, %d can be taken back, done %t", entries, open, done)
+	}
 }

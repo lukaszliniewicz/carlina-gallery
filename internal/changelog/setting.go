@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -62,6 +63,12 @@ func LogSetting(ctx context.Context, transaction pgx.Tx, userID, sessionID strin
 	if err != nil {
 		return fmt.Errorf("log a setting: %w", err)
 	}
+	if taken, takesBack := ctx.Value(back{}).(takingBack); takesBack {
+		if taken.step.Of == setting.Of && taken.step.ID == setting.ID && !Same(before, taken.step.After) {
+			return ErrChangedSince
+		}
+		return nil
+	}
 	if bytes.Equal(before, after) || ctx.Value(quietly{}) != nil {
 		return nil
 	}
@@ -101,6 +108,31 @@ func LogSetting(ctx context.Context, transaction pgx.Tx, userID, sessionID strin
 
 type quietly struct{}
 
-// Quietly keeps LogSetting from writing about what is part of another change, or takes
-// one back.
+// Quietly keeps LogSetting from writing about what is part of another change.
 func Quietly(ctx context.Context) context.Context { return context.WithValue(ctx, quietly{}, true) }
+
+type back struct{}
+
+type takingBack struct {
+	change string
+	step   SettingStep
+}
+
+// TakingBack is for what takes back an entry of the log. LogSetting then writes nothing,
+// and returns ErrChangedSince if the setting is no longer as the step has left it. It
+// sees that under the locks of the change, so nobody can be faster.
+func TakingBack(ctx context.Context, change string, step SettingStep) context.Context {
+	return context.WithValue(ctx, back{}, takingBack{change, step})
+}
+
+// TakenBackIn is the ID of the entry that TakingBack has, for work that goes on later.
+func TakenBackIn(ctx context.Context) string {
+	taken, _ := ctx.Value(back{}).(takingBack)
+	return taken.change
+}
+
+// Same compares records. The database has an order of its own for what is in one.
+func Same(one, other []byte) bool {
+	var first, second any
+	return json.Unmarshal(one, &first) == nil && json.Unmarshal(other, &second) == nil && reflect.DeepEqual(first, second)
+}

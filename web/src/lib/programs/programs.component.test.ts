@@ -150,6 +150,18 @@ describe('what programs have done', () => {
     expect(server.calls('GET /api/v1/changes').map(({ query }) => query.get('before'))).toEqual([null, 'd']);
   });
 
+  it('says when other folders only come back later', async () => {
+    fakeServer({
+      'GET /api/v1/changes': { changes: [deed({ about: 'setting', change: { of: 'rules', what: 'changed', name: 'Family' } } as Partial<Deed>)], next: null },
+      'POST /api/v1/changes/d/undo': { changed: 0, unchanged: 0, refused: [], refused_total: 0, pending: true }
+    });
+    render(Deeds);
+    await userEvent.click(await screen.findByRole('button', { name: /^Undo/ }));
+    expect((await screen.findByRole('status')).textContent).toBe('The gallery goes through the photos first. In a few minutes, the folders are as they were before.');
+    expect(screen.queryByText('Undone')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Undo/ })).toBeNull();
+  });
+
   it('says what an undo has left as it is, and keeps what can follow later', async () => {
     const user = userEvent.setup();
     server.on('GET /api/v1/changes', { changes: [deed({}), deed({ id: 'e', change: { trash: true } } as Partial<Deed>)] });

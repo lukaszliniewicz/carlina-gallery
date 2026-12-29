@@ -16,6 +16,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
 // stubChangeLog has a change of photos (60) and one of an album (61).
@@ -23,6 +24,7 @@ type stubChangeLog struct {
 	asked  changelog.Actor
 	before string
 	err    error
+	done   string
 }
 
 func (stub *stubChangeLog) Page(_ context.Context, actor changelog.Actor, before string) (changelist.Page, error) {
@@ -54,13 +56,18 @@ func (stub *stubChangeLog) Find(_ context.Context, actor changelog.Actor, id str
 		return changelog.Entry{ID: "step", About: changelog.Person}, stub.err
 	case authTestUUID(66):
 		return changelog.Entry{ID: "folder", About: changelog.Folder}, stub.err
+	case authTestUUID(67):
+		return changelog.Entry{ID: "rules", About: changelog.Setting, Undo: []changelog.Step{{Change: json.RawMessage(`{"of":"rules","id":"s","before":"old","after":"new"}`)}}}, stub.err
 	case authTestUUID(64):
 		return changelog.Entry{ID: "setting", About: changelog.Setting, Undo: []changelog.Step{{Change: json.RawMessage(`{"of":"search_model","before":"old","after":"new"}`)}}}, stub.err
 	}
 	return changelog.Entry{}, photolist.ErrNotFound
 }
 
-func (stub *stubChangeLog) Done(context.Context, changelog.Entry) error { return stub.err }
+func (stub *stubChangeLog) Done(_ context.Context, entry changelog.Entry) error {
+	stub.done = entry.ID
+	return stub.err
+}
 
 func TestTheLogOfPrograms(t *testing.T) {
 	t.Parallel()
@@ -128,6 +135,34 @@ func TestTheModelForSearchIsPutBack(t *testing.T) {
 		handler := New(Dependencies{Identity: programStub(identity.SystemRoleAdmin, test.scope), ChangeLog: &stubChangeLog{}, AISettings: models, Logger: slog.New(slog.DiscardHandler)})
 		if response := serve(handler, programRequest(http.MethodPost, "/api/v1/changes/"+authTestUUID(64)+"/undo", "{}")); response.Code != test.status || !slices.Equal(models.calls, test.calls) {
 			t.Errorf("%s: %d %s, %q", name, response.Code, response.Body, models.calls)
+		}
+	}
+}
+
+// With many photos, the rules from before only take effect later, and somebody can stop them.
+func TestRulesOfAFolderAreOnlyBackWhenTheyTakeEffect(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		result  source.SelectionActivationResult
+		pending bool
+		text    string
+	}{
+		"at once": {source.SelectionActivationResult{Activated: true}, false, "This has been taken back."},
+		"later":   {source.SelectionActivationResult{Activation: &source.SelectionActivationWork{State: "queued"}}, true, "take effect all at once in a few minutes"},
+	} {
+		dependencies := mcpDependencies(identity.ScopeImport)
+		log, sources := &stubChangeLog{}, &stubSourceService{activationResult: test.result, selectionState: source.SelectionState{ActivePolicy: source.SelectionPolicyVersion{ID: "new"}, SelectionGeneration: 3}}
+		dependencies.ChangeLog, dependencies.Sources = log, sources
+		handler := New(dependencies)
+		response := serve(handler, programRequest(http.MethodPost, "/api/v1/changes/"+authTestUUID(67)+"/undo", "{}"))
+		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"pending":true`) != test.pending || (log.done == "") != test.pending {
+			t.Errorf("%s: %d %s, and done is %q", name, response.Code, response.Body, log.done)
+		}
+		if sources.activateSelectionPolicyID != "old" || sources.activateSelectionExpected == nil || *sources.activateSelectionExpected != 3 {
+			t.Errorf("%s: %q takes effect in place of %v", name, sources.activateSelectionPolicyID, sources.activateSelectionExpected)
+		}
+		if text, _, _ := use(t, connect(t, handler, authTestKey), "undo_change", map[string]any{"change": authTestUUID(67)}); !strings.Contains(text, test.text) {
+			t.Errorf("%s: %s", name, text)
 		}
 	}
 }

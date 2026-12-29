@@ -102,6 +102,12 @@ func TestAProgramLooksAfterTheFoldersWithTools(t *testing.T) {
 	if files := known(); files != "/2024/sea.jpg /Garage/camera.jpg" {
 		t.Errorf("these may come in: %s", files)
 	}
+	// The folder is not as it was added any more, so adding it cannot be taken back.
+	adding := regexp.MustCompile(`"id":"([^"]+)"`).FindAllStringSubmatch(check("undo_change", nil), -1)[1][1]
+	check("undo_change", object{"change": adding}, "changed or taken back since")
+	if known() == "" {
+		t.Error("the folder is gone")
+	}
 	undo()
 	if files := known(); files != "/2024/sea.jpg" {
 		t.Errorf("with the rules before, these may come in: %s", files)

@@ -374,6 +374,7 @@ export const en = {
     more: 'Show earlier ones',
     undone: 'Undone',
     notUndone: 'This could not be undone, because something has changed again since then.',
+    undoneSoon: 'The gallery goes through the photos first. In a few minutes, the folders are as they were before.',
     /** What happened to something that is not a photo. Only the name of a tag that a model has proposed can be ignored. */
     deed: (about: 'album' | 'tag' | 'file' | 'description' | 'person', what: 'created' | 'changed' | 'deleted' | 'ignored', name: string) =>
       ({ album: 'Album', tag: 'Tag', file: 'File', description: 'Descriptions', person: 'Person' })[about] + ` “${name}” ${what}`,

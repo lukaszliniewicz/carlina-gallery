@@ -79,7 +79,10 @@ func undoChange(visit *visit, input undoInput) ([]mcp.Content, error) {
 	if err := visit.ask(http.MethodPost, "/api/v1/changes/"+url.PathEscape(input.Change)+"/undo", struct{}{}, &result); err != nil {
 		return nil, err
 	}
-	if result.Changed+result.Unchanged == 0 { // it was about an album, a tag or a person
+	if result.Changed+result.Unchanged == 0 { // it was about an album, a tag, a person or a setting
+		if result.Pending {
+			return saying("There are many photos, so the rules before take effect all at once in a few minutes. check_folders with this folder shows it."), nil
+		}
 		return []mcp.Content{&mcp.TextContent{Text: "This has been taken back."}}, nil
 	}
 	return data(outcomeOf(result))

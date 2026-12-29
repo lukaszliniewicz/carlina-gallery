@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 )
@@ -41,6 +43,8 @@ type lockedSelectionActivation struct {
 	SelectionActivationWork
 	BindingID, PreviousPolicyID, ActorUserID, ActorSessionID, RequestID, JobID, Cursor string
 	Generation, AuthorityRevision, Sequence                                            int64
+	// TakesBack is the entry in the log of changes that this takes back, if it does.
+	TakesBack string
 }
 
 const selectionActivationColumns = `work_id::text, policy_id::text, state, checks_completed, passes,
@@ -117,9 +121,9 @@ func (repository *Repository) startSelectionActivationIfNeeded(ctx context.Conte
 	}
 	return scanSelectionActivation(tx.QueryRow(ctx, `INSERT INTO carlina.source_selection_activation_work
  (work_id,source_binding_id,policy_id,previous_policy_id,expected_selection_generation,expected_authority_revision,
- actor_user_id,actor_session_id,request_id,job_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7::uuid,$8::uuid,$9,$10::uuid)
+ actor_user_id,actor_session_id,request_id,job_id,takes_back) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7::uuid,$8::uuid,$9,$10::uuid,NULLIF($11,'')::uuid)
  RETURNING `+selectionActivationColumns, workID, authorization.SourceBindingID, policy.ID, authorization.ActivePolicyID,
-		authorization.SelectionGeneration, authority, session.User.ID, session.ID, requestID, jobID))
+		authorization.SelectionGeneration, authority, session.User.ID, session.ID, requestID, jobID, changelog.TakenBackIn(ctx)))
 }
 
 // Only the initial binding discovery is unlocked. Every writer then locks
@@ -144,10 +148,10 @@ func (repository *Repository) lockSelectionActivation(ctx context.Context, tx pg
 	}
 	err = tx.QueryRow(ctx, `SELECT `+selectionActivationColumns+`,previous_policy_id::text,
  expected_selection_generation,expected_authority_revision,actor_user_id::text,actor_session_id::text,request_id,
- job_id::text,COALESCE(cursor_source_object_id::text,''),sequence
+ job_id::text,COALESCE(cursor_source_object_id::text,''),sequence,COALESCE(takes_back::text,'')
  FROM carlina.source_selection_activation_work WHERE work_id=$1::uuid FOR UPDATE`, payload.WorkID).Scan(
 		&work.ID, &work.PolicyID, &work.State, &work.ChecksCompleted, &work.Passes, &work.CreatedAt, &work.UpdatedAt, &work.FailureCode,
-		&work.PreviousPolicyID, &work.Generation, &work.AuthorityRevision, &work.ActorUserID, &work.ActorSessionID, &work.RequestID, &work.JobID, &work.Cursor, &work.Sequence)
+		&work.PreviousPolicyID, &work.Generation, &work.AuthorityRevision, &work.ActorUserID, &work.ActorSessionID, &work.RequestID, &work.JobID, &work.Cursor, &work.Sequence, &work.TakesBack)
 	if err != nil {
 		return work, err
 	}
@@ -218,7 +222,14 @@ func (repository *Repository) ProcessSelectionActivationBatch(ctx context.Contex
 			if err != nil {
 				return SelectionActivationBatch{}, err
 			}
-			if _, err = repository.flipSelectionAuthority(ctx, tx, session, authorization, policy, work.RequestID, evaluation); err != nil {
+			logging := ctx
+			if work.TakesBack != "" {
+				logging = changelog.Quietly(ctx)
+				if err := changelog.Done(ctx, tx, changelog.Entry{ID: work.TakesBack, LastStep: math.MaxInt64}); err != nil {
+					return SelectionActivationBatch{}, err
+				}
+			}
+			if _, err = repository.flipSelectionAuthority(logging, tx, session, authorization, policy, work.RequestID, evaluation); err != nil {
 				return SelectionActivationBatch{}, err
 			}
 			document, err := json.Marshal(evaluation)
