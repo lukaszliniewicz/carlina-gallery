@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
@@ -51,6 +54,19 @@ type EmbeddingOptions struct {
 	// Timeout limits the work on one photo.
 	Timeout      time.Duration
 	MaximumBytes int64
+	// Begin prepares a batch of photos. It returns nothing if the batch has to wait.
+	// Without it, the provider gets one photo after the other.
+	Begin func(context.Context) (*EmbeddingBatch, error)
+}
+
+// EmbeddingBatch is how the photos of a batch become vectors.
+type EmbeddingBatch struct {
+	Provider EmbeddingProvider
+	AtOnce   int
+	// Interrupted says that the rest of the batch has to wait.
+	Interrupted func() bool
+	// End comes after the batch, with the number of new vectors and the time for them.
+	End func(embedded int, took time.Duration)
 }
 
 type EmbeddingSummary struct {
@@ -66,7 +82,6 @@ type EmbeddingSummary struct {
 // is missing follows from the photos and the models.
 type EmbeddingWorker struct {
 	repository embeddingRepository
-	provider   EmbeddingProvider
 	stores     map[string]storage.ObjectStore
 	converter  *media.Converter
 	options    EmbeddingOptions
@@ -75,8 +90,15 @@ type EmbeddingWorker struct {
 func NewEmbedding(repository embeddingRepository, provider EmbeddingProvider, stores []storage.ObjectStore,
 	converter *media.Converter, options EmbeddingOptions,
 ) (*EmbeddingWorker, error) {
-	if repository == nil || provider == nil {
+	if repository == nil || (provider == nil) == (options.Begin == nil) {
 		return nil, fmt.Errorf("embedding worker requires repository and provider dependencies")
+	}
+	if options.Begin == nil {
+		options.Begin = func(context.Context) (*EmbeddingBatch, error) {
+			return &EmbeddingBatch{
+				Provider: provider, AtOnce: 1, Interrupted: func() bool { return false }, End: func(int, time.Duration) {},
+			}, nil
+		}
 	}
 	if options.Timeout == 0 {
 		options.Timeout = defaultEmbeddingTimeout
@@ -100,7 +122,7 @@ func NewEmbedding(repository embeddingRepository, provider EmbeddingProvider, st
 	if len(storeMap) == 0 {
 		return nil, fmt.Errorf("embedding worker requires at least one object store")
 	}
-	return &EmbeddingWorker{repository: repository, provider: provider, stores: storeMap, converter: converter, options: options}, nil
+	return &EmbeddingWorker{repository: repository, stores: storeMap, converter: converter, options: options}, nil
 }
 
 // RunOnce sends some of the missing photos to every model in use, and follows up
@@ -131,41 +153,62 @@ func (worker *EmbeddingWorker) RunOnce(ctx context.Context) (EmbeddingSummary, e
 // catchUp goes through a batch of photos that a model does not know.
 func (worker *EmbeddingWorker) catchUp(ctx context.Context, model search.Space, summary *EmbeddingSummary) error {
 	photos, err := worker.repository.Missing(ctx, model, embeddingBatch)
-	if err != nil {
+	if err != nil || len(photos) == 0 {
 		return err
 	}
-	failures := 0
+	batch, err := worker.options.Begin(ctx)
+	if err != nil || batch == nil {
+		return err
+	}
+	began, before := time.Now(), summary.Embedded
+	defer func() { batch.End(summary.Embedded-before, time.Since(began)) }()
+	var mutex sync.Mutex // for the summary and what follows
+	failures, stopped := 0, false
+	group, groupContext := errgroup.WithContext(ctx)
+	group.SetLimit(batch.AtOnce)
 	for _, photo := range photos {
-		err := worker.embed(ctx, model, photo)
-		var failure *embeddingFailure
-		switch {
-		case err == nil:
-			summary.Embedded++
-			failures = 0
-		case ctx.Err() != nil:
-			return ctx.Err()
-		case errors.Is(err, search.ErrNotPermitted):
-			summary.Skipped++
-		case errors.Is(err, search.ErrProviderConfigChanged), errors.Is(err, search.ErrEmbeddingUnavailable),
-			errors.Is(err, providers.ErrProviderConfigMismatch), errors.Is(err, providers.ErrProviderNotConfigured),
-			errors.Is(err, providers.ErrSpaceMismatch):
-			// That says nothing about the photo. The next look finds the model as
-			// it is then.
-			return nil
-		case errors.As(err, &failure):
-			if err := worker.repository.Fail(ctx, model, photo, failure.code, failure.again); err != nil {
-				return err
-			}
-			summary.Failed++
-			if failures++; failure.again || failures == embeddingFailuresInARow {
+		group.Go(func() error {
+			mutex.Lock()
+			stopped = stopped || batch.Interrupted()
+			stop := stopped
+			mutex.Unlock()
+			if stop {
 				return nil
 			}
-		default:
-			return err
-		}
+			err := worker.embed(groupContext, batch, model, photo)
+			mutex.Lock()
+			defer mutex.Unlock()
+			var failure *embeddingFailure
+			switch {
+			case err == nil:
+				summary.Embedded++
+				failures = 0
+			case groupContext.Err() != nil:
+				return groupContext.Err()
+			case errors.Is(err, search.ErrNotPermitted):
+				summary.Skipped++
+			case errors.Is(err, search.ErrProviderConfigChanged), errors.Is(err, search.ErrEmbeddingUnavailable),
+				errors.Is(err, providers.ErrProviderConfigMismatch), errors.Is(err, providers.ErrProviderNotConfigured),
+				errors.Is(err, providers.ErrSpaceMismatch):
+				// That says nothing about the photo. The next look finds the model as
+				// it is then.
+				stopped = true
+			case errors.As(err, &failure):
+				if err := worker.repository.Fail(groupContext, model, photo, failure.code, failure.again); err != nil {
+					return err
+				}
+				summary.Failed++
+				failures++
+				stopped = stopped || failure.again || failures == embeddingFailuresInARow
+			default:
+				return err
+			}
+			return nil
+		})
 	}
-	summary.More = summary.More || len(photos) == embeddingBatch
-	return nil
+	err = group.Wait()
+	summary.More = summary.More || len(photos) == embeddingBatch && !stopped
+	return err
 }
 
 // embeddingFailure is why there is no vector of a photo. With again, the cause is
@@ -178,10 +221,10 @@ type embeddingFailure struct {
 func (failure *embeddingFailure) Error() string { return failure.code }
 
 // embed sends the picture of a photo to the provider and stores the vector.
-func (worker *EmbeddingWorker) embed(ctx context.Context, model search.Space, photo search.Photo) error {
+func (worker *EmbeddingWorker) embed(ctx context.Context, batch *EmbeddingBatch, model search.Space, photo search.Photo) error {
 	limited, cancel := context.WithTimeout(ctx, worker.options.Timeout)
 	defer cancel()
-	vector, err := worker.send(limited, model, photo)
+	vector, err := worker.send(limited, batch, model, photo)
 	if err != nil {
 		if limited.Err() != nil {
 			// The error only says what was cut off.
@@ -196,7 +239,7 @@ func (worker *EmbeddingWorker) embed(ctx context.Context, model search.Space, ph
 }
 
 // send returns what the provider makes of the picture of a photo.
-func (worker *EmbeddingWorker) send(ctx context.Context, model search.Space, photo search.Photo) ([]float32, error) {
+func (worker *EmbeddingWorker) send(ctx context.Context, batch *EmbeddingBatch, model search.Space, photo search.Photo) ([]float32, error) {
 	data, err := worker.loadPicture(ctx, model, photo)
 	if err != nil {
 		return nil, err
@@ -206,7 +249,7 @@ func (worker *EmbeddingWorker) send(ctx context.Context, model search.Space, pho
 	if err := authorize(ctx); err != nil {
 		return nil, err
 	}
-	vector, err := worker.provider.EmbedImage(providers.WithEmbeddingEgressAuthorization(ctx, authorize), model, "image/jpeg", data)
+	vector, err := batch.Provider.EmbedImage(providers.WithEmbeddingEgressAuthorization(ctx, authorize), model, "image/jpeg", data)
 	var refused *providers.ProviderError
 	if errors.As(err, &refused) && !errors.Is(err, providers.ErrProviderConfigMismatch) &&
 		!errors.Is(err, providers.ErrProviderNotConfigured) && !errors.Is(err, providers.ErrSpaceMismatch) {

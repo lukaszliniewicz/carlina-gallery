@@ -32,6 +32,8 @@ type LibraryModel struct {
 	Name     string `json:"name"`
 	External bool   `json:"external"`
 	Works    bool   `json:"works"`
+	// Fetching means that the gallery does not have the files of its own model yet.
+	Fetching bool `json:"fetching"`
 	Progress
 	// Approvals is what an external model may have, the uploaded photos first.
 	Approvals []consents.Approval `json:"approvals"`
@@ -83,7 +85,7 @@ func (repository *Repository) Library(ctx context.Context, userID, libraryID str
 		}
 		result.Models = make([]LibraryModel, len(spaces))
 		for index, space := range spaces {
-			model := LibraryModel{SpaceID: space.ID, Provider: space.ProviderKey, Name: space.ProviderName, External: space.External, Works: space.State == "active", Approvals: []consents.Approval{}}
+			model := LibraryModel{SpaceID: space.ID, Provider: space.ProviderKey, Name: space.ProviderName, External: space.External, Works: space.State == "active", Fetching: space.ProviderKind == ProviderOwn && space.State != "active", Approvals: []consents.Approval{}}
 			allowed, err := readPermissions(ctx, transaction, space.ID, libraryID)
 			if err != nil {
 				return err
@@ -130,8 +132,15 @@ func progress(ctx context.Context, database querier, spaceID, libraryID string, 
 // SetLibrary switches search on or off for a library. Its vectors stay, so
 // switching it on again costs nothing.
 func (repository *Repository) SetLibrary(ctx context.Context, actor Actor, libraryID string, enabled bool) error {
-	return repository.changeLibrary(ctx, actor, libraryID, func(transaction pgx.Tx) error {
-		var before bool
+	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		_, err := setLibraryTx(ctx, transaction, actor, libraryID, enabled)
+		return err
+	})
+}
+
+// setLibraryTx also says how it was before.
+func setLibraryTx(ctx context.Context, transaction pgx.Tx, actor Actor, libraryID string, enabled bool) (before bool, err error) {
+	err = changeLibraryTx(ctx, transaction, actor, libraryID, func(transaction pgx.Tx) error {
 		var name string
 		if err := transaction.QueryRow(ctx, `
 			SELECT enabled, name FROM carlina.library_search JOIN carlina.libraries USING (library_id)
@@ -151,6 +160,7 @@ func (repository *Repository) SetLibrary(ctx context.Context, actor Actor, libra
 		return insertAudit(ctx, transaction, actor.UserID, libraryID, "search.library_changed", "library", libraryID, actor.RequestID,
 			map[string]any{"enabled": enabled})
 	})
+	return before, err
 }
 
 // Allow replaces what the actor lets the provider of an external model have. That is
@@ -193,28 +203,32 @@ func (repository *Repository) RetryFailed(ctx context.Context, actor Actor, libr
 // changeLibrary checks the actor and locks the settings of the library. The
 // worker waits for that before it sends or stores anything of the library.
 func (repository *Repository) changeLibrary(ctx context.Context, actor Actor, libraryID string, change func(pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		return changeLibraryTx(ctx, transaction, actor, libraryID, change)
+	})
+}
+
+func changeLibraryTx(ctx context.Context, transaction pgx.Tx, actor Actor, libraryID string, change func(pgx.Tx) error) error {
 	if !uuidPattern.MatchString(actor.UserID) || !uuidPattern.MatchString(libraryID) || len(actor.RequestID) > 128 {
 		return ErrInvalidInput
 	}
-	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		if err := access.RequireSession(ctx, transaction, actor.UserID, actor.SessionID); err != nil {
-			return err
-		}
-		if _, err := transaction.Exec(ctx, `SELECT FROM carlina.installation WHERE singleton FOR SHARE`); err != nil {
-			return fmt.Errorf("lock the search models: %w", err)
-		}
-		if err := authorizeLibraryManagement(ctx, transaction, actor.UserID, libraryID); err != nil {
-			return err
-		}
-		if _, err := transaction.Exec(ctx, `
-			INSERT INTO carlina.library_search (library_id, enabled, changed_by) VALUES ($1::uuid, false, $2::uuid)
-			ON CONFLICT (library_id) DO NOTHING`, libraryID, actor.UserID); err != nil {
-			return fmt.Errorf("prepare the search settings of a library: %w", err)
-		}
-		if _, err := transaction.Exec(ctx, `
-			SELECT FROM carlina.library_search WHERE library_id = $1::uuid FOR UPDATE`, libraryID); err != nil {
-			return fmt.Errorf("lock the search settings of a library: %w", err)
-		}
-		return change(transaction)
-	})
+	if err := access.RequireSession(ctx, transaction, actor.UserID, actor.SessionID); err != nil {
+		return err
+	}
+	if _, err := transaction.Exec(ctx, `SELECT FROM carlina.installation WHERE singleton FOR SHARE`); err != nil {
+		return fmt.Errorf("lock the search models: %w", err)
+	}
+	if err := authorizeLibraryManagement(ctx, transaction, actor.UserID, libraryID); err != nil {
+		return err
+	}
+	if _, err := transaction.Exec(ctx, `
+		INSERT INTO carlina.library_search (library_id, enabled, changed_by) VALUES ($1::uuid, false, $2::uuid)
+		ON CONFLICT (library_id) DO NOTHING`, libraryID, actor.UserID); err != nil {
+		return fmt.Errorf("prepare the search settings of a library: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `
+		SELECT FROM carlina.library_search WHERE library_id = $1::uuid FOR UPDATE`, libraryID); err != nil {
+		return fmt.Errorf("lock the search settings of a library: %w", err)
+	}
+	return change(transaction)
 }

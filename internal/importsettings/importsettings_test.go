@@ -79,3 +79,13 @@ func TestMemoryIsHalfOfTheComputer(t *testing.T) {
 		}
 	}
 }
+
+func TestTheModelForSearchLeavesProcessorsToOthers(t *testing.T) {
+	t.Parallel()
+	for processors, want := range map[int]int{0: 1, 1: 1, 2: 1, 4: 2, 8: 4, 32: 4} {
+		here := computer.Computer{Processors: processors}
+		if full, background := PaceFull.ModelThreads(here), PaceBackground.ModelThreads(here); full != want || background != 1 {
+			t.Errorf("%d processors: %d threads, want %d, and %d in the background", processors, full, want, background)
+		}
+	}
+}

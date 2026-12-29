@@ -50,7 +50,7 @@ func Measure(ctx context.Context, config ProviderConfig, credential []byte) (Spa
 	if err != nil {
 		return SpaceConfig{}, err
 	}
-	runtime, err := newProviderRuntime(config, credential)
+	runtime, err := newProviderRuntime(config, credential, nil)
 	if err != nil {
 		return SpaceConfig{}, err
 	}

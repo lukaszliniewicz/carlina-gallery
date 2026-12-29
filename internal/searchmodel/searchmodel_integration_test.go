@@ -3,19 +3,22 @@
 package searchmodel
 
 import (
-	"embed"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"image"
 	"image/color"
+	"io"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 )
-
-//go:embed testdata/*.onnx
-var smallModels embed.FS
 
 // These run in the image of the gallery, see scripts/test-image.sh.
 func program(t *testing.T) string {
@@ -30,7 +33,7 @@ func program(t *testing.T) string {
 func TestTheProgramWithSmallModels(t *testing.T) {
 	command, folder := program(t), t.TempDir()
 	file := func(name string) string {
-		contents, err := smallModels.ReadFile("testdata/" + name)
+		contents, err := tinyModels.ReadFile("tiny/" + name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,10 +143,7 @@ func TestTheModelFindsWhatATextSays(t *testing.T) {
 		}
 		best, name := -1.0, ""
 		for candidate, picture := range vectors {
-			var likeness float64
-			for index := range vector {
-				likeness += float64(vector[index]) * float64(picture[index])
-			}
+			likeness := alike(vector, picture)
 			t.Logf("%s, %s: %.3f", text, candidate, likeness)
 			if likeness > best {
 				best, name = likeness, candidate
@@ -151,6 +151,84 @@ func TestTheModelFindsWhatATextSays(t *testing.T) {
 		}
 		if name != want {
 			t.Errorf("%q finds the %s", text, name)
+		}
+	}
+}
+
+func alike(one, other []float32) (likeness float64) {
+	for index := range one {
+		likeness += float64(one[index]) * float64(other[index])
+	}
+	return likeness
+}
+
+// A library can have previews in both formats, and one search goes through all of them.
+// The model gets a JPEG XL by way of a JPEG. A PNG is no nearer and takes longer.
+func TestTheFormatOfAPreviewMakesNoDifference(t *testing.T) {
+	command := program(t)
+	photos, err := filepath.Glob("../media/testdata/faces/*.jpg")
+	if err != nil || len(photos) == 0 {
+		t.Fatalf("no photos: %v", err)
+	}
+	renderer, err := media.NewRenderer(media.RendererOptions{VIPSCommand: "vips", PicturesCommand: media.PicturesProgram, TemporaryRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	converter := media.NewConverter(0)
+	preview := func(photo []byte, format media.PreviewFormat, quality media.PreviewQuality) (contents []byte) {
+		t.Helper()
+		config, _, err := image.DecodeConfig(bytes.NewReader(photo))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash := sha256.Sum256(photo)
+		err = renderer.RenderPreviews(t.Context(), media.Original{
+			Reader: bytes.NewReader(photo), Bytes: int64(len(photo)), SHA256: hex.EncodeToString(hash[:]),
+			Width: config.Width, Height: config.Height, Format: imageformat.FormatJPEG,
+		}, []media.PreviewSize{media.PreviewMedium}, media.PreviewEncoding{Format: format, Quality: quality}, func(file media.PreviewFile) (err error) {
+			contents, err = io.ReadAll(file.Reader)
+			return err
+		})
+		if err == nil && format == media.PreviewJXL {
+			contents, err = converter.JPEG(t.Context(), "preview", func(context.Context) ([]byte, error) { return contents, nil })
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return contents
+	}
+	folder := os.Getenv("CARLINA_SEARCH_MODEL")
+	pictures := NewPictures(command, filepath.Join(folder, picturesFile), 2)
+	defer pictures.Close()
+	for _, path := range photos {
+		photo, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, quality := range []media.PreviewQuality{media.QualityBalanced, media.QualityFine} {
+			var small [2][]byte
+			var vectors [2][]float32
+			for index, format := range []media.PreviewFormat{media.PreviewJPEG, media.PreviewJXL} {
+				contents := preview(photo, format, quality)
+				if small[index], err = shrink(contents); err != nil {
+					t.Fatal(err)
+				}
+				if folder == "" {
+					continue
+				}
+				if vectors[index], err = pictures.Embed(t.Context(), contents); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var difference float64
+			for index, value := range small[0] {
+				difference += math.Abs(float64(value)-float64(small[1][index])) / float64(len(small[0]))
+			}
+			t.Logf("%s, %s: %.2f of 255, likeness %.4f", filepath.Base(path), quality, difference, alike(vectors[0], vectors[1]))
+			// Two of these photos have a likeness between 0.53 and 0.77.
+			if difference > 3 || folder != "" && alike(vectors[0], vectors[1]) < 0.98 {
+				t.Errorf("%s is another picture as JPEG XL", filepath.Base(path))
+			}
 		}
 	}
 }

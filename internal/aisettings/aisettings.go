@@ -22,6 +22,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
@@ -166,6 +167,8 @@ func (Secret) MarshalJSON() ([]byte, error) { return []byte(`"(hidden)"`), nil }
 
 type record struct {
 	Providers []providers.ProviderConfig `json:"providers"`
+	// OwnLibraries are those where search came on together with the model of the gallery.
+	OwnLibraries []string `json:"own_libraries,omitempty"`
 }
 
 func (saved record) find(key string) int {
@@ -192,13 +195,18 @@ type Service struct {
 	cipher  *identity.CredentialCipher
 	records *settings.Records
 	search  *search.Repository
+	own     *searchmodel.Model
 
-	mutex  sync.Mutex
-	latest *connected
+	mutex    sync.Mutex
+	latest   *connected
+	fetching ownFetching
 }
 
-func New(pool *pgxpool.Pool, cipher *identity.CredentialCipher, searchRepository *search.Repository) *Service {
-	return &Service{pool: pool, cipher: cipher, records: settings.NewRecords(pool), search: searchRepository}
+func New(pool *pgxpool.Pool, cipher *identity.CredentialCipher, searchRepository *search.Repository, own *searchmodel.Model) *Service {
+	return &Service{
+		pool: pool, cipher: cipher, records: settings.NewRecords(pool), search: searchRepository, own: own,
+		fetching: ownFetching{again: make(chan struct{}, 1)},
+	}
 }
 
 // connected is one saved version of the providers, ready for use.
@@ -246,6 +254,7 @@ func (service *Service) load(ctx context.Context) (*connected, error) {
 		return nil, fmt.Errorf("read the AI providers: %w", err)
 	}
 	fresh := &connected{keys: map[string]storedKey{}, problems: map[string]Problem{}, registry: providers.NewRegistry()}
+	fresh.registry.Own = service.own
 	var version int64
 	var value []byte
 	var providerKey *string

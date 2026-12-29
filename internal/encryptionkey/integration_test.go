@@ -23,6 +23,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -242,7 +243,7 @@ func openRepositories(t *testing.T, pool *pgxpool.Pool, cipher *identity.Credent
 	if err != nil {
 		t.Fatal(err)
 	}
-	return repository, aisettings.New(pool, cipher, searchRepository)
+	return repository, aisettings.New(pool, cipher, searchRepository, searchmodel.New(t.TempDir(), 1))
 }
 
 func (g gallery) startFlow(t *testing.T, ctx context.Context) identity.NextcloudPoll {

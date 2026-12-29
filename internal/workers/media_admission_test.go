@@ -59,6 +59,37 @@ func TestPhotosShareTheMemoryByTheirSize(t *testing.T) {
 	})
 }
 
+func TestTheModelForSearchGetsWhatPhotosLeave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		worker := newMemoryTestWorker(100, 30)
+		photo := worker.mustReserve(t, newPhoto, 60)
+		if release := worker.reserveForModel(50); release != nil {
+			t.Fatal("the model got memory that a photo has")
+		}
+		photo()
+		// It is alone if it needs more than there is, apart from who waits in front of a screen.
+		release := worker.reserveForModel(500)
+		if release == nil {
+			t.Fatal("the model got nothing although no photo is read")
+		}
+		worker.mustReserve(t, openedPhoto, 30)()
+		if worker.waiting.Load() != 0 {
+			t.Error("a photo is said to wait for the model")
+		}
+		got := make(chan func())
+		go func() { got <- worker.mustReserve(t, newPhoto, 10) }()
+		synctest.Wait()
+		if worker.waiting.Load() != 1 {
+			t.Error("nobody says that a photo waits")
+		}
+		release()
+		(<-got)()
+		if worker.waiting.Load() != 0 {
+			t.Error("the photo still waits")
+		}
+	})
+}
+
 func TestAPhotoThatNeedsTooMuchIsReadAlone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for name, bytes := range map[string]int64{"more than there is": 101, "nobody knows how much": 0} {

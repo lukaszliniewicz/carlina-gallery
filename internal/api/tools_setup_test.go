@@ -44,7 +44,7 @@ func TestWhatIsLeftOfTheSetUp(t *testing.T) {
 		"everything": {func(found *setup) {
 			*found = setup{Computer: shownComputer{FreeDiskGB: 1}, small: 155_000, large: 720_000, seesFolders: true, People: []shownPerson{{ID: "a"}}}
 		}, []string{"There is no library.", "No folder with photos", "No Nextcloud is set.", "room for the previews of about 6927 photos, or of 1227 with", "There is no map.",
-			"connects it at PAGE/ai", "No AI service describes photos. The person connects one at PAGE/ai", "Nobody is found by their face.", "makes accounts at PAGE/accounts", "People with an account and no library: 1."}},
+			"connect an AI service at PAGE/ai", "No AI service describes photos. The person connects one at PAGE/ai", "Nobody is found by their face.", "makes accounts at PAGE/accounts", "People with an account and no library: 1."}},
 		"folders with a key that is not for them": {func(found *setup) { found.seesFolders, found.signedIn, found.Folders = false, false, nil }, []string{"Nothing."}},
 		"folders with problems": {func(found *setup) {
 			found.signedIn = false
@@ -57,6 +57,9 @@ func TestWhatIsLeftOfTheSetUp(t *testing.T) {
 		"no room": {func(found *setup) { found.Previews.Waiting, found.Computer.FreeDiskGB = 10_000, 3 },
 			[]string{"do not fit on the disk", "temporary_space_mb is more"}},
 		"previews that failed": {func(found *setup) { found.Previews.Failed = 4 }, []string{"Previews that could not be made: 4."}},
+		"a model that is on its way": {func(found *setup) {
+			found.Models[0].Problem, found.OwnModel = "provider_fetching", shownOwnModel{State: "fetching", MB: 366, FetchedMB: 90, Problem: "no_room"}
+		}, []string{"on its way: 90 of 366 MB.", "own_search_model tries again."}},
 		"a model without a choice": {func(found *setup) { found.Settings.SearchModel = "" },
 			[]string{"No model is chosen"}},
 		"a model that does not work, for libraries that do not want it": {func(found *setup) {

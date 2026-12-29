@@ -22,6 +22,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
 )
 
 const (
@@ -45,6 +46,7 @@ type setup struct {
 	Previews  backlog        `json:"previews"`
 	Choices   shownChoices   `json:"preview_choices"`
 	Faces     backlog        `json:"faces"`
+	OwnModel  shownOwnModel  `json:"own_search_model"`
 	Models    []shownModel   `json:"models"`
 	Libraries []shownLibrary `json:"libraries"`
 	People    []shownPerson  `json:"people"`
@@ -103,6 +105,16 @@ type shownChoice struct {
 type backlog struct {
 	Waiting int `json:"waiting"`
 	Failed  int `json:"failed"`
+}
+
+// shownOwnModel is the model for search by meaning that this computer can run itself.
+type shownOwnModel struct {
+	State     string              `json:"state"`
+	MB        int64               `json:"mb"`
+	FetchedMB int64               `json:"fetched_mb"`
+	Problem   searchmodel.Problem `json:"problem,omitempty"`
+	// Hours is for all photos, once the model is there.
+	Hours float64 `json:"hours"`
 }
 
 // shownModel is a model of a connected AI service.
@@ -164,13 +176,14 @@ func (visit *visit) setup() (setup, error) {
 		chosenMap mapsettings.Map
 		nextcloud nextcloudsettings.Server
 		services  struct{ Providers []aisettings.Provider }
+		ownModel  aisettings.OwnModel
 		found     setup
 		people    struct{ Users []identity.User }
 		libraries struct{ Libraries []identity.LibraryDirectory }
 	)
 	for address, answer := range map[string]any{
 		"computer": &here, "settings/importing": &limits, "settings/previews": &pictures, "settings/previews/choices": &choices, "settings/faces": &faceState,
-		"settings/map": &chosenMap, "settings/nextcloud": &nextcloud, "settings/ai": &services, "settings/ai/search": &found.searchModels,
+		"settings/map": &chosenMap, "settings/nextcloud": &nextcloud, "settings/ai": &services, "settings/ai/search": &found.searchModels, "settings/ai/search/own": &ownModel,
 		"users": &people, "libraries": &libraries,
 	} {
 		if err := visit.ask(http.MethodGet, "/api/v1/admin/"+address, nil, answer); err != nil {
@@ -186,6 +199,7 @@ func (visit *visit) setup() (setup, error) {
 	}
 	found.Previews, found.Faces = backlog{pictures.Waiting, pictures.Failed}, backlog{faceState.Waiting, faceState.Failed}
 	found.weigh(choices)
+	found.OwnModel = shownOwnModel{ownModel.State, ownModel.Bytes / megabyte, ownModel.FetchedBytes / megabyte, ownModel.Problem, hours(ownModel.Seconds)}
 	found.Models = modelsOf(services.Providers)
 	for _, person := range people.Users {
 		found.People = append(found.People, shownPerson{person.ID, person.DisplayName, person.SystemRole == identity.SystemRoleAdmin, person.State != "active"})
@@ -216,8 +230,7 @@ func (found *setup) weigh(choices previews.Choices) {
 	found.small, found.large = smallPreviewBytes, largePreviewBytes
 	found.Choices = shownChoices{Photos: choices.Photos, Measured: choices.Measured}
 	for _, choice := range choices.Choices {
-		hours := math.Round(float64(choice.Seconds)/360) / 10
-		found.Choices.Choices = append(found.Choices.Choices, shownChoice{choice.Format, choice.Quality, choice.LargeInAdvance, gigabytes(choice.Bytes), hours, choice.OpensMS, choice.FirstOpensMS})
+		found.Choices.Choices = append(found.Choices.Choices, shownChoice{choice.Format, choice.Quality, choice.LargeInAdvance, gigabytes(choice.Bytes), hours(choice.Seconds), choice.OpensMS, choice.FirstOpensMS})
 		if choices.Photos == 0 || choice.Format != found.Settings.PreviewFormat || choice.Quality != found.Settings.PreviewQuality {
 			continue
 		}
@@ -306,6 +319,8 @@ func allowedOf(approvals []consents.Approval) string {
 }
 
 func gigabytes(bytes int64) float64 { return float64(bytes*10/gigabyte) / 10 }
+
+func hours(seconds int64) float64 { return math.Round(float64(seconds)/360) / 10 }
 
 // advice says what is missing and what would suit this computer. It has no names, which
 // come from people, so all of it is the gallery's own word.
@@ -417,16 +432,23 @@ func (found setup) adviseOnModels(say func(string, ...any), page func(string) st
 		if model.Describes {
 			describing++
 		}
-		if model.Problem != "" {
+		if model.Problem != "" && model.Problem != string(aisettings.ProblemFetching) {
 			broken++
 		}
 	}
 	if broken > 0 {
 		say("Models with a problem: %d. After it is put right, change_settings with check_service tries again.", broken)
 	}
+	own := found.OwnModel
+	if own.State == "fetching" {
+		say("The model for search by meaning is on its way: %d of %d MB.", own.FetchedMB, own.MB)
+	}
+	if own.Problem != "" && own.Problem != searchmodel.NoConnection {
+		say("It does not go on, see problem in own_search_model. When that is put right, change_settings with own_search_model tries again.")
+	}
 	switch {
 	case searching == 0:
-		say("Nobody can search by meaning, for example for children on a beach. That needs an AI service, either on a computer of their own or outside. The person connects it at %s, because its key is not for programs.", page("ai"))
+		say("Nobody can search by meaning, for example for children on a beach. With own_search_model, this computer does it: the gallery fetches %d MB and then needs about %.1f hours for all photos, which do not leave the house. The person can also connect an AI service at %s, because its key is not for programs.", own.MB, own.Hours, page("ai"))
 	case found.Settings.SearchModel == "":
 		say("No model is chosen for search by meaning. change_settings takes a search_model.")
 	default:
@@ -462,6 +484,7 @@ type settingsInput struct {
 	OwnNetwork       *bool                `json:"own_network,omitempty" jsonschema:"whether that Nextcloud is in the home network"`
 	Expected         *int                 `json:"expected,omitempty" jsonschema:"for another Nextcloud address: how many accounts have to sign in again, as the call without it says"`
 	SearchModel      string               `json:"search_model,omitempty" jsonschema:"of a model in check_setup"`
+	OwnSearchModel   bool                 `json:"own_search_model,omitempty" jsonschema:"fetch the model for search by meaning that this computer runs itself, and switch search on in the libraries of this person"`
 	CheckService     string               `json:"check_service,omitempty" jsonschema:"service of a model, to test it again"`
 	Again            string               `json:"again,omitempty" jsonschema:"failed_previews, failed_faces, or all_previews, which takes long: those of another format or quality than the chosen one, or all if there are none"`
 }
@@ -538,6 +561,12 @@ func changeSettings(visit *visit, input settingsInput) ([]mcp.Content, error) {
 			return nil, err
 		}
 	}
+	if input.OwnSearchModel {
+		if err := visit.startOwnModel(); err != nil {
+			return nil, fmt.Errorf("own_search_model: %w. What comes before it is done: %s", err, cmp.Or(strings.Join(done, ", "), "nothing"))
+		}
+		done = append(done, "own_search_model")
+	}
 	type step struct {
 		wanted                bool
 		name, method, address string
@@ -562,6 +591,28 @@ func changeSettings(visit *visit, input settingsInput) ([]mcp.Content, error) {
 		return nil, errors.New("say what is to change. check_setup shows the settings")
 	}
 	return saying("This is done: %s. check_setup shows how it goes on, and undo_change takes back what is different now.", strings.Join(done, ", ")), nil
+}
+
+// startOwnModel switches search on where this person can decide it as a member.
+func (visit *visit) startOwnModel() error {
+	var directory struct{ Libraries []identity.LibraryDirectory }
+	if err := visit.ask(http.MethodGet, "/api/v1/admin/libraries", nil, &directory); err != nil {
+		return err
+	}
+	person, libraries := visit.session().User.ID, []string{}
+	for _, library := range directory.Libraries {
+		if role := accessOf(directory.Libraries, library.LibraryID, person).Role; role == identity.MembershipRoleOwner || role == identity.MembershipRoleManager {
+			libraries = append(libraries, library.LibraryID)
+		}
+	}
+	var model aisettings.OwnModel
+	if err := visit.ask(http.MethodPost, "/api/v1/admin/settings/ai/search/own", map[string]any{"library_ids": libraries}, &model); err != nil {
+		return err
+	}
+	if model.Problem == searchmodel.NotPossible {
+		return errors.New("the program for the model does not run on this computer")
+	}
+	return nil
 }
 
 // megabytes stays below what the gallery refuses in any case.

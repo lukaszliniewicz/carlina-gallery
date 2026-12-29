@@ -32,7 +32,7 @@ services:
       - -eu
       - -c
       - >-
-        install -d -m 0750 /data/previews /data/originals
+        install -d -m 0750 /data/previews /data/models /data/originals
         && install -d -m 0700 /data/upload-spool
         && chown -R ${CARLINA_DEV_UID:-1000}:${CARLINA_DEV_GID:-1000} /data
     volumes:
@@ -57,6 +57,7 @@ services:
       CARLINA_CREDENTIAL_KEY_FILE: /run/carlina-dev/credential.key
       CARLINA_WEB_DIRECTORY: /workspace/web-project/build
       CARLINA_PREVIEW_DIRECTORY: /data/previews
+      CARLINA_MODEL_DIRECTORY: /data/models
       CARLINA_MANAGED_ORIGINAL_DIRECTORY: /data/originals
       CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY: /data/upload-spool
       CARLINA_PHOTO_DIRECTORY: /photos
@@ -146,6 +147,7 @@ services:
       CARLINA_ENVIRONMENT: development
       CARLINA_DATABASE_URL: postgresql://carlina@db:5432/carlina_dev?sslmode=disable
       CARLINA_PREVIEW_DIRECTORY: /data/previews
+      CARLINA_MODEL_DIRECTORY: /data/models
       CARLINA_MANAGED_ORIGINAL_DIRECTORY: /data/originals
       CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY: /data/upload-spool
     volumes:

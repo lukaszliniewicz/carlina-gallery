@@ -27,6 +27,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
@@ -294,6 +295,20 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	searchRepository, err := search.NewRepository(pool, jobRepository)
+	if err != nil {
+		return err
+	}
+	ownModel, err := worker.NewOwnModel(search.OwnModel{Repository: searchRepository}, workers.OwnModelOptions{
+		Directory: cfg.ModelDirectory, Stores: stores, Logger: logger,
+		Threads: func(ctx context.Context) (int, error) {
+			limits, err := importSettings.Limits(ctx)
+			return limits.Pace.ModelThreads(here), err
+		},
+	})
+	if err != nil {
+		return err
+	}
 	finishStartup(observability.OK)
 	// The upkeep does not wait for a moment without photos, and no photo waits for it.
 	group, groupContext := errgroup.WithContext(ctx)
@@ -302,6 +317,15 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	})
 	if *watch {
 		group.Go(func() error { return keepPreviewsUp(groupContext, worker, *pollInterval, stderr) })
+		group.Go(func() error {
+			for groupContext.Err() == nil {
+				if err := runEmbeddingPasses(groupContext, ownModel, true, *pollInterval, false, stdout); err != nil {
+					logger.Error("search by meaning does not go on", "error", observability.Cause(err))
+					waitForWorkerPoll(groupContext, time.Minute)
+				}
+			}
+			return nil
+		})
 	}
 	return group.Wait()
 }

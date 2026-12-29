@@ -39,11 +39,16 @@ func (repository *Repository) SaveProviderTx(ctx context.Context, transaction pg
 	}
 	// Everything that touches a provider and its spaces locks the provider first.
 	var providerID string
+	state := "active"
+	if provider.Unready {
+		state = "unavailable"
+	}
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.embedding_provider_profiles (
 			provider_key, kind, display_name, config_digest, capabilities, requires_disclosure,
 			state, last_probe_at, last_probe_status
-		) VALUES ($1, $2, $3, $4, $5::jsonb, $6, 'active', clock_timestamp(), 'ok')
+		) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7,
+			CASE $7 WHEN 'active' THEN clock_timestamp() END, CASE $7 WHEN 'active' THEN 'ok' END)
 		ON CONFLICT (provider_key) DO UPDATE
 		SET kind = EXCLUDED.kind, display_name = EXCLUDED.display_name, config_digest = EXCLUDED.config_digest,
 			capabilities = EXCLUDED.capabilities, requires_disclosure = EXCLUDED.requires_disclosure,
@@ -52,7 +57,7 @@ func (repository *Repository) SaveProviderTx(ctx context.Context, transaction pg
 			last_seen_at = clock_timestamp(), updated_at = clock_timestamp()
 		RETURNING provider_id::text
 	`, provider.Key, provider.Kind, provider.DisplayName, provider.ConfigDigest,
-		[]byte(provider.Capabilities), provider.RequiresDisclosure).Scan(&providerID); err != nil {
+		[]byte(provider.Capabilities), provider.RequiresDisclosure, state).Scan(&providerID); err != nil {
 		return fmt.Errorf("save embedding provider %q: %w", provider.Key, err)
 	}
 	spaceIDs := make([]string, 0, len(spaces))
@@ -72,17 +77,17 @@ func (repository *Repository) SaveProviderTx(ctx context.Context, transaction pg
 				preprocessing_digest, input_recipe_key, input_format_key,
 				query_instruction, document_instruction, definition_digest, state
 			) VALUES (
-				$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'active'
+				$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
 			)
 			ON CONFLICT (provider_id, space_key, version) DO UPDATE
-			SET state = 'active', problem = '', last_seen_at = clock_timestamp(), updated_at = clock_timestamp()
+			SET state = EXCLUDED.state, problem = '', last_seen_at = clock_timestamp(), updated_at = clock_timestamp()
 			WHERE stored.definition_digest = EXCLUDED.definition_digest
 			RETURNING space_id::text
 		`, providerID, space.Key, space.Version, space.DisplayName,
 			space.ModelID, space.ModelRevision, space.Dimension,
 			space.NativeDimension, space.AdapterContract,
 			space.PreprocessingDigest, space.InputRecipeKey, space.InputFormatKey,
-			space.QueryInstruction, space.DocumentInstruction, space.DefinitionDigest).Scan(&spaceID)
+			space.QueryInstruction, space.DocumentInstruction, space.DefinitionDigest, state).Scan(&spaceID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%w: embedding space %q version %d has a different definition",
 				ErrConflict, space.Key, space.Version)
@@ -322,6 +327,7 @@ func authorizeLibraryManagement(ctx context.Context, transaction pgx.Tx, userID,
 		SELECT EXISTS (
 			SELECT 1
 			FROM carlina.users AS actor
+			JOIN carlina.libraries AS library ON library.library_id = $2::uuid
 			LEFT JOIN carlina.library_memberships AS membership
 			  ON membership.library_id = $2::uuid
 			 AND membership.user_id = actor.user_id AND membership.state = 'active'

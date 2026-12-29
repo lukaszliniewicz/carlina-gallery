@@ -3,7 +3,10 @@
 # requires-python = ">=3.12"
 # dependencies = ["numpy==2.5.5", "onnx==1.24.0"]
 # ///
-"""Make two models of a few hundred bytes for the tests: uv run make.py
+"""Make two models of a few hundred bytes: uv run make.py
+
+The tests use them, and the gallery tries whether the program works on a computer with
+one of them, before it fetches the large files.
 
 They have the inputs and outputs of the real ones, and a weight of 8 bits. For a picture,
 the answer has the average of each colour in 16 x 16 squares. For a text, it has its

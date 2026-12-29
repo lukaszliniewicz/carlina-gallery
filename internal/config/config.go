@@ -17,11 +17,13 @@ var storeKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,99}$`)
 // Config is the process-level configuration used by galleryd. Secret-bearing
 // provider configuration will live behind secret references in a later phase.
 type Config struct {
-	Environment                 string
-	ListenAddress               string
-	PublicURL                   string
-	WebDirectory                string
-	PreviewDirectory            string
+	Environment      string
+	ListenAddress    string
+	PublicURL        string
+	WebDirectory     string
+	PreviewDirectory string
+	// ModelDirectory is for the files of the model for search by meaning.
+	ModelDirectory              string
 	PreviewStoreKey             string
 	ManagedOriginalDirectory    string
 	ManagedOriginalStoreKey     string
@@ -93,6 +95,10 @@ func LoadWithLookup(lookup LookupEnv) (Config, error) {
 	}
 
 	var err error
+	// The program for the model starts in another folder.
+	if cfg.ModelDirectory, err = filepath.Abs(readString(lookup, "CARLINA_MODEL_DIRECTORY", "var/models")); err != nil {
+		return Config{}, fmt.Errorf("CARLINA_MODEL_DIRECTORY: %w", err)
+	}
 	if cfg.ObservabilityProfiling, err = readBool(lookup, "CARLINA_OBSERVABILITY_PROFILING", false); err != nil {
 		return Config{}, err
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
 )
 
 // embeddingDependencies is what the embedding worker and its doctor share.
@@ -58,6 +59,6 @@ func (dependencies *embeddingDependencies) prepare(ctx context.Context, cfg conf
 	if dependencies.search, err = search.NewRepository(dependencies.pool, queue); err != nil {
 		return err
 	}
-	dependencies.ai = aisettings.New(dependencies.pool, cipher, dependencies.search)
+	dependencies.ai = aisettings.New(dependencies.pool, cipher, dependencies.search, searchmodel.New(cfg.ModelDirectory, 1))
 	return nil
 }

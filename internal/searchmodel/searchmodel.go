@@ -11,6 +11,7 @@ package searchmodel
 import (
 	"context"
 	"encoding/binary"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -22,9 +23,11 @@ const (
 	Program = "carlina-search"
 	// Dimension is how many numbers the model has for a picture or a text.
 	Dimension = 768
+	// PicturesMemory is what the model for pictures takes, with some room.
+	PicturesMemory = 800 << 20
 
-	// The model for pictures keeps 0.8 GB until its program ends, and that for texts
-	// 0.5 GB. The first search after that waits for one more second.
+	// The model for texts keeps 0.5 GB until its program ends. The first search after that
+	// waits for one more second.
 	picturesIdle = time.Minute
 	textsIdle    = 10 * time.Minute
 )
@@ -82,6 +85,24 @@ func (texts Texts) Embed(ctx context.Context, text string) ([]float32, error) {
 
 // Close gives the memory back. The next text starts the program again.
 func (texts Texts) Close() { texts.program.Close() }
+
+// Model is the model as the server has it: its files, and the half that reads texts. The
+// other half is with the photos that come in, because it needs so much memory.
+type Model struct {
+	*Files
+	Texts
+}
+
+// New starts nothing yet.
+func New(directory string, threads int) *Model {
+	return &Model{Files: NewFiles(directory), Texts: NewTexts(Program, filepath.Join(directory, textsFile), threads)}
+}
+
+// PicturesIn returns the half that looks at pictures, for as long as the caller has
+// PicturesMemory for it.
+func PicturesIn(directory string, threads int) Pictures {
+	return NewPictures(Program, filepath.Join(directory, picturesFile), threads)
+}
 
 func ask(ctx context.Context, program *media.ModelProgram, question []byte) ([]float32, error) {
 	answers, err := media.AskModel[[]float32](ctx, program, question)

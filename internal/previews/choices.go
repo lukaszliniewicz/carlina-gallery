@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 )
@@ -123,9 +124,8 @@ func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFac
 		if slower, err = readSpeed(ctx, transaction, searchFaces); err != nil {
 			return err
 		}
-		return transaction.QueryRow(ctx, `
-			SELECT (SELECT count(*) FROM carlina.assets WHERE state = 'active' AND current_revision_id IS NOT NULL)
-				+ (SELECT COALESCE(sum(waiting), 0) FROM carlina.source_bindings WHERE state = 'active')`).Scan(&found.Photos)
+		found.Photos, err = countPhotos(ctx, transaction)
+		return err
 	})
 	if err != nil {
 		return Choices{}, fmt.Errorf("what the choices for previews mean: %w", err)
@@ -156,6 +156,29 @@ func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFac
 		}
 	}
 	return found, nil
+}
+
+func countPhotos(ctx context.Context, transaction pgx.Tx) (photos int, err error) {
+	err = transaction.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM carlina.assets WHERE state = 'active' AND current_revision_id IS NOT NULL)
+			+ (SELECT COALESCE(sum(waiting), 0) FROM carlina.source_bindings WHERE state = 'active')`).Scan(&photos)
+	return photos, err
+}
+
+// Speed returns how many photos there are, and how many times as long as the computer of
+// the numbers above this one needs for a photo.
+func Speed(ctx context.Context, pool *pgxpool.Pool, searchFaces bool) (photos int, slower float64, err error) {
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) (err error) {
+		if slower, err = readSpeed(ctx, transaction, searchFaces); err != nil {
+			return err
+		}
+		photos, err = countPhotos(ctx, transaction)
+		return err
+	})
+	if err != nil {
+		return 0, 0, fmt.Errorf("how fast this computer is: %w", err)
+	}
+	return photos, slower, nil
 }
 
 // blend returns how many times as much as in the table something is in this gallery.
