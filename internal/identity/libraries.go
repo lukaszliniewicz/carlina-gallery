@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 )
 
 // CreateLibrary makes a library that belongs to one person, often to somebody else than
@@ -51,6 +52,11 @@ func (repository *Repository) CreateLibrary(ctx context.Context, session Session
 			RETURNING library_id::text`, name, originals, previews, ownerID, session.User.ID).Scan(&id); err != nil {
 			return fmt.Errorf("create a library: %w", err)
 		}
+		if err := changelog.LogSetting(ctx, transaction, session.User.ID, session.ID, changelog.SettingChange{
+			Of: changelog.Library, Name: name, After: name, ForGood: true,
+		}); err != nil {
+			return err
+		}
 		return insertAudit(ctx, transaction, session.User.ID, session.ID, "identity.library_created", "library", id,
 			"success", requestID, map[string]any{"owner_id": ownerID})
 	})
@@ -70,18 +76,25 @@ func (repository *Repository) RenameLibrary(ctx context.Context, session Session
 		if err := freeLibraryName(ctx, transaction, libraryID, name); err != nil {
 			return err
 		}
-		changed, err := transaction.Exec(ctx, `
+		var before string
+		err := transaction.QueryRow(ctx, `
 			UPDATE carlina.libraries AS library SET name = $2, updated_at = clock_timestamp()
-			WHERE library_id = $1::uuid AND EXISTS (
+			FROM (SELECT library_id, name FROM carlina.libraries WHERE library_id = $1::uuid FOR UPDATE) AS before
+			WHERE library.library_id = before.library_id AND EXISTS (
 				SELECT FROM carlina.library_memberships AS member JOIN carlina.users AS person USING (user_id)
 				WHERE member.library_id = library.library_id AND member.user_id = $3::uuid
-				  AND member.state = 'active' AND member.role = 'owner' AND person.state = 'active')`,
-			libraryID, name, session.User.ID)
+				  AND member.state = 'active' AND member.role = 'owner' AND person.state = 'active')
+			RETURNING before.name`, libraryID, name, session.User.ID).Scan(&before)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrForbidden
+		}
 		if err != nil {
 			return fmt.Errorf("rename a library: %w", err)
 		}
-		if changed.RowsAffected() == 0 {
-			return ErrForbidden
+		if err := changelog.LogSetting(ctx, transaction, session.User.ID, session.ID, changelog.SettingChange{
+			Of: changelog.Library, ID: libraryID, Name: name, Before: before, After: name,
+		}); err != nil {
+			return err
 		}
 		return insertAudit(ctx, transaction, session.User.ID, session.ID, "identity.library_renamed", "library", libraryID,
 			"success", requestID, map[string]any{})

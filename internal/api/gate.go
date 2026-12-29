@@ -44,7 +44,7 @@ func gate(dependencies Dependencies, pattern string, next http.HandlerFunc) http
 			return
 		}
 		if len(right.scopes) == 0 {
-			writeError(writer, request, http.StatusForbidden, "not_for_programs", cmp.Or(right.closed, notYet))
+			writeError(writer, request, http.StatusForbidden, "not_for_programs", cmp.Or(right.closed, forPeople))
 			return
 		}
 		if !requireScope(writer, request, session, right.scopes...) {

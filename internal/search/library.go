@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
@@ -46,6 +47,7 @@ type Progress struct {
 // Actor is a signed-in person who changes the search of a library.
 type Actor struct {
 	UserID    string
+	SessionID string
 	RequestID string
 }
 
@@ -128,10 +130,22 @@ func progress(ctx context.Context, database querier, spaceID, libraryID string, 
 // switching it on again costs nothing.
 func (repository *Repository) SetLibrary(ctx context.Context, actor Actor, libraryID string, enabled bool) error {
 	return repository.changeLibrary(ctx, actor, libraryID, func(transaction pgx.Tx) error {
+		var before bool
+		var name string
+		if err := transaction.QueryRow(ctx, `
+			SELECT enabled, name FROM carlina.library_search JOIN carlina.libraries USING (library_id)
+			WHERE library_id = $1::uuid`, libraryID).Scan(&before, &name); err != nil {
+			return fmt.Errorf("read whether a library has search: %w", err)
+		}
 		if _, err := transaction.Exec(ctx, `
 			UPDATE carlina.library_search SET enabled = $2, changed_by = $3::uuid, changed_at = clock_timestamp()
 			WHERE library_id = $1::uuid`, libraryID, enabled, actor.UserID); err != nil {
 			return fmt.Errorf("switch search of a library: %w", err)
+		}
+		if err := changelog.LogSetting(ctx, transaction, actor.UserID, actor.SessionID, changelog.SettingChange{
+			Of: changelog.Search, ID: libraryID, Name: name, Before: before, After: enabled,
+		}); err != nil {
+			return err
 		}
 		return insertAudit(ctx, transaction, actor.UserID, libraryID, "search.library_changed", "library", libraryID, actor.RequestID,
 			map[string]any{"enabled": enabled})
@@ -150,7 +164,7 @@ func (repository *Repository) Allow(ctx context.Context, actor Actor, libraryID,
 		if index < 0 {
 			return ErrConflict
 		}
-		err = consents.Give(ctx, transaction, consents.Actor(actor), libraryID, models[index].ProviderID, uploaded, sourceIDs)
+		err = consents.Give(ctx, transaction, consents.Actor{UserID: actor.UserID, RequestID: actor.RequestID}, libraryID, models[index].ProviderID, uploaded, sourceIDs)
 		switch {
 		case errors.Is(err, consents.ErrInvalid):
 			return ErrInvalidInput

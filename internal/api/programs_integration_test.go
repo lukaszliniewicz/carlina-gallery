@@ -23,14 +23,21 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/mapsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/queue"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -103,8 +110,9 @@ func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, photos, userID,
 	}
 	hasher, err := identity.NewArgon2idHasher(identity.Argon2Parameters{Memory: 19 * 1024, Iterations: 2, Parallelism: 1, SaltLength: 16, KeyLength: 32})
 	check(err)
-	people, err := identity.New(pool, hasher, identity.SessionPolicy{
-		IdleTimeout: time.Hour, AbsoluteTimeout: time.Hour, PasswordConcurrency: 1, LoginFailureLimit: 3, LoginLockDuration: time.Minute})
+	people, err := identity.NewWithOptions(pool, hasher, identity.SessionPolicy{
+		IdleTimeout: time.Hour, AbsoluteTimeout: time.Hour, PasswordConcurrency: 1, LoginFailureLimit: 3, LoginLockDuration: time.Minute},
+		identity.RepositoryOptions{ManagedOriginalStoreKey: "photos", PreviewStoreKey: "previews"})
 	check(err)
 	jobRepository, err := jobs.New(pool, jobs.Options{})
 	check(err)
@@ -142,9 +150,16 @@ func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, photos, userID,
 	sources, err = source.NewCoordinatorWithOptions(sourceRepository, people, nil, source.CoordinatorOptions{LocalRoots: offered})
 	check(err)
 	changes := photochanges.New(pool, lists, moves, tagRepository, logger)
+	pictures, records := previews.New(pool, jobRepository), settings.NewRecords(pool)
+	searching, err := search.NewRepository(pool, jobRepository)
+	check(err)
+	_, err = pool.Exec(t.Context(), `INSERT INTO carlina.settings (topic, value) VALUES ('importing', '{"largest_file_bytes":1048576}')`)
+	check(err)
 	return New(Dependencies{Identity: people, Sources: sources, Nextcloud: &stubNextcloudService{}, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool), ChangeLog: changelist.New(pool),
 		PhotoChanges: changes, Tags: tagRepository, Queue: queue.New(pool, lists, changes), AISettings: &stubAISettings{}, Consents: consents.New(pool),
-		Uploads: uploads, ImportSettings: &stubImportSettings{limits: importsettings.Limits{LargestFileBytes: 1 << 20}}}), key, sources
+		Uploads: uploads, ImportSettings: importsettings.New(records), Settings: records, MapSettings: mapsettings.New(records), PreviewSettings: pictures,
+		FaceSettings: faces.New(pool, jobRepository, pictures), NextcloudSettings: nextcloudsettings.New(records, people), LibrarySearch: searching,
+		Admin: people, TimeZones: people, Config: config.Config{PreviewDirectory: folder}}), key, sources
 }
 
 // connect connects another program of the person, and returns its key.

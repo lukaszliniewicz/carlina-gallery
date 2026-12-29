@@ -7,8 +7,19 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 )
+
+// ErrOwnFolders is the answer to a program. The folders that a member has added go with
+// the membership, and nobody but the member could put them back.
+var ErrOwnFolders = errors.New("folders of this person in Nextcloud would go too, so only a person can do this")
+
+// Access is what a member may do and see, as the log of changes has it.
+type Access struct {
+	Role              string            `json:"role"`
+	LocationPrecision LocationPrecision `json:"location_precision"`
+}
 
 func (repository *Repository) ListLibraryDirectory(ctx context.Context, actorUserID string) ([]LibraryDirectory, error) {
 	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -68,8 +79,9 @@ func (repository *Repository) ListLibraryDirectory(ctx context.Context, actorUse
 	return directories, nil
 }
 
-func (repository *Repository) SetMembership(ctx context.Context, actorUserID, libraryID, targetUserID string,
+func (repository *Repository) SetMembership(ctx context.Context, session Session, libraryID, targetUserID string,
 	input SetMembershipInput, requestID string) (Membership, error) {
+	actorUserID := session.User.ID
 	if !uuidPattern.MatchString(actorUserID) || !uuidPattern.MatchString(libraryID) || !uuidPattern.MatchString(targetUserID) {
 		return Membership{}, ErrInvalidInput
 	}
@@ -101,14 +113,13 @@ func (repository *Repository) SetMembership(ctx context.Context, actorUserID, li
 	} else if err != nil {
 		return Membership{}, fmt.Errorf("lock membership library: %w", err)
 	}
-	var targetActive bool
+	var displayName string
 	if err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM carlina.users WHERE user_id = $1::uuid AND state = 'active')`,
-		targetUserID).Scan(&targetActive); err != nil {
-		return Membership{}, fmt.Errorf("validate membership user: %w", err)
-	}
-	if !targetActive {
+		SELECT display_name FROM carlina.users WHERE user_id = $1::uuid AND state = 'active'`,
+		targetUserID).Scan(&displayName); errors.Is(err, pgx.ErrNoRows) {
 		return Membership{}, ErrInvalidInput
+	} else if err != nil {
+		return Membership{}, fmt.Errorf("validate membership user: %w", err)
 	}
 	var priorRole, priorState, priorPrecision string
 	var priorRevision int64
@@ -153,7 +164,15 @@ func (repository *Repository) SetMembership(ctx context.Context, actorUserID, li
 			return Membership{}, fmt.Errorf("update library membership: %w", err)
 		}
 	}
-	if err := insertAudit(ctx, transaction, actorUserID, "", "identity.membership_set", "user",
+	change := changelog.SettingChange{Of: changelog.Member, ID: libraryID + "/" + targetUserID, Name: libraryName + ": " + displayName,
+		After: Access{role, precision}}
+	if priorState == "active" {
+		change.Before = Access{priorRole, LocationPrecision(priorPrecision)}
+	}
+	if err := changelog.LogSetting(ctx, transaction, actorUserID, session.ID, change); err != nil {
+		return Membership{}, err
+	}
+	if err := insertAudit(ctx, transaction, actorUserID, session.ID, "identity.membership_set", "user",
 		targetUserID, "success", requestID, map[string]any{
 			"library_id": libraryID, "role": role, "location_precision": precision,
 		}); err != nil {
@@ -166,8 +185,9 @@ func (repository *Repository) SetMembership(ctx context.Context, actorUserID, li
 		Role: role, LocationPrecision: precision, Revision: revision}, nil
 }
 
-func (repository *Repository) RevokeMembership(ctx context.Context, actorUserID, libraryID, targetUserID,
+func (repository *Repository) RevokeMembership(ctx context.Context, session Session, libraryID, targetUserID,
 	requestID string) error {
+	actorUserID := session.User.ID
 	if !uuidPattern.MatchString(actorUserID) || !uuidPattern.MatchString(libraryID) || !uuidPattern.MatchString(targetUserID) {
 		return ErrInvalidInput
 	}
@@ -182,24 +202,31 @@ func (repository *Repository) RevokeMembership(ctx context.Context, actorUserID,
 	if err := repository.requireAdminLocked(ctx, transaction, actorUserID); err != nil {
 		return err
 	}
-	var exists bool
+	var libraryName string
 	if err := transaction.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM carlina.libraries WHERE library_id = $1::uuid FOR UPDATE)`, libraryID).Scan(&exists); err != nil {
+		SELECT name FROM carlina.libraries WHERE library_id = $1::uuid FOR UPDATE`, libraryID).Scan(&libraryName); errors.Is(err, pgx.ErrNoRows) {
+		return ErrInvalidInput
+	} else if err != nil {
 		return fmt.Errorf("lock membership library: %w", err)
 	}
-	if !exists {
-		return ErrInvalidInput
-	}
-	var role string
+	var before Access
+	var displayName string
+	var ownFolders bool
 	if err := transaction.QueryRow(ctx, `
-		SELECT role FROM carlina.library_memberships
-		WHERE library_id = $1::uuid AND user_id = $2::uuid AND state = 'active'
-		FOR UPDATE`, libraryID, targetUserID).Scan(&role); errors.Is(err, pgx.ErrNoRows) {
+		SELECT membership.role, membership.location_precision, person.display_name, EXISTS (
+			SELECT FROM carlina.source_grants AS source_grant JOIN carlina.connector_accounts AS account USING (connector_account_id)
+			WHERE source_grant.library_id = membership.library_id AND source_grant.state = 'active' AND account.user_id = person.user_id)
+		FROM carlina.library_memberships AS membership JOIN carlina.users AS person USING (user_id)
+		WHERE membership.library_id = $1::uuid AND membership.user_id = $2::uuid AND membership.state = 'active'
+		FOR UPDATE OF membership`, libraryID, targetUserID).Scan(&before.Role, &before.LocationPrecision, &displayName, &ownFolders); errors.Is(err, pgx.ErrNoRows) {
 		return ErrConflict
 	} else if err != nil {
 		return fmt.Errorf("load membership for revocation: %w", err)
 	}
-	if role == MembershipRoleOwner {
+	if ownFolders && session.Program != nil {
+		return ErrOwnFolders
+	}
+	if before.Role == MembershipRoleOwner {
 		if err := requireAnotherOwner(ctx, transaction, libraryID, targetUserID); err != nil {
 			return err
 		}
@@ -215,7 +242,12 @@ func (repository *Repository) RevokeMembership(ctx context.Context, actorUserID,
 	if err := revokeMemberSources(ctx, transaction, libraryID, targetUserID, now); err != nil {
 		return err
 	}
-	if err := insertAudit(ctx, transaction, actorUserID, "", "identity.membership_revoked", "user",
+	if err := changelog.LogSetting(ctx, transaction, actorUserID, session.ID, changelog.SettingChange{
+		Of: changelog.Member, ID: libraryID + "/" + targetUserID, Name: libraryName + ": " + displayName, Before: before,
+	}); err != nil {
+		return err
+	}
+	if err := insertAudit(ctx, transaction, actorUserID, session.ID, "identity.membership_revoked", "user",
 		targetUserID, "success", requestID, map[string]any{"library_id": libraryID}); err != nil {
 		return err
 	}

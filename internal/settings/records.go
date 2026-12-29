@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 )
 
@@ -119,6 +122,9 @@ func (records *Records) Change(ctx context.Context, actor Actor, topic string,
 			if err != nil {
 				return fmt.Errorf("encode %s settings: %w", topic, err)
 			}
+			if err := logChange(ctx, transaction, actor, topic, current, value); err != nil {
+				return err
+			}
 			if _, err := transaction.Exec(ctx, `
 				UPDATE carlina.settings
 				SET value = $2, version = version + 1, updated_by = $3::uuid, updated_at = statement_timestamp()
@@ -136,6 +142,35 @@ func (records *Records) Change(ctx context.Context, actor Actor, topic string,
 		})
 	})
 	return err
+}
+
+// logChange keeps the whole record before and after, which takes the change back. That
+// of the AI services stays out of it.
+func logChange(ctx context.Context, transaction pgx.Tx, actor Actor, topic string, before, after []byte) error {
+	if !slices.Contains([]string{changelog.Importing, changelog.Previews, changelog.Faces, changelog.Map, changelog.Nextcloud}, topic) ||
+		same(before, after) {
+		return nil
+	}
+	return changelog.LogSetting(ctx, transaction, actor.UserID, actor.SessionID, changelog.SettingChange{
+		Of: topic, Name: topic, Before: json.RawMessage(before), After: json.RawMessage(after),
+	})
+}
+
+// PutBack replaces the record of a topic by an earlier one, if it is still as it was
+// after the change that is taken back.
+func (records *Records) PutBack(ctx context.Context, actor Actor, topic string, before, after json.RawMessage) error {
+	return records.Change(ctx, actor, topic, func(_ context.Context, _ pgx.Tx, current []byte) (any, error) {
+		if !same(current, after) {
+			return nil, changelog.ErrChangedSince
+		}
+		return before, nil
+	})
+}
+
+// same compares records. The database has an order of its own for what is in one.
+func same(one, other []byte) bool {
+	var first, second any
+	return json.Unmarshal(one, &first) == nil && json.Unmarshal(other, &second) == nil && reflect.DeepEqual(first, second)
 }
 
 // RequireAdministrator holds the account and the session until the end of the

@@ -109,6 +109,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var albumChanges api.Albums
 	var photoChanges api.PhotoChanges
 	var changeLog *changelist.Repository
+	var settingRecords *settings.Records
 	var describing *queue.Service
 	var describer *workers.DescribingWorker
 	var retentionService retention.Service
@@ -134,7 +135,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if err != nil {
 			return fmt.Errorf("database preflight: %w", err)
 		}
-		settingRecords := settings.NewRecords(pool)
+		settingRecords = settings.NewRecords(pool)
 		mapSettings = mapsettings.New(settingRecords)
 		importSettings = importsettings.New(settingRecords)
 		credentialCipher, credentialErr := encryptionkey.Load(ctx, pool, cfg.CredentialKeyFile)
@@ -333,7 +334,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	checker := readiness.New(cfg.PreviewDirectory, databaseProbe)
 	server := &http.Server{
 		Handler: api.New(api.Dependencies{
-			Config: cfg, Version: build.Version, Readiness: checker, MapSettings: mapSettings,
+			Config: cfg, Version: build.Version, Readiness: checker, Settings: settingRecords, MapSettings: mapSettings,
 			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService, TimeZones: timeZoneService, Photos: photoLists,
 			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, PreviewSettings: previewSettings, FaceSettings: faceSettings, Logger: logger,
 			Sources:       sourceService,

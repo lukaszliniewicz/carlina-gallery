@@ -126,7 +126,7 @@ func (f *searchFixture) retire(t *testing.T, key string) {
 
 func (f *searchFixture) choose(t *testing.T, space Space) {
 	t.Helper()
-	f.in(t, func(tx pgx.Tx) error { return f.repository.ChooseModelTx(t.Context(), tx, space.ID) })
+	f.in(t, func(tx pgx.Tx) error { return f.repository.ChooseModelTx(t.Context(), tx, Actor{}, space.ID) })
 }
 
 // allow approves the uploaded photo and the Nextcloud, each by its owner.

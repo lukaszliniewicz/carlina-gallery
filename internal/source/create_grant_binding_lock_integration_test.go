@@ -62,7 +62,7 @@ func TestCreateGrantLocksCanonicalBindingsBeforeMembershipRevocation(t *testing.
 	defer cancelRevocation()
 	revocationResult := make(chan error, 1)
 	go func() {
-		revocationResult <- fixture.identities.RevokeMembership(revocationContext, fixture.adminID,
+		revocationResult <- fixture.identities.RevokeMembership(revocationContext, identity.Session{User: identity.User{ID: fixture.adminID}},
 			fixture.libraryID, fixture.targetUserID, "grant-binding-lock-revoke")
 	}()
 	waitForCanonicalBindingWaits(t, ctx, pool, 2)

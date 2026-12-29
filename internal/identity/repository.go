@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -256,6 +257,10 @@ func (repository *Repository) resolve(ctx context.Context, kind, secret string, 
 	}
 	if kind == "program" {
 		program.ID, program.Name = session.ID, *name
+		// The person may have been an administrator when they connected it.
+		if session.User.SystemRole != SystemRoleAdmin {
+			program.Scopes = slices.DeleteFunc(program.Scopes, func(scope Scope) bool { return scope == ScopeAdmin || scope == ScopeAdminRead })
+		}
 		session.Program = &program
 	}
 	return session, nil

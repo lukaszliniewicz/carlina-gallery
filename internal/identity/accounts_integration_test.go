@@ -303,7 +303,7 @@ func TestTheLastTwoOwnersAreNotSwitchedOffTogether(t *testing.T) {
 			return test.DisableUser(context.Background(), test.admin.ID, userID, "test")
 		},
 		"one is removed": func(test *accountsTest, libraryID, userID string) error {
-			return test.RevokeMembership(context.Background(), test.admin.ID, libraryID, userID, "test")
+			return test.RevokeMembership(context.Background(), Session{User: User{ID: test.admin.ID}}, libraryID, userID, "test")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

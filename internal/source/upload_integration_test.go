@@ -80,12 +80,12 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := identities.SetMembership(ctx, admin.ID, libraryID, owner.ID, identity.SetMembershipInput{
+	if _, err := identities.SetMembership(ctx, identity.Session{User: identity.User{ID: admin.ID}}, libraryID, owner.ID, identity.SetMembershipInput{
 		Role: identity.MembershipRoleOwner,
 	}, "source-upload-test"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := identities.SetMembership(ctx, admin.ID, libraryID, admin.ID, identity.SetMembershipInput{
+	if _, err := identities.SetMembership(ctx, identity.Session{User: identity.User{ID: admin.ID}}, libraryID, admin.ID, identity.SetMembershipInput{
 		Role: identity.MembershipRoleContributor,
 	}, "source-upload-test"); err != nil {
 		t.Fatal(err)

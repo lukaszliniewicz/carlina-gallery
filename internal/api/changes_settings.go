@@ -1,56 +1,135 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
-// takeSettingBack puts a folder or its rules back as they were before a program has changed
-// them. It does what the pages do, so whoever may not do that any more is refused here as
-// well.
+// SettingRecords puts settings of the whole gallery back.
+type SettingRecords interface {
+	PutBack(ctx context.Context, actor settings.Actor, topic string, before, after json.RawMessage) error
+}
+
+// takeSettingBack puts a setting, a folder or a member back as they were before a program
+// has changed them. It does what the pages do, so whoever may not do that any more is
+// refused here as well.
 func takeSettingBack(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, session identity.Session, change changelog.Entry) {
-	if !requireScope(writer, request, session, identity.ScopeImport) {
+	var step changelog.SettingStep
+	if err := json.Unmarshal(change.Undo[0].Change, &step); err != nil {
+		writeListError(writer, request, dependencies, fmt.Errorf("read how to take a setting back: %w", err))
+		return
+	}
+	if !requireScope(writer, request, session, scopeOfSetting(step.Of)) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(changelog.Quietly(context.WithoutCancel(request.Context())), maximumChangeTime)
 	defer cancel()
-	var step changelog.SettingStep
-	err := json.Unmarshal(change.Undo[0].Change, &step)
-	if err == nil {
-		err = putBack(ctx, dependencies, session, requestID(request), step)
-	}
+	err := putBack(ctx, dependencies, session, requestID(request), step)
 	if err == nil {
 		err = dependencies.ChangeLog.Done(ctx, change)
 	}
+	const operation = "take back a setting"
 	switch {
 	case err == nil:
 		writeJSON(writer, http.StatusOK, photochanges.Result{Refused: []photochanges.Refusal{}})
 	case errors.Is(err, changelog.ErrChangedSince), errors.Is(err, source.ErrNotFound), errors.Is(err, source.ErrConflict):
 		writeListError(writer, request, dependencies, changelog.ErrChangedSince)
+	case step.Of == changelog.Folder, step.Of == changelog.Rules:
+		writeSourceError(writer, request, dependencies, operation, err)
+	case step.Of == changelog.Library, step.Of == changelog.TimeZone, step.Of == changelog.Member:
+		writeIdentityServiceError(writer, request, dependencies, operation, err)
+	case step.Of == changelog.Search:
+		writeLibrarySearchError(writer, request, dependencies, err)
+	case step.Of == changelog.Nextcloud:
+		writeNextcloudSettingsError(writer, request, dependencies, err)
+	case step.Of == changelog.SearchModel:
+		writeAISettingsError(writer, request, dependencies, err)
+	case errors.Is(err, settings.ErrForbidden):
+		writeError(writer, request, http.StatusForbidden, "administrator_required", "administrator access is required")
 	default:
-		writeSourceError(writer, request, dependencies, "take back a change of a folder", err)
+		writeListError(writer, request, dependencies, err)
 	}
 }
 
+func scopeOfSetting(of string) identity.Scope {
+	if of == changelog.Folder || of == changelog.Rules {
+		return identity.ScopeImport
+	}
+	return identity.ScopeAdmin
+}
+
 func putBack(ctx context.Context, dependencies Dependencies, session identity.Session, requestID string, step changelog.SettingStep) error {
-	if step.Of == changelog.Rules {
+	actor := settings.Actor{UserID: session.User.ID, SessionID: session.ID, RequestID: requestID}
+	switch step.Of {
+	case changelog.Nextcloud:
+		now, err := dependencies.NextcloudSettings.Server(ctx)
+		return change(step, now, err, func(before nextcloudsettings.Server) error {
+			_, err := dependencies.NextcloudSettings.SaveServer(ctx, actor, before)
+			return err
+		})
+	case changelog.SearchModel:
+		models, err := dependencies.AISettings.SearchModels(ctx)
+		return change(step, cmp.Or(models.NextSpaceID, models.SpaceID), err, func(before string) error {
+			_, err := dependencies.AISettings.ChooseSearchModel(ctx, actor, before)
+			return err
+		})
+	case changelog.Library:
+		memberships, err := dependencies.Identity.ListMemberships(ctx, session.User.ID)
+		var name string
+		for _, membership := range memberships {
+			if membership.LibraryID == step.ID {
+				name = membership.LibraryName
+			}
+		}
+		return change(step, name, err, func(before string) error {
+			return dependencies.Admin.RenameLibrary(ctx, session, step.ID, before, requestID)
+		})
+	case changelog.TimeZone:
+		zone, err := dependencies.TimeZones.TimeZone(ctx, session, step.ID)
+		return change(step, zone.Name, err, func(before string) error {
+			return saveTimeZone(ctx, dependencies, session, step.ID, before, requestID)
+		})
+	case changelog.Search:
+		library, err := dependencies.LibrarySearch.Library(ctx, session.User.ID, step.ID)
+		return change(step, library.Enabled, err, func(before bool) error {
+			return dependencies.LibrarySearch.SetLibrary(ctx, search.Actor(actor), step.ID, before)
+		})
+	case changelog.Member:
+		libraryID, userID, _ := strings.Cut(step.ID, "/")
+		libraries, err := dependencies.Admin.ListLibraryDirectory(ctx, session.User.ID)
+		return change(step, accessOf(libraries, libraryID, userID), err, func(before identity.Access) error {
+			if before == (identity.Access{}) {
+				return dependencies.Admin.RevokeMembership(ctx, session, libraryID, userID, requestID)
+			}
+			_, err := dependencies.Admin.SetMembership(ctx, session, libraryID, userID, identity.SetMembershipInput(before), requestID)
+			return err
+		})
+	case changelog.Rules:
 		selection, err := dependencies.Sources.GetSelection(ctx, session, step.ID)
 		return change(step, selection.ActivePolicy.ID, err, func(before string) error {
 			_, err := dependencies.Sources.ActivateSelectionPolicy(ctx, session, step.ID, before, requestID)
 			return err
 		})
+	case changelog.Folder:
+		return putFolderBack(ctx, dependencies.Sources, session, requestID, step)
 	}
-	return putFolderBack(ctx, dependencies.Sources, session, requestID, step)
+	return dependencies.Settings.PutBack(ctx, actor, step.Of, step.Before, step.After)
 }
 
-// change puts something back if it is now still as the program has left it.
+// change puts a setting back if it is now still as the program has left it.
 func change[Setting comparable](step changelog.SettingStep, now Setting, err error, save func(before Setting) error) error {
 	var before, after Setting
 	if err := errors.Join(err, json.Unmarshal(step.Before, &before), json.Unmarshal(step.After, &after)); err != nil {
@@ -60,6 +139,18 @@ func change[Setting comparable](step changelog.SettingStep, now Setting, err err
 		return changelog.ErrChangedSince
 	}
 	return save(before)
+}
+
+// accessOf is empty for somebody who is not a member.
+func accessOf(libraries []identity.LibraryDirectory, libraryID, userID string) identity.Access {
+	for _, library := range libraries {
+		for _, member := range library.Members {
+			if library.LibraryID == libraryID && member.UserID == userID {
+				return identity.Access{Role: member.Role, LocationPrecision: member.LocationPrecision}
+			}
+		}
+	}
+	return identity.Access{}
 }
 
 // putFolderBack removes a folder that a program has added, or adds one that it has

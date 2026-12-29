@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 )
 
 // stubChangeLog has a change of photos (60) and one of an album (61).
@@ -39,6 +41,8 @@ func (stub *stubChangeLog) Find(_ context.Context, actor changelog.Actor, id str
 		return changelog.Entry{ID: "album", About: changelog.Album}, stub.err
 	case authTestUUID(63):
 		return changelog.Entry{ID: "tag", About: changelog.Tag}, stub.err
+	case authTestUUID(64):
+		return changelog.Entry{ID: "setting", About: changelog.Setting, Undo: []changelog.Step{{Change: json.RawMessage(`{"of":"search_model","before":"old","after":"new"}`)}}}, stub.err
 	}
 	return changelog.Entry{}, photolist.ErrNotFound
 }
@@ -82,6 +86,27 @@ func TestTheLogOfPrograms(t *testing.T) {
 			if test.status != http.StatusBadRequest && log.asked != (changelog.Actor{UserID: authTestUUID(4), ProgramID: program}) {
 				t.Errorf("%s: %+v has asked", name, log.asked)
 			}
+		}
+	}
+}
+
+func TestTheModelForSearchIsPutBack(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		scope  identity.Scope
+		models search.SearchModels
+		status int
+		calls  []string
+	}{
+		"in use":             {identity.ScopeAdmin, search.SearchModels{SpaceID: "new"}, http.StatusOK, []string{"models", "choose old"}},
+		"on its way":         {identity.ScopeAdmin, search.SearchModels{SpaceID: "old", NextSpaceID: "new"}, http.StatusOK, []string{"models", "choose old"}},
+		"changed since":      {identity.ScopeAdmin, search.SearchModels{SpaceID: "other"}, http.StatusConflict, []string{"models"}},
+		"with less of a key": {identity.ScopeImport, search.SearchModels{SpaceID: "new"}, http.StatusForbidden, nil},
+	} {
+		models := &stubAISettings{models: test.models}
+		handler := New(Dependencies{Identity: programStub(identity.SystemRoleAdmin, test.scope), ChangeLog: &stubChangeLog{}, AISettings: models, Logger: slog.New(slog.DiscardHandler)})
+		if response := serve(handler, programRequest(http.MethodPost, "/api/v1/changes/"+authTestUUID(64)+"/undo", "{}")); response.Code != test.status || !slices.Equal(models.calls, test.calls) {
+			t.Errorf("%s: %d %s, %q", name, response.Code, response.Body, models.calls)
 		}
 	}
 }
