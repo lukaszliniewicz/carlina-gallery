@@ -165,6 +165,52 @@ func TestDeletingAPhotoOfAFolderForGood(t *testing.T) {
 	g.wantFiles(map[string]string{"b.jpg": "b.jpg", trash + "c.jpg": "somebody else's"})
 }
 
+// If all photos of a folder are in its trash, only they say whether it is the folder.
+// Another drive can have a trash too, and what is not there is not gone.
+func TestAnotherDriveWithATrash(t *testing.T) {
+	g := newChanging(t)
+	g.save(t, "a.jpg", "a", 0)
+	g.work(t)
+	photo := g.photo("a.jpg")
+	g.trashed(photo)
+	for _, other := range []string{"", "other.jpg"} {
+		if err := g.purge(photo); err != nil {
+			t.Fatal(err)
+		}
+		g.takeAway(true)
+		if err := os.Mkdir(filepath.Join(g.folder, trash), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if other != "" {
+			g.save(t, other, other, 1)
+		}
+		g.scan(t)
+		g.wantUnavailable(t, g.server, "other_folder")
+		g.moveAll()
+		g.wantState(photo, "trashed completed")
+		g.wantEmptied(photo, false)
+		if err := os.RemoveAll(g.folder); err != nil {
+			t.Fatal(err)
+		}
+		g.bringBack()
+	}
+
+	// Everything is on a new drive.
+	g.takeAway(true)
+	if err := os.Rename(filepath.Join(g.folder+"-elsewhere", trash), filepath.Join(g.folder, trash)); err != nil {
+		t.Fatal(err)
+	}
+	g.scan(t)
+	g.wantAvailable(t, g.server)
+	g.wantEmptied(photo, false)
+	if err := g.purge(photo); err != nil {
+		t.Fatal(err)
+	}
+	g.moveAll()
+	g.wantState(photo, "purged completed")
+	g.wantFiles(map[string]string{})
+}
+
 type dyingPurge struct {
 	managedpurge.Folders
 	stop context.CancelFunc

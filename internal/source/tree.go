@@ -431,10 +431,45 @@ func (coordinator *Coordinator) reach(ctx context.Context, database queryer, sou
 			}
 		}
 	}
+	if local, ok := tree.(*localTree); ok && len(samples) == 0 {
+		// All photos can be in the trash. Then those there say whether it is the folder.
+		none, there, err := knownInTrash(ctx, database, sourceID, local)
+		if err != nil {
+			return found{}, err
+		}
+		if none || there {
+			return root, nil
+		}
+		return found{}, &unavailable{reason: unavailableOther}
+	}
 	if len(samples) > 0 {
 		return found{}, &unavailable{reason: unavailableOther}
 	}
 	return root, nil
+}
+
+// knownInTrash looks for the photos that the gallery has moved to the trash of a folder on
+// this server. There can be none, or one of them can be there.
+func knownInTrash(ctx context.Context, database queryer, sourceID string, tree *localTree) (none, there bool, err error) {
+	rows, _ := database.Query(ctx, `
+		SELECT trash_path, content_length, modified_at FROM carlina.source_objects
+		WHERE source_binding_id = $1::uuid AND mutation_state = 'trashed' AND state = 'active'
+		  AND trash_path IS NOT NULL AND trash_emptied_at IS NULL
+		ORDER BY random() LIMIT $2`, sourceID, recognisedIn)
+	type file struct {
+		Path       string
+		Bytes      *int64
+		ModifiedAt *time.Time
+	}
+	files, err := pgx.CollectRows(rows, pgx.RowToStructByPos[file])
+	if err != nil {
+		return false, false, fmt.Errorf("read photos in the trash: %w", err)
+	}
+	there = slices.ContainsFunc(files, func(file file) bool {
+		found, err := tree.folder.look(file.Path)
+		return err == nil && file.Bytes != nil && *file.Bytes == found.Size && sameMoment(file.ModifiedAt, &found.ModifiedAt)
+	})
+	return len(files) == 0, there, nil
 }
 
 // hasTrash is true for a folder on this server from which somebody has moved photos to
