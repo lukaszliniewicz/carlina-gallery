@@ -650,7 +650,8 @@ test('have photos described by a model of my own', async ({ page }, testInfo) =>
   const tidy = async () => {
     await page.goto('/settings/descriptions');
     await expect(button(page, 'Describe all photos')).toBeVisible();
-    await expect(page.getByText('No photos are waiting to be described.').or(order.first())).toBeVisible();
+    // Other orders can be there as well, and they stay.
+    await expect(page.getByText('No photos are waiting to be described.').or(page.getByRole('main').getByRole('listitem')).first()).toBeVisible();
     while (await order.count()) {
       const before = await order.count();
       await order.first().getByRole('button', { name: 'Remove', exact: true }).click();
