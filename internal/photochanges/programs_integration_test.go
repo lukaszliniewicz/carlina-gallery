@@ -259,6 +259,15 @@ func TestAProgramReplacesATagThatExcludesOthers(t *testing.T) {
 	}
 	f.sameAs("only the program has chosen", before)
 	f.sameAs("the person has chosen since", since)
+
+	result = f.apply(program, `{"remove_tags":["`+kinds[0]+`","`+kinds[2]+`"]}`, one, other)
+	f.apply(f.owner, `{"add_tags":["`+kinds[1]+`"]}`, other)
+	since = f.everything(other)
+	if back, err := f.undo(result.ID); err != nil || back.Changed != 1 {
+		t.Errorf("a tag that the program has removed: %+v, %v", back, err)
+	}
+	f.sameAs("only the program has removed one", before)
+	f.sameAs("the person has chosen another one since", since)
 }
 
 // An AI service has seen the same as a program since then.
@@ -276,6 +285,27 @@ func TestATagOfAnAIServiceStays(t *testing.T) {
 		t.Fatal(err)
 	}
 	if now := f.everything(photo)[photo]; !strings.Contains(now, "tags Sea of ai") || !strings.Contains(now, "own \n") || !strings.Contains(now, "hidden \n") {
+		t.Errorf("the photo is\n%s", now)
+	}
+}
+
+// The file of a photo has got a keyword since then that is called like the tag.
+func TestAKeywordOfTheFileStays(t *testing.T) {
+	f := open(t)
+	program := photochanges.Actor(f.ConnectProgram(t, f.UserID, "Claude"))
+	photo := f.AddPhoto(t, testsupport.Original{})
+	added := f.apply(program, `{"add_tags":["Sea"]}`, photo.AssetID)
+	testsupport.Exec(t, f.pool, `
+		WITH keyword AS (
+			INSERT INTO carlina.file_keywords (keyword_id, library_id, path, ancestors) VALUES (md5('SEA')::uuid, $1::uuid, '{SEA}', '{}') RETURNING keyword_id
+		)
+		INSERT INTO carlina.revision_keywords (revision_id, keyword_id, library_id) SELECT $2::uuid, keyword_id, $1::uuid FROM keyword`, f.LibraryID, photo.RevisionID)
+	testsupport.Exec(t, f.pool, `
+		INSERT INTO carlina.photo_tags (asset_id, tag_id, origin) SELECT asset_id, tag_id, origin FROM carlina.photo_tags_now ON CONFLICT DO NOTHING`)
+	if _, err := f.undo(added.ID); err != nil {
+		t.Fatal(err)
+	}
+	if now := f.everything(photo.AssetID)[photo.AssetID]; !strings.Contains(now, "tags SEA of file") || !strings.Contains(now, "own \n") || !strings.Contains(now, "hidden \n") {
 		t.Errorf("the photo is\n%s", now)
 	}
 }
