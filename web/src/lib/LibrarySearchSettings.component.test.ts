@@ -85,6 +85,12 @@ describe('search settings of a library', () => {
     expect(screen.getByRole('group', { name: 'The gallery is changing to Google Cloud. Which photos may it have?' })).toBeTruthy();
   });
 
+  it('says that the model of the gallery is still on its way', async () => {
+    await show({ models: [{ ...local, name: 'SigLIP 2', works: false, fetching: true, ready: 0, waiting: 5 }] });
+    expect(await screen.findByText(/SigLIP 2 is still on its way/)).toBeTruthy();
+    expect(screen.queryByText(/does not answer/)).toBeNull();
+  });
+
   it('says so when there is no model', async () => {
     await show({ enabled: false, models: [] });
     expect(await screen.findByText('There is no model for search yet.')).toBeTruthy();

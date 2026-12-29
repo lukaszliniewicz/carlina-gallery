@@ -759,7 +759,7 @@ export const en = {
   /** Who is in the photos */
   people: {
     none: 'Nobody has been found yet',
-    noneHelp: 'The gallery looks for faces when it takes in photos. People appear here once it has found a face several times.',
+    noneHelp: 'The gallery goes through all photos in the background, the newest first. People appear here once it has found a face several times.',
     unnamed: 'Without a name',
     who: 'Who is this?',
     nameThem: 'Name them',

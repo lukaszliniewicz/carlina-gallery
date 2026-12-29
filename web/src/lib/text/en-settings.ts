@@ -321,7 +321,7 @@ export const settingsTexts = {
   searchSettings: {
     title: (library: string) => `Search by meaning in ${library}`,
     noModel: 'There is no model for search yet.',
-    connect: 'Connect one',
+    connect: 'Choose one',
     find: 'Find photos by what they show',
     findHelp: 'You can then search for “children on a beach”, without tags or names.',
     modelLooks: (model: string) => `${model} looks at every photo for this, and at new ones as they arrive.`,
@@ -329,6 +329,7 @@ export const settingsTexts = {
     switchOn: 'Switch it on again',
     switchOnProblem: 'The search could not be switched on. Try again.',
     noAnswer: (model: string) => `${model} does not answer at the moment.`,
+    fetching: (model: string) => `${model} is still on its way to this computer. It begins with the photos as soon as it is here.`,
     ready: (count: number) => `${many('One photo', 'photos')(count)} can be found.`,
     waiting: (count: number) => `${many('One photo is', 'photos are')(count)} waiting.`,
     failed: (count: number) => `${many('One photo has', 'photos have')(count)} failed.`,
@@ -386,16 +387,16 @@ export const settingsTexts = {
     removed: (provider: string) => `${provider} has been removed.`,
 
     another: 'Connect another provider',
+    why: 'To have photos described, or to search with another model, connect one of your own or a service on the internet.',
     connectTitle: 'Connect a provider',
     connect: 'Connect',
     connectProblem: 'The provider could not be connected. Try again.',
     connected: (provider: string) => `${provider} is connected. It has only seen test pictures so far: you choose which photos it gets.`,
     choices: {
-      local: ['Search service on your own computer', 'The search service that belongs to the gallery. Photos stay at home, and it needs no graphics card.'],
       describing: ['A model that describes photos', 'Any model that sees pictures and has an OpenAI-compatible interface: at home with Ollama, llama.cpp, LM Studio or vLLM, or from a service on the internet.'],
       google: ['Google Cloud', 'Gemini through Vertex AI, for search, descriptions and tags. Google charges for it and receives the photos that you let it have.'],
       search: ['Another model for search', 'Any model that turns pictures into vectors, behind llama.cpp or another server with an OpenAI-compatible interface.']
-    } as Record<'local' | 'describing' | 'google' | 'search', [string, string]>,
+    } as Record<'describing' | 'google' | 'search', [string, string]>,
     name: 'Name',
     address: 'Address',
     addressHelp: 'With its path, which is most often /v1.',
@@ -446,7 +447,40 @@ export const settingsTexts = {
     stay: (model: string) => `Stay with ${model}`,
     searchProblem: 'The model could not be changed. Try again.',
 
-    toSearch: 'Switch search on for a library',
-    toDescriptions: 'Have photos described'
+    toSearch: 'Search settings of the libraries',
+    toDescriptions: 'Have photos described',
+
+    /** The model for search that the gallery runs itself */
+    own: {
+      title: 'Find photos by what they show',
+      help: 'Look for “children on a beach”, without tags or names. For this, a model called SigLIP 2 looks at every photo once. It works on this computer, and no photo leaves it.',
+      which: 'In which libraries?',
+      noLibrary: 'You do not manage a library yourself. The owner or a manager switches the search on there afterwards.',
+      size: (megabytes: number) => `The gallery gets the model from GitHub once, ${number(megabytes)} MB.`,
+      time: (photos: number, time?: string) =>
+        time ? `Looking at ${photos === 1 ? 'one photo' : `${number(photos)} photos`} takes about ${time}, in the background and the newest first.` : '',
+      other: (model: string) => `Searches go on with ${model} until you choose this model here.`,
+      start: 'Set up this search',
+      starting: 'Setting it up…',
+      startProblem: 'The model could not be set up. Try again.',
+      libraryProblem: 'You do not manage one of these libraries any more. Reload the page.',
+      loadProblem: 'Whether the gallery has a model of its own could not be loaded. Reload the page to try again.',
+      onTheWay: (here: number, all: number) => `The model is on its way: ${number(here)} of ${number(all)} MB are here.`,
+      goesOn: 'Then it looks at your photos. You can close this page, the gallery carries on without it.',
+      progress: 'How much of the model is here',
+      stop: 'Stop',
+      ready: 'SigLIP 2 looks at your photos for this. It works on this computer, and no photo leaves it.',
+      here: 'On this computer',
+      removeQuestion: 'Remove SigLIP 2?',
+      removeHelp: 'What it knows about your photos stays, in case you get it again.',
+      removeProblem: 'The model could not be removed. Try again.',
+      problems: {
+        no_connection: 'The gallery does not reach GitHub at the moment, where the model is. It tries again by itself.',
+        no_room: 'There is not enough space for the model on the disk of the gallery.',
+        damaged: 'The model has arrived damaged. Try again.',
+        not_possible: 'This model does not run on this computer. You can connect another one below.',
+        not_saved: 'The gallery cannot save the model. Its folder for models has to be writable, and the log of the server says more.'
+      } as Record<string, string>
+    }
   }
 };

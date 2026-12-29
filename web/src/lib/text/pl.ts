@@ -741,7 +741,7 @@ export const pl: Text = {
 
   people: {
     none: 'Nikogo jeszcze nie znaleziono',
-    noneHelp: 'Galeria szuka twarzy, gdy przyjmuje zdjęcia. Osoby pojawią się tutaj, gdy znajdzie tę samą twarz kilka razy.',
+    noneHelp: 'Galeria przegląda w tle wszystkie zdjęcia, zaczynając od najnowszych. Osoby pojawią się tutaj, gdy znajdzie tę samą twarz kilka razy.',
     unnamed: 'Bez imienia',
     who: 'Kto to jest?',
     nameThem: 'Nadaj imiona',

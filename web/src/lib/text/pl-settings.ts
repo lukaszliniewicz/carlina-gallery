@@ -320,7 +320,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
   searchSettings: {
     title: (library) => `Szukanie według treści w bibliotece ${library}`,
     noModel: 'Nie ma jeszcze modelu do szukania.',
-    connect: 'Podłącz model',
+    connect: 'Wybierz model',
     find: 'Znajduj zdjęcia po tym, co przedstawiają',
     findHelp: 'Możesz wtedy szukać na przykład „dzieci na plaży”, bez tagów i nazw.',
     modelLooks: (model) => `W tym celu ${model} ogląda każde zdjęcie, także nowe.`,
@@ -328,6 +328,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
     switchOn: 'Włącz ponownie',
     switchOnProblem: 'Nie udało się włączyć szukania. Spróbuj ponownie.',
     noAnswer: (model) => `${model} w tej chwili nie odpowiada.`,
+    fetching: (model) => `${model} jest jeszcze w drodze na ten komputer. Zacznie oglądać zdjęcia, gdy tylko tu będzie.`,
     ready: (count) => `Można znaleźć: ${photos(count)}.`,
     waiting: (count) => `Czeka: ${photos(count)}.`,
     failed: (count) => `Nie udało się: ${photos(count)}.`,
@@ -383,12 +384,12 @@ export const polishSettingsTexts: typeof settingsTexts = {
     removed: (provider) => `Usunięto dostawcę ${provider}.`,
 
     another: 'Podłącz kolejnego dostawcę',
+    why: 'Aby zlecić opisywanie zdjęć albo szukać za pomocą innego modelu, podłącz własny model lub usługę w internecie.',
     connectTitle: 'Podłącz dostawcę',
     connect: 'Podłącz',
     connectProblem: 'Nie udało się podłączyć dostawcy. Spróbuj ponownie.',
     connected: (provider) => `Podłączono: ${provider}. Na razie widział tylko obrazki testowe. To Ty decydujesz, które zdjęcia dostanie.`,
     choices: {
-      local: ['Usługa szukania na własnym komputerze', 'Usługa, która należy do galerii. Zdjęcia zostają w domu, a karta graficzna nie jest potrzebna.'],
       describing: ['Model, który opisuje zdjęcia', 'Dowolny model, który widzi obrazy i ma interfejs zgodny z OpenAI: w domu przez Ollamę, llama.cpp, LM Studio lub vLLM albo w internecie.'],
       google: ['Google Cloud', 'Gemini przez Vertex AI, do szukania, opisów i tagów. Google pobiera za to opłaty i dostaje zdjęcia, na które pozwolisz.'],
       search: ['Inny model do szukania', 'Dowolny model, który zamienia obrazy na wektory, przez llama.cpp lub serwer zgodny z OpenAI.']
@@ -443,7 +444,38 @@ export const polishSettingsTexts: typeof settingsTexts = {
     stay: (model) => `Zostań przy ${model}`,
     searchProblem: 'Nie udało się zmienić modelu. Spróbuj ponownie.',
 
-    toSearch: 'Włącz szukanie w bibliotece',
-    toDescriptions: 'Opisz zdjęcia'
+    toSearch: 'Ustawienia szukania w bibliotekach',
+    toDescriptions: 'Opisz zdjęcia',
+
+    own: {
+      title: 'Znajduj zdjęcia po tym, co przedstawiają',
+      help: 'Szukaj na przykład „dzieci na plaży”, bez tagów i nazw. W tym celu model SigLIP 2 ogląda każde zdjęcie jeden raz. Działa na tym komputerze i żadne zdjęcie go nie opuszcza.',
+      which: 'W których bibliotekach?',
+      noLibrary: 'Nie zarządzasz żadną biblioteką. Szukanie włączy tam potem właściciel lub osoba zarządzająca.',
+      size: (megabytes) => `Galeria pobiera model z GitHuba jeden raz, ${number(megabytes)} MB.`,
+      time: (count, time) => (time ? `Do obejrzenia: ${photos(count)}. Potrwa to mniej więcej ${time}, w tle i od najnowszych.` : ''),
+      other: (model) => `Dopóki nie wybierzesz tu tego modelu, na wyszukiwania odpowiada ${model}.`,
+      start: 'Ustaw to wyszukiwanie',
+      starting: 'Ustawianie…',
+      startProblem: 'Nie udało się ustawić modelu. Spróbuj ponownie.',
+      libraryProblem: 'Nie zarządzasz już jedną z tych bibliotek. Załaduj stronę ponownie.',
+      loadProblem: 'Nie udało się sprawdzić, czy galeria ma własny model. Załaduj stronę ponownie.',
+      onTheWay: (here, all) => `Model jest w drodze: ${number(here)} z ${number(all)} MB.`,
+      goesOn: 'Potem obejrzy Twoje zdjęcia. Możesz zamknąć tę stronę, galeria poradzi sobie bez niej.',
+      progress: 'Ile modelu już tu jest',
+      stop: 'Zatrzymaj',
+      ready: 'SigLIP 2 ogląda w tym celu Twoje zdjęcia. Działa na tym komputerze i żadne zdjęcie go nie opuszcza.',
+      here: 'Na tym komputerze',
+      removeQuestion: 'Usunąć SigLIP 2?',
+      removeHelp: 'To, co wie o Twoich zdjęciach, zostanie i przyda się, jeśli pobierzesz go ponownie.',
+      removeProblem: 'Nie udało się usunąć modelu. Spróbuj ponownie.',
+      problems: {
+        no_connection: 'Galeria nie może teraz połączyć się z GitHubem, gdzie znajduje się model. Sama spróbuje ponownie.',
+        no_room: 'Na dysku galerii jest za mało miejsca na model.',
+        damaged: 'Model dotarł uszkodzony. Spróbuj ponownie.',
+        not_possible: 'Ten model nie działa na tym komputerze. Poniżej możesz podłączyć inny.',
+        not_saved: 'Galeria nie może zapisać modelu. Folder na modele musi pozwalać na zapis, a więcej mówi dziennik serwera.'
+      }
+    }
   }
 };

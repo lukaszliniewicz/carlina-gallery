@@ -650,7 +650,7 @@ test('have photos described by a model of my own', async ({ page }, testInfo) =>
       await expect(order).toHaveCount(before - 1);
     }
     await page.goto('/settings/ai');
-    await expect(provider.or(page.getByLabel('Address', { exact: true }))).toBeVisible();
+    await expect(button(page, 'Connect a provider').or(button(page, 'Connect another provider'))).toBeVisible();
     if (await provider.count()) {
       await provider.getByRole('button', { name: 'Remove', exact: true }).click();
       await provider.getByRole('group').getByRole('button', { name: 'Remove', exact: true }).click();
@@ -660,6 +660,7 @@ test('have photos described by a model of my own', async ({ page }, testInfo) =>
 
   await tidy(); // An interrupted run may have left something.
   await model(async (address) => {
+    await button(page, 'Connect a provider').or(button(page, 'Connect another provider')).click();
     await page.getByRole('radio', { name: 'A model that describes photos' }).check();
     await page.getByLabel('Address', { exact: true }).fill(address);
     await page.getByLabel('Name of the model', { exact: true }).fill('stand-in');
