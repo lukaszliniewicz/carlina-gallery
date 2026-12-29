@@ -47,6 +47,23 @@ describe('the tags of a library', () => {
     expect(sent()).toEqual([{ operation: 'reactivate', node_id: kite, expected_generation: 7 }]);
   });
 
+  it('shows a hidden tag that could not move with the others', async () => {
+    const hidden = uuid(5);
+    const { user, sent } = show([...joined, tag(hidden, 'Box kite', { parent_id: kite, deprecated: true })], answer(joined, 8));
+    await user.click(await screen.findByRole('button', { name: /^Box kite .+/ }));
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Belongs to' }).value).toBe(kites);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true);
+    const name = screen.getByRole('textbox', { name: 'Name' });
+    await user.clear(name);
+    await user.type(name, 'Old box kite');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('status');
+    expect(sent()).toEqual([
+      { operation: 'rename', node_id: hidden, label: 'Old box kite', expected_generation: 7 },
+      { operation: 'move', node_id: hidden, parent_node_id: kites, expected_generation: 8 }
+    ]);
+  });
+
   it('says what to do when both have a tag of the same name below them', async () => {
     const { user } = show(separate, status(400, { error: { code: 'invalid_taxonomy_input', message: '' } }));
     await user.click(await screen.findByRole('button', { name: 'Kites' }));
