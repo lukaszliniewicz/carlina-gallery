@@ -32,6 +32,7 @@ type searchFixture struct {
 	repository *Repository
 	nextcloud  searchSourceAuthority
 	space      Space
+	sessions   map[string]string
 }
 
 func newSearchFixture(t *testing.T, external bool) *searchFixture {
@@ -45,7 +46,7 @@ func newSearchFixture(t *testing.T, external bool) *searchFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &searchFixture{pool: pool}
+	f := &searchFixture{pool: pool, sessions: map[string]string{}}
 	if f.repository, err = NewRepository(pool, queue); err != nil {
 		t.Fatal(err)
 	}
@@ -54,10 +55,19 @@ func newSearchFixture(t *testing.T, external bool) *searchFixture {
 	manager := f.member(t, "manager", "manager")
 	f.nextcloud = insertSearchSourceAuthority(t, t.Context(), pool, f.embeddingFixture, "one", manager)
 	f.space = f.connect(t, "first", external)
-	if err := f.repository.SetLibrary(t.Context(), Actor{UserID: f.UserID}, f.LibraryID, true); err != nil {
+	if err := f.repository.SetLibrary(t.Context(), f.actor(t, f.UserID), f.LibraryID, true); err != nil {
 		t.Fatal(err)
 	}
 	return f
+}
+
+// actor is somebody who is signed in.
+func (f *searchFixture) actor(t *testing.T, userID string) Actor {
+	t.Helper()
+	if f.sessions[userID] == "" {
+		f.sessions[userID] = f.gallery.SignIn(t, userID).SessionID
+	}
+	return Actor{UserID: userID, SessionID: f.sessions[userID]}
 }
 
 func (f *searchFixture) exec(t *testing.T, statement string, arguments ...any) {
@@ -132,10 +142,10 @@ func (f *searchFixture) choose(t *testing.T, space Space) {
 // allow approves the uploaded photo and the Nextcloud, each by its owner.
 func (f *searchFixture) allow(t *testing.T, space Space) {
 	t.Helper()
-	if err := f.repository.Allow(t.Context(), Actor{UserID: f.UserID}, f.LibraryID, space.ID, true, []string{}); err != nil {
+	if err := f.repository.Allow(t.Context(), f.actor(t, f.UserID), f.LibraryID, space.ID, true, []string{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.repository.Allow(t.Context(), Actor{UserID: f.nextcloud.SourceOwnerID}, f.LibraryID, space.ID, true, []string{f.nextcloud.SourceGrantID}); err != nil {
+	if err := f.repository.Allow(t.Context(), f.actor(t, f.nextcloud.SourceOwnerID), f.LibraryID, space.ID, true, []string{f.nextcloud.SourceGrantID}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -373,12 +383,13 @@ type embeddingFixture struct {
 	LibraryID   string
 	AssetIDs    []string
 	RevisionIDs []string
+	gallery     *testsupport.Gallery
 }
 
 func insertEmbeddingFixture(t *testing.T, _ context.Context, pool *pgxpool.Pool, suffix string) embeddingFixture {
 	t.Helper()
 	gallery := testsupport.NewGallery(t, pool, "embed."+suffix)
-	fixture := embeddingFixture{UserID: gallery.UserID, LibraryID: gallery.LibraryID}
+	fixture := embeddingFixture{UserID: gallery.UserID, LibraryID: gallery.LibraryID, gallery: gallery}
 	for index := range 2 {
 		sha := hexDigest(fmt.Sprintf("%s:%d", suffix, index))
 		photo := gallery.AddPhoto(t, testsupport.Original{ObjectKey: "embed/" + sha, SHA256: sha, Bytes: 128, Width: 32, Height: 24})

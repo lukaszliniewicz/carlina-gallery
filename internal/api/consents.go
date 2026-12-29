@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 )
@@ -39,7 +40,7 @@ func registerConsentRoutes(mux *routes, dependencies Dependencies) {
 		}
 		err := consents.ErrInvalid
 		if body.Uploaded != nil && body.SourceIDs != nil {
-			err = dependencies.Consents.Give(request.Context(), consents.Actor{UserID: session.User.ID, RequestID: requestID(request)},
+			err = dependencies.Consents.Give(request.Context(), consents.Actor{UserID: session.User.ID, SessionID: session.ID, RequestID: requestID(request)},
 				request.PathValue("libraryID"), request.PathValue("provider"), *body.Uploaded, body.SourceIDs)
 		}
 		if err != nil {
@@ -85,6 +86,8 @@ func keysOf(describers []providers.VisionProvider) []string {
 
 func writeConsentError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, err error) {
 	switch {
+	case errors.Is(err, access.ErrSignedOut):
+		writeError(writer, request, http.StatusUnauthorized, "authentication_required", "authentication is required")
 	case errors.Is(err, consents.ErrInvalid):
 		writeError(writer, request, http.StatusBadRequest, "invalid_consent", "say which photos the provider may have")
 	case errors.Is(err, consents.ErrForbidden):

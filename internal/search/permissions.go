@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -35,9 +36,9 @@ func readPermissions(ctx context.Context, database querier, spaceID, libraryID s
 	return consents.Allowed(ctx, database, providerID, source.ProcessingEmbedding, libraries)
 }
 
-// librariesToAllow counts the libraries with search whose photos the model may
-// not have, or not all that were allowed once. Their search would lose photos if
-// the model answered now.
+// librariesToAllow counts the libraries with search whose searches the model may not
+// have, or not all photos that were allowed once. Their search would lose photos if the
+// model answered now.
 func librariesToAllow(ctx context.Context, database querier, spaceID string, allowed consents.Parts) (int, error) {
 	var providerID string
 	var libraries []string
@@ -50,14 +51,17 @@ func librariesToAllow(ctx context.Context, database querier, spaceID string, all
 	if err != nil {
 		return 0, err
 	}
-	some, all := map[string]bool{}, map[string]bool{}
+	searched, err := consents.ForSearches(ctx, database, providerID, libraries)
+	if err != nil {
+		return 0, err
+	}
+	all := map[string]bool{}
 	for _, part := range allowed {
-		some[part.LibraryID] = true
 		all[part.LibraryID+part.SourceID] = true
 	}
 	missing := map[string]bool{}
 	for _, library := range libraries {
-		if !some[library] {
+		if !slices.Contains(searched, library) {
 			missing[library] = true
 		}
 	}

@@ -76,7 +76,7 @@ func TestTheModelIsAskedOnceForEachText(t *testing.T) {
 	admin := f.member(t, "admin", "")
 	f.exec(t, `UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1::uuid`, admin)
 	ask(admin, "birds")
-	if err := f.repository.SetLibrary(t.Context(), Actor{UserID: f.UserID}, f.LibraryID, false); err != nil {
+	if err := f.repository.SetLibrary(t.Context(), f.actor(t, f.UserID), f.LibraryID, false); err != nil {
 		t.Fatal(err)
 	}
 	ask(f.UserID, "birds")
@@ -135,14 +135,26 @@ func TestAnExternalModelGetsNoTextWithoutApproval(t *testing.T) {
 	f := newSearchFixture(t, true)
 	embedder := &testEmbedder{}
 	texts := f.texts(embedder, 100)
+	uploaded := func(allowed bool) {
+		if err := f.repository.Allow(t.Context(), f.actor(t, f.UserID), f.LibraryID, f.space.ID, allowed, []string{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	role := func(name string) {
+		f.exec(t, `UPDATE carlina.library_memberships SET role = $2 WHERE user_id = $1::uuid`, f.nextcloud.SourceOwnerID, name)
+	}
 	for _, step := range []struct {
-		what string
-		do   func()
-		want int
+		what    string
+		do      func()
+		allowed bool
 	}{
-		{"without approval", func() {}, 0},
-		{"with approval", func() { f.allow(t, f.space) }, 1},
-		{"the approval was for another address or key", func() { f.exec(t, `UPDATE carlina.consents SET provider_config_digest = repeat('0', 64)`) }, 1},
+		{"without approval", func() {}, false},
+		{"with approval", func() { f.allow(t, f.space) }, true},
+		{"for the Nextcloud of a manager alone", func() { uploaded(false) }, true},
+		{"after other folders were chosen in it", func() { f.changeSource(t, "folders") }, true},
+		{"by somebody who does not run the library any more", func() { role("contributor") }, false},
+		{"by the manager again", func() { role("manager") }, true},
+		{"for another address or key", func() { f.exec(t, `UPDATE carlina.consents SET provider_config_digest = repeat('0', 64)`) }, false},
 	} {
 		step.do()
 		transaction, err := f.pool.Begin(t.Context())
@@ -151,11 +163,12 @@ func TestAnExternalModelGetsNoTextWithoutApproval(t *testing.T) {
 		}
 		_, libraries, err := texts.Libraries(t.Context(), transaction, f.UserID)
 		_ = transaction.Rollback(t.Context())
-		if allowed := slices.Contains(libraries, f.LibraryID); err != nil || allowed != (step.what == "with approval") {
+		if allowed := slices.Contains(libraries, f.LibraryID); err != nil || allowed != step.allowed {
 			t.Errorf("%s: %v, %v", step.what, libraries, err)
 		}
-		if err := texts.Ask(t.Context(), f.UserID, f.space.ID, []string{step.what}); err != nil || embedder.calls != step.want {
-			t.Errorf("%s: %v, %d calls", step.what, err, embedder.calls)
+		before := embedder.calls
+		if err := texts.Ask(t.Context(), f.UserID, f.space.ID, []string{step.what}); err != nil || (embedder.calls > before) != step.allowed {
+			t.Errorf("%s: %v, %d calls", step.what, err, embedder.calls-before)
 		}
 	}
 }

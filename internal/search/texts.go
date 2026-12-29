@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 )
 
@@ -74,9 +75,8 @@ func (texts *Texts) libraries(ctx context.Context, database querier, userID stri
 	return space, libraries, err
 }
 
-// searchedLibraries returns the libraries of the user that can be searched. An
-// external model gets the text of a search only if one of them has allowed it, at
-// the address and with the key that it has now.
+// searchedLibraries returns the libraries of the user that can be searched, with an
+// external model only those that let it have their searches.
 func searchedLibraries(ctx context.Context, database querier, space Space, userID string) ([]string, error) {
 	rows, err := database.Query(ctx, `
 		SELECT setting.library_id::text
@@ -84,10 +84,7 @@ func searchedLibraries(ctx context.Context, database querier, space Space, userI
 		JOIN carlina.library_memberships AS membership
 		  ON membership.library_id = setting.library_id AND membership.user_id = $1::uuid AND membership.state = 'active'
 		JOIN carlina.users AS actor ON actor.user_id = membership.user_id AND actor.state = 'active'
-		WHERE setting.enabled AND (NOT $2 OR EXISTS (
-			SELECT FROM carlina.consents AS consent
-			WHERE consent.library_id = setting.library_id AND consent.provider_id = $3::uuid AND consent.provider_config_digest = $4))`,
-		userID, space.External, space.ProviderID, space.ProviderConfigDigest)
+		WHERE setting.enabled`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list libraries to search: %w", err)
 	}
@@ -95,7 +92,10 @@ func searchedLibraries(ctx context.Context, database querier, space Space, userI
 	if err != nil {
 		return nil, fmt.Errorf("list libraries to search: %w", err)
 	}
-	return libraries, nil
+	if !space.External || len(libraries) == 0 {
+		return libraries, nil
+	}
+	return consents.ForSearches(ctx, database, space.ProviderID, libraries)
 }
 
 // Vector returns the vector of a text as PostgreSQL writes it, or nothing if the

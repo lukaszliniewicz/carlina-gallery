@@ -38,6 +38,33 @@ const show = (role: 'admin' | 'user' = 'user', nextcloudEnabled = false) =>
   render(PhotoFolders, { auth: session({ user: { system_role: role } }), nextcloudEnabled });
 
 describe('folders with photos', () => {
+  it('asks those who only add photos what AI services may have of their own folders', async () => {
+    const mine = { ...source, kind: 'nextcloud_dav', connector_account_id: account.id, connector_display_name: 'Ada', root_path: '/Holidays' };
+    const consents = `/api/v1/libraries/${library.library_id}/consents`;
+    const asked = (allowed: boolean) => ({
+      providers: [{ provider: 'far', name: 'Example', approvals: [{ source_id: mine.id, allowed, outdated: false, yours: true }] }]
+    });
+    const server = fakeServer({
+      'GET /api/v1/sources': { sources: [{ ...mine, yours: false }] },
+      [`GET ${consents}`]: asked(false), [`PUT ${consents}/far`]: asked(true)
+    });
+    const auth = session({ user: { system_role: 'user' }, memberships: [{ ...library, role: 'contributor' }] });
+    const { unmount } = render(PhotoFolders, { auth, nextcloudEnabled: false });
+    await screen.findByRole('listitem', { name: 'Holidays' });
+    expect(server.calls(`GET ${consents}`)).toHaveLength(0);
+    unmount();
+
+    server.on('GET /api/v1/sources', { sources: [mine] });
+    render(PhotoFolders, { auth, nextcloudEnabled: false });
+    const form = within(await screen.findByRole('group', { name: 'Which photos may Example have?' }));
+    expect(screen.getByRole('heading', { name: /^Your folders in/ })).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(await form.findByRole('checkbox', { name: /Ada, folder Holidays/ }));
+    await user.click(form.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(form.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true));
+    expect(server.calls(`PUT ${consents}/far`)[0].body).toEqual({ uploaded: false, source_ids: [mine.id] });
+  });
+
   it('says what is there, what is on the way and what is left out', async () => {
     fakeServer({
       'GET /api/v1/sources': {

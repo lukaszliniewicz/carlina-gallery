@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 )
 
@@ -98,6 +99,8 @@ func writeLibrarySearch(writer http.ResponseWriter, request *http.Request, depen
 
 func writeLibrarySearchError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, err error) {
 	switch {
+	case errors.Is(err, access.ErrSignedOut):
+		writeError(writer, request, http.StatusUnauthorized, "authentication_required", "authentication is required")
 	case errors.Is(err, search.ErrInvalidInput):
 		writeError(writer, request, http.StatusBadRequest, "invalid_search_settings", "the search settings are not valid")
 	case errors.Is(err, search.ErrForbidden):

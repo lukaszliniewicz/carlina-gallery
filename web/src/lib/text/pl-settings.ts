@@ -296,6 +296,8 @@ export const polishSettingsTexts: typeof settingsTexts = {
 
   approvals: {
     title: (library) => `Opisy w bibliotece ${library}`,
+    ownTitle: (library) => `Twoje foldery w bibliotece ${library} a usługi AI`,
+    ownHelp: 'To usługa spoza galerii. Dostaje mniejszą kopię zdjęć, żeby można było szukać ich po tym, co przedstawiają, albo je opisywać.',
     which: (provider) => `Które zdjęcia może dostawać ${provider}?`,
     help: 'To usługa spoza galerii. Dostaje mniejszą kopię tych zdjęć, które ktoś chce przez nią opisać.',
     uploaded: 'Przesłane zdjęcia',
