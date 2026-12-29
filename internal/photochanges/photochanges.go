@@ -176,7 +176,7 @@ func (service *Service) TakeBack(ctx context.Context, actor Actor, change change
 			return Result{}, err
 		}
 		entry := entryOf(actor, back)
-		entry.undoing, entry.leftAs = true, map[string]int64{}
+		entry.undoing, entry.step, entry.leftAs = change.ID, step.Number, map[string]int64{}
 		for index, left := range step.LeftAs {
 			entry.leftAs[step.Photos[index]] = left
 		}
@@ -192,7 +192,7 @@ func (service *Service) TakeBack(ctx context.Context, actor Actor, change change
 		}
 	}
 	result := all.result()
-	if result.Undo = nil; result.Changed+result.Unchanged == 0 {
+	if result.Undo = nil; result.Changed+result.Unchanged == 0 && result.RefusedTotal > 0 {
 		return Result{}, changelog.ErrChangedSince
 	}
 	// Two steps can be about the same photo, if it got one tag instead of another.
@@ -311,9 +311,10 @@ type entry struct {
 	// what it has asked for.
 	logged string
 	asked  json.RawMessage
-	// undoing says that this takes back what a program has done, and leftAs what that
-	// has made of the photos.
-	undoing bool
+	// undoing is the change of a program that this takes back, if it does, step the number
+	// of the step, and leftAs what the program has made of the photos.
+	undoing string
+	step    int64
 	leftAs  map[string]int64
 }
 
@@ -471,6 +472,11 @@ func (service *Service) applyOnce(ctx context.Context, entry entry, kind kind, i
 		}
 		if err := kind.apply(ctx, &batch); err != nil {
 			return err
+		}
+		if batch.undoing != "" && batch.changed > 0 {
+			if err := changelog.TakenBack(ctx, transaction, batch.undoing, batch.step, batch.changedIDs); err != nil {
+				return err
+			}
 		}
 		return batch.finish(ctx)
 	})

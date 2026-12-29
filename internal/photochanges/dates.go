@@ -112,7 +112,7 @@ func (dating *taken) apply(ctx context.Context, batch *batch) error {
 		before := now[photo.ID]
 		at, offset, dayOnly, undo, changed := dating.next(before)
 		// Nobody can tell from a shift whether it has been taken back already.
-		if !changed && (dating.shift == 0 || !batch.undoing) {
+		if !changed && (dating.shift == 0 || batch.undoing == "") {
 			batch.unchanged++
 			continue
 		}

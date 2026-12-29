@@ -241,7 +241,7 @@ func (tagging *removeTags) apply(ctx context.Context, batch *batch) error {
 					own = append(own, id)
 				}
 				// If a program has given the tag, an AI service may have said the same since.
-				if (now.shown[id] || wasOwn) && now.said[id] && !slices.Contains(now.hidden, id) && !(wasOwn && batch.undoing) {
+				if (now.shown[id] || wasOwn) && now.said[id] && !slices.Contains(now.hidden, id) && !(wasOwn && batch.undoing != "") {
 					now.hidden = append(now.hidden, id)
 					said = append(said, id)
 				}

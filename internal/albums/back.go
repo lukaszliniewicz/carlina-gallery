@@ -109,7 +109,7 @@ func (repository *Repository) TakeBack(ctx context.Context, actor Actor, entry c
 		if err != nil {
 			return err
 		}
-		return changelog.Done(ctx, transaction, entry)
+		return changelog.DoneOnce(ctx, transaction, entry)
 	}))
 }
 

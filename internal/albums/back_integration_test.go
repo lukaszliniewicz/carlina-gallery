@@ -163,6 +163,15 @@ func TestWhatAPersonHasDoneWithAnAlbumSinceStays(t *testing.T) {
 		t.Errorf("the album is %q, %q", album.Name, album.Description)
 	}
 
+	// Two requests to take it back, and between them the person likes the name after all.
+	check(repository.Change(t.Context(), program, id, albums.Change{Name: text("Beach")}))
+	_, entry := latest(t, pool, gallery.UserID)
+	check(repository.TakeBack(t.Context(), owner, entry))
+	check(repository.Change(t.Context(), owner, id, albums.Change{Name: text("Beach")}))
+	if err := repository.TakeBack(t.Context(), owner, entry); !errors.Is(err, changelog.ErrChangedSince) || albumOf(t, pool, gallery.UserID, id).Name != "Beach" {
+		t.Errorf("a second request: %v", err)
+	}
+
 	check(repository.Move(t.Context(), program, id, []string{photos[2].AssetID}, photos[0].AssetID))
 	check(repository.Move(t.Context(), owner, id, []string{photos[1].AssetID}, photos[2].AssetID))
 	before := stateOf(t, pool, id)
