@@ -27,7 +27,8 @@ type state struct {
 	Library     string    `json:"library"`
 	CreatedBy   string    `json:"created_by"`
 	Created     time.Time `json:"created"`
-	// photos are in the order by hand. The log keeps them as the photos of the step.
+	// photos are in the order by hand, if somebody has asked for them. The log keeps them
+	// as the photos of the step.
 	photos []string
 }
 
@@ -39,14 +40,15 @@ type wayBack struct {
 	After  *state `json:"after"`
 }
 
-// read returns nothing for an album that is gone.
-func read(ctx context.Context, transaction pgx.Tx, id string) (*state, error) {
+// read returns nothing for an album that is gone. An album can have very many photos, so
+// they are only read if they matter.
+func read(ctx context.Context, transaction pgx.Tx, id string, photos bool) (*state, error) {
 	var album state
 	err := transaction.QueryRow(ctx, `
 		SELECT name, description, private, photo_order, arranged, COALESCE(cover_id::text, ''), selection::text,
 			library_id::text, created_by::text, created_at,
-			ARRAY(SELECT asset_id::text FROM carlina.album_photos WHERE album_id = album.album_id ORDER BY position, asset_id)
-		FROM carlina.albums AS album WHERE album_id = $1::uuid`, id).Scan(
+			CASE WHEN $2 THEN ARRAY(SELECT asset_id::text FROM carlina.album_photos WHERE album_id = album.album_id ORDER BY position, asset_id) END
+		FROM carlina.albums AS album WHERE album_id = $1::uuid`, id, photos).Scan(
 		&album.Name, &album.Description, &album.Private, &album.Order, &album.Arranged, &album.Cover, &album.Selection,
 		&album.Library, &album.CreatedBy, &album.Created, &album.photos)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -57,11 +59,12 @@ func read(ctx context.Context, transaction pgx.Tx, id string) (*state, error) {
 }
 
 // log writes down what a program has made of an album. For a person it does nothing.
-func log(ctx context.Context, transaction pgx.Tx, actor Actor, id string, before *state) error {
+// photos says that before has the photos.
+func log(ctx context.Context, transaction pgx.Tx, actor Actor, id string, before *state, photos bool) error {
 	if actor.ProgramID == "" {
 		return nil
 	}
-	after, err := read(ctx, transaction, id)
+	after, err := read(ctx, transaction, id, photos)
 	if err != nil {
 		return err
 	}
@@ -76,7 +79,7 @@ func log(ctx context.Context, transaction pgx.Tx, actor Actor, id string, before
 		return nil
 	default:
 		what, name = "changed", after.Name
-		if !slices.Equal(before.photos, after.photos) {
+		if before.Arranged != after.Arranged || !slices.Equal(before.photos, after.photos) {
 			step.Photos, step.LeftAs = before.photos, []int64{changelog.Hash(after.photos)}
 		}
 	}
@@ -122,15 +125,20 @@ func (back wayBack) undo(ctx context.Context, transaction pgx.Tx, userID string,
 	if err != nil {
 		return err
 	}
-	now, err := read(ctx, transaction, back.Album)
+	now, err := read(ctx, transaction, back.Album, len(step.LeftAs) > 0)
 	if err != nil {
 		return err
 	}
 	if back.Before == nil {
-		if len(now.photos) > 0 || changelog.Hash(now) != changelog.Hash(back.After) {
+		if changelog.Hash(now) != changelog.Hash(back.After) {
 			return changelog.ErrChangedSince
 		}
-		_, err := transaction.Exec(ctx, `DELETE FROM carlina.albums WHERE album_id = $1::uuid`, back.Album)
+		removed, err := transaction.Exec(ctx, `
+			DELETE FROM carlina.albums AS album WHERE album_id = $1::uuid
+			  AND NOT EXISTS (SELECT FROM carlina.album_photos WHERE album_id = album.album_id)`, back.Album)
+		if err == nil && removed.RowsAffected() == 0 {
+			err = changelog.ErrChangedSince
+		}
 		return err
 	}
 	before, after, next := back.Before, back.After, *now

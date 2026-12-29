@@ -63,6 +63,7 @@ func TestAPersonTakesBackWhatAProgramHasDoneWithAlbums(t *testing.T) {
 	}
 	id := create(t, pool, gallery.UserID, albums.New{Name: "Holiday", Library: gallery.LibraryID, Private: true}, photos...)
 	trees := create(t, pool, gallery.UserID, smart("Trees", gallery.LibraryID, `{"taken":"2024"}`))
+	inOrder := create(t, pool, gallery.UserID, albums.New{Name: "In order", Library: gallery.LibraryID}, photos[4], photos[3], photos[2])
 	text := func(text string) *string { return &text }
 	no := false
 
@@ -78,6 +79,10 @@ func TestAPersonTakesBackWhatAProgramHasDoneWithAlbums(t *testing.T) {
 		}},
 		{id, "changed Holiday", func(id string) error {
 			return repository.Change(t.Context(), program, id, albums.Change{Order: text("hand"), Cover: &photos[2].AssetID})
+		}},
+		// Nobody sees a difference in this one.
+		{inOrder, "changed In order", func(id string) error {
+			return repository.Change(t.Context(), program, id, albums.Change{Order: text("hand")})
 		}},
 		{id, "changed Holiday", func(id string) error {
 			return repository.Move(t.Context(), program, id, []string{photos[4].AssetID, photos[1].AssetID}, photos[0].AssetID)
