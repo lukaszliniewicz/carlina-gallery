@@ -626,8 +626,8 @@ func (repository *Repository) authorizeSelection(ctx context.Context, transactio
 	locking := ""
 	if lock {
 		// Selection writes mutate the binding, not its permission witnesses.
-		// SHARE locks keep revocation fenced without conflicting with an
-		// analysis publisher that already holds the same membership SHARE lock.
+		// SHARE locks keep revocation fenced without conflicting with somebody
+		// else's work that already holds the same membership SHARE lock.
 		locking = " FOR UPDATE OF binding FOR SHARE OF membership, policy"
 	}
 	var authorization selectionAuthorization

@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
@@ -32,8 +31,6 @@ import (
 
 // Dependencies contains the process services used by the HTTP handler.
 type Dependencies struct {
-	Analysis           analysis.Service
-	DirectAnalysis     analysis.DirectService
 	Config             config.Config
 	Readiness          readiness.Provider
 	MapSettings        MapSettings
@@ -128,7 +125,6 @@ func register(dependencies Dependencies) *routes {
 	registerSourceRoutes(mux, dependencies)
 	registerSourceProcessingSelectionRoutes(mux, dependencies)
 	registerSourceSelectionActivationRoutes(mux, dependencies)
-	registerAnalysisProcessingEligibilityRoute(mux, dependencies)
 	registerGalleryRoutes(mux, dependencies)
 	registerPreviewRoutes(mux, dependencies)
 	registerFaceRoutes(mux, dependencies)
@@ -139,8 +135,6 @@ func register(dependencies Dependencies) *routes {
 	registerTimeZoneRoutes(mux, dependencies)
 	registerPhotoRoutes(mux, dependencies)
 	registerTaxonomyRoutes(mux, dependencies)
-	registerAnalysisRoutes(mux, dependencies)
-	registerDirectAnalysisRoutes(mux, dependencies)
 	registerAlbumRoutes(mux, dependencies)
 	registerQueueRoutes(mux, dependencies)
 	registerQueueWorkRoutes(mux, dependencies)

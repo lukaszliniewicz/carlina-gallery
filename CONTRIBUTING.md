@@ -28,7 +28,6 @@ pgvector and PostGIS, holds the catalogue and the job queue.
 | `internal/search`, `internal/providers` | Search by meaning, and the AI services it can use |
 | `internal/consents` | Which photos an AI service outside the house may have |
 | `internal/queue`, `internal/descriptions` | The queue of photos that AI models describe, and what they have seen |
-| `internal/analysis`, `internal/mcpbridge` | Descriptions and tags by AI, and the MCP server |
 | `internal/placenames` | The list of places and where a photo was taken. `python3 scripts/make_places.py` makes a new list |
 | `internal/identity` | Accounts, sessions, libraries and their members |
 | `db/migrations` | The database schema |

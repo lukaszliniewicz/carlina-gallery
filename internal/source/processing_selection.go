@@ -286,10 +286,6 @@ func (coordinator *Coordinator) ActivateProcessingSelection(ctx context.Context,
 		if head.Generation == math.MaxInt64 {
 			return ProcessingSelectionActivationResult{}, ErrConflict
 		}
-		result.AffectedRuns, result.AffectedItems, err = processingEffects(ctx, tx, bindingID, purpose)
-		if err != nil {
-			return ProcessingSelectionActivationResult{}, err
-		}
 		_, err = tx.Exec(ctx, `INSERT INTO carlina.source_processing_bindings(source_binding_id,purpose,active_policy_id,generation,activated_by)
 			VALUES($1::uuid,$2,NULLIF($3,'')::uuid,1,$4::uuid)
 			ON CONFLICT(source_binding_id,purpose) DO UPDATE SET active_policy_id=EXCLUDED.active_policy_id,
@@ -298,7 +294,7 @@ func (coordinator *Coordinator) ActivateProcessingSelection(ctx context.Context,
 			return ProcessingSelectionActivationResult{}, fmt.Errorf("activate processing selection: %w", err)
 		}
 		if err := insertAudit(ctx, tx, session, authorization.LibraryID, "source.processing_selection_activated", "source_binding", bindingID, requestID,
-			map[string]any{"purpose": purpose, "generation": head.Generation + 1, "policy_id": input.PolicyID, "previous_policy_id": head.PolicyID, "affected_runs": result.AffectedRuns, "affected_items": result.AffectedItems}); err != nil {
+			map[string]any{"purpose": purpose, "generation": head.Generation + 1, "policy_id": input.PolicyID, "previous_policy_id": head.PolicyID}); err != nil {
 			return ProcessingSelectionActivationResult{}, err
 		}
 	}
@@ -310,29 +306,6 @@ func (coordinator *Coordinator) ActivateProcessingSelection(ctx context.Context,
 		return ProcessingSelectionActivationResult{}, fmt.Errorf("commit processing activation: %w", err)
 	}
 	return result, nil
-}
-
-// processingEffects counts the work that a change of the rules reaches. Search has
-// no runs: its worker looks at the rules for every photo.
-func processingEffects(ctx context.Context, tx pgx.Tx, bindingID string, purpose ProcessingPurpose) (int64, int64, error) {
-	if purpose != ProcessingVisualAnalysis {
-		return 0, 0, nil
-	}
-	var runs, items int64
-	query := `WITH live AS (
-			SELECT run.run_id FROM carlina.analysis_runs run JOIN carlina.analysis_run_states state ON state.run_id=run.run_id
-			JOIN carlina.analysis_access_grants grant_record ON grant_record.access_id=run.access_id
-			WHERE state.cancelled_at IS NULL
-			AND grant_record.approved_sources @> jsonb_build_array(jsonb_build_object('id',$1::text))
-			AND EXISTS(SELECT 1 FROM carlina.analysis_run_items item JOIN carlina.jobs job ON job.job_id=item.job_id WHERE item.run_id=run.run_id AND job.state IN ('queued','waiting','running'))
-		) SELECT (SELECT count(*) FROM live),count(*) FROM carlina.analysis_run_items item
-			JOIN live ON live.run_id=item.run_id JOIN carlina.jobs job ON job.job_id=item.job_id
-			JOIN carlina.source_assets attached ON attached.asset_id=item.asset_id AND attached.library_id=item.library_id
-			WHERE attached.source_binding_id=$1::uuid AND job.state IN ('queued','waiting','running')`
-	if err := tx.QueryRow(ctx, query, bindingID).Scan(&runs, &items); err != nil {
-		return 0, 0, fmt.Errorf("count affected processing work: %w", err)
-	}
-	return runs, items, nil
 }
 
 func processingDecision(compiled *CompiledSelection, path string, generalIncluded bool) (ProcessingSelectionDecision, error) {
@@ -411,10 +384,6 @@ func (coordinator *Coordinator) PreviewProcessingSelection(ctx context.Context, 
 		}
 	}
 	if err := previewProcessingInventory(ctx, tx, authorization, compiled, previous, &result); err != nil {
-		return ProcessingSelectionPreview{}, err
-	}
-	result.AffectedRuns, result.AffectedItems, err = processingEffects(ctx, tx, bindingID, purpose)
-	if err != nil {
 		return ProcessingSelectionPreview{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

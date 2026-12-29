@@ -14,7 +14,6 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/api"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
@@ -100,8 +99,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var nextcloudCoordinator *nextcloud.Coordinator
 	var sourceService source.Service
 	var galleryService catalog.GalleryService
-	var analysisService analysis.Service
-	var directAnalysisService analysis.DirectService
 	var repairPhotoList func(context.Context) (int, error)
 	var uploads *upload.Repository
 	var librarySearch api.LibrarySearch
@@ -167,14 +164,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		previewRepository := previews.New(pool, jobRepository)
 		previewSettings = previewRepository
 		faceSettings = faces.New(pool, jobRepository, previewRepository)
-		analysisRepository, analysisErr := analysis.NewRepository(pool)
-		if analysisErr != nil {
-			return fmt.Errorf("prepare analysis repository: %w", analysisErr)
-		}
-		analysisService, analysisErr = analysis.NewService(analysisRepository, browserCatalog)
-		if analysisErr != nil {
-			return fmt.Errorf("prepare analysis service: %w", analysisErr)
-		}
 		catalogRepository, repositoryErr := catalog.New(pool)
 		if repositoryErr != nil {
 			return fmt.Errorf("prepare catalog repository: %w", repositoryErr)
@@ -232,10 +221,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		// checks run asynchronously so a slow provider cannot delay the listener.
 		if searchErr = searchRepository.MarkSpacesUnverified(ctx); searchErr != nil {
 			return fmt.Errorf("reset embedding provider health: %w", searchErr)
-		}
-		directAnalysisService, analysisErr = analysis.NewDirectService(analysisRepository, analysisService, aiSettings, logger)
-		if analysisErr != nil {
-			return fmt.Errorf("prepare direct analysis service: %w", analysisErr)
 		}
 		lists := photolist.New(pool)
 		lists.Model = search.NewTexts(pool, aiSettings, int(cfg.SemanticSearchPerMinute), int(cfg.SemanticSearchConcurrency), logger)
@@ -297,17 +282,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			nextcloudCoordinator.RunCredentialCleanup(ctx, cfg.NextcloudCleanupInterval)
 		})()
 	}
-	if directAnalysisService != nil {
-		workerContext, workerCancel := context.WithCancel(ctx)
-		workerDone := make(chan struct{})
-		go func() {
-			defer close(workerDone)
-			if err := directAnalysisService.RunWorker(workerContext, "gallery-vertex-direct"); err != nil && !errors.Is(err, context.Canceled) {
-				logger.Error("visual analysis worker stopped", "error", err)
-			}
-		}()
-		defer func() { workerCancel(); <-workerDone }()
-	}
 	if managedPurgeService != nil {
 		defer inBackground(func(ctx context.Context) {
 			runManagedPurgeCleanupLoop(ctx, managedPurgeService, time.Minute, logger)
@@ -359,9 +333,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	checker := readiness.New(cfg.PreviewDirectory, databaseProbe)
 	server := &http.Server{
 		Handler: api.New(api.Dependencies{
-			Analysis:       analysisService,
-			DirectAnalysis: directAnalysisService,
-			Config:         cfg, Version: build.Version, Readiness: checker, MapSettings: mapSettings,
+			Config: cfg, Version: build.Version, Readiness: checker, MapSettings: mapSettings,
 			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService, TimeZones: timeZoneService, Photos: photoLists,
 			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, PreviewSettings: previewSettings, FaceSettings: faceSettings, Logger: logger,
 			Sources:       sourceService,
