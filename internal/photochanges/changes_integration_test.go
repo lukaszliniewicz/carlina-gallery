@@ -212,13 +212,13 @@ func (f *fixture) differentPhotos() (ids []string, tag map[string]string) {
 func TestEveryChangeLeadsBack(t *testing.T) {
 	f := open(t)
 	ids, tag := f.differentPhotos()
-	album, err := albums.NewRepository(f.pool).Create(t.Context(), f.UserID, albums.New{Name: "Holiday", Library: f.LibraryID})
+	album, err := albums.NewRepository(f.pool).Create(t.Context(), albums.Actor{UserID: f.UserID}, albums.New{Name: "Holiday", Library: f.LibraryID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.apply(f.owner, `{"add_to_album":"`+album+`"}`, ids[3], ids[1], ids[2])
 	cover := ids[1]
-	if err := albums.NewRepository(f.pool).Change(t.Context(), f.UserID, album, albums.Change{Cover: &cover}); err != nil {
+	if err := albums.NewRepository(f.pool).Change(t.Context(), albums.Actor{UserID: f.UserID}, album, albums.Change{Cover: &cover}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -369,7 +369,7 @@ func TestWhoMayChangeWhat(t *testing.T) {
 		actors[role] = photochanges.Actor(f.SignIn(t, f.AddMember(t, role, role)))
 	}
 	photo := f.AddUpload(t, testsupport.Session(f.owner), testsupport.Original{Name: "photo.jpg"}).AssetID
-	album, err := albums.NewRepository(f.pool).Create(t.Context(), f.UserID, albums.New{Name: "Holiday", Library: f.LibraryID})
+	album, err := albums.NewRepository(f.pool).Create(t.Context(), albums.Actor{UserID: f.UserID}, albums.New{Name: "Holiday", Library: f.LibraryID})
 	if err != nil {
 		t.Fatal(err)
 	}

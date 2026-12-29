@@ -103,13 +103,17 @@ func (placing *location) apply(ctx context.Context, batch *batch) error {
 			batch.unchanged++
 			continue
 		}
+		undo := map[string]any{"location": before.undo()}
+		if !batch.leave(photo.ID, undo, map[string]any{"location": after.undo()}) {
+			continue
+		}
 		ids, releases = append(ids, photo.ID), append(releases, after.release)
 		latitude, longitude = nil, nil
 		if after.point != nil {
 			latitude, longitude = &after.point.latitude, &after.point.longitude
 		}
 		latitudes, longitudes = append(latitudes, latitude), append(longitudes, longitude)
-		batch.done(photo.ID, map[string]any{"location": before.undo()})
+		batch.done(photo.ID, undo)
 	}
 	if len(ids) == 0 {
 		return nil

@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -174,8 +175,10 @@ func writeListError(writer http.ResponseWriter, request *http.Request, dependenc
 		writeError(writer, request, http.StatusServiceUnavailable, "search_unavailable", unavailable.Error())
 	case errors.Is(err, photolist.ErrNotFound), errors.Is(err, queue.ErrNotFound):
 		writeError(writer, request, http.StatusNotFound, "not_found", "this is gone, or you may not see it")
-	case errors.Is(err, photochanges.ErrSignedOut):
+	case errors.Is(err, photochanges.ErrSignedOut), errors.Is(err, changelog.ErrEnded):
 		writeError(writer, request, http.StatusUnauthorized, "authentication_required", "authentication is required")
+	case errors.Is(err, changelog.ErrChangedSince):
+		writeError(writer, request, http.StatusConflict, "changed_since", changelog.ErrChangedSince.Error())
 	case errors.Is(err, errArchiveRunning):
 		writeError(writer, request, http.StatusConflict, "archive_running", "one download is still running, please wait until it has finished")
 	case errors.Is(err, albums.ErrNotAllowed), errors.Is(err, errOnlyLooks):

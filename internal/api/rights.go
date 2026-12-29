@@ -14,9 +14,6 @@ type right struct {
 func by(tool string, scopes ...identity.Scope) right { return right{scopes: scopes, tool: tool} }
 
 const (
-	// later is the tool of an address that does not have one yet.
-	later = "later"
-
 	// notYet closes what programs will be able to do as soon as there is a tool for
 	// it that says what it has changed, and a way back.
 	notYet = "programs cannot do this yet"
@@ -56,7 +53,16 @@ var rights = map[string]right{
 	"GET /api/v1/photos/archive/{token}":            by("download_photos", identity.ScopeOriginals),
 
 	// changeScopes says which of them a change needs.
-	"POST /api/v1/photos/changes": by(later, identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles),
+	"POST /api/v1/photos/changes": by("change_photos", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles),
+
+	// Only what the program itself has changed.
+	"GET /api/v1/changes":                  by("undo_change", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles),
+	"POST /api/v1/changes/{changeID}/undo": by("undo_change", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles),
+
+	"POST /api/v1/albums":                 by("change_album", identity.ScopeOrganise),
+	"PATCH /api/v1/albums/{albumID}":      by("change_album", identity.ScopeOrganise),
+	"DELETE /api/v1/albums/{albumID}":     by("change_album", identity.ScopeOrganise),
+	"POST /api/v1/albums/{albumID}/order": by("change_album", identity.ScopeOrganise),
 
 	"GET /api/v1/photos/labels":                                                    {closed: notYet},
 	"GET /api/v1/places":                                                           {closed: notYet},
@@ -67,10 +73,6 @@ var rights = map[string]right{
 	"GET /api/v1/gallery/assets/{assetID}/deep-zoom/{region}/{size}/0/default.jpg": {closed: notYet},
 	"GET /api/v1/photos/trash/problems":                                            {closed: notYet},
 	"DELETE /api/v1/gallery/assets/{assetID}/deep-zoom/cache":                      {closed: notYet},
-	"POST /api/v1/albums":                                                          {closed: notYet},
-	"PATCH /api/v1/albums/{albumID}":                                               {closed: notYet},
-	"DELETE /api/v1/albums/{albumID}":                                              {closed: notYet},
-	"POST /api/v1/albums/{albumID}/order":                                          {closed: notYet},
 	"POST /api/v1/libraries/{libraryID}/taxonomy/commands":                         {closed: notYet},
 	"GET /api/v1/uploads/destinations":                                             {closed: notYet},
 	"POST /api/v1/uploads":                                                         {closed: notYet},
@@ -188,10 +190,9 @@ var rights = map[string]right{
 }
 
 // changeScopes says what a program needs for each kind of change. One that is not
-// here is refused.
+// here is refused, like the favourites of a library, which no page shows.
 var changeScopes = map[string]identity.Scope{
 	"favourite":         identity.ScopeOrganise,
-	"library_favourite": identity.ScopeOrganise,
 	"rating":            identity.ScopeOrganise,
 	"caption":           identity.ScopeOrganise,
 	"add_tags":          identity.ScopeOrganise,

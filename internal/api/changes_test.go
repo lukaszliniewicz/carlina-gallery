@@ -1,0 +1,81 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+)
+
+// stubChangeLog has a change of photos (60) and one of an album (61).
+type stubChangeLog struct {
+	asked  changelog.Actor
+	before string
+	err    error
+}
+
+func (stub *stubChangeLog) Page(_ context.Context, actor changelog.Actor, before string) (changelog.Page, error) {
+	stub.asked, stub.before = actor, before
+	return changelog.Page{Changes: []changelog.Change{{
+		ID: authTestUUID(60), About: changelog.Photos, Change: json.RawMessage(`{"add_tags":["t"]}`), Names: map[string]string{"t": "Sea"},
+		Photos: 3, Undo: "possible", Sample: []photolist.Photo{},
+	}}}, stub.err
+}
+
+func (stub *stubChangeLog) Find(_ context.Context, actor changelog.Actor, id string) (changelog.Entry, error) {
+	stub.asked = actor
+	switch id {
+	case authTestUUID(60):
+		return changelog.Entry{ID: "photos", About: changelog.Photos}, stub.err
+	case authTestUUID(61):
+		return changelog.Entry{ID: "album", About: changelog.Album}, stub.err
+	}
+	return changelog.Entry{}, photolist.ErrNotFound
+}
+
+func TestTheLogOfPrograms(t *testing.T) {
+	t.Parallel()
+	const undo = "/undo"
+	photos, album := "/api/v1/changes/"+authTestUUID(60)+undo, "/api/v1/changes/"+authTestUUID(61)+undo
+	for name, test := range map[string]struct {
+		method, address, body string
+		err                   error
+		status                int
+		answer, last          string
+	}{
+		"the list":             {"GET", "/api/v1/changes", "", nil, 200, `{"changes":[{"id":"` + authTestUUID(60) + `","at":"0001-01-01T00:00:00Z","program":{"id":"","name":""},"photos":3,"refused":0,"sample":[],"undo":"possible","about":"photos","change":{"add_tags":["t"]},"names":{"t":"Sea"}}]}`, ""},
+		"photos":               {"POST", photos, "{}", nil, 200, `{"changed":2,"unchanged":0,"refused":[],"refused_total":0,"pending":false}`, "take back photos in " + authTestUUID(1)},
+		"an album":             {"POST", album, "{}", nil, 200, `{"changed":0,"unchanged":0,"refused":[],"refused_total":0,"pending":false}`, `take back album with "PROGRAM"`},
+		"somebody else":        {"POST", "/api/v1/changes/" + authTestUUID(62) + undo, "{}", nil, 404, `"not_found"`, ""},
+		"changed since":        {"POST", photos, "{}", changelog.ErrChangedSince, 409, `"changed_since"`, ""},
+		"a key that has ended": {"POST", album, "{}", changelog.ErrEnded, 401, `"authentication_required"`, ""},
+		"more than nothing":    {"POST", photos, `{"photos":[]}`, nil, 400, `"invalid_json"`, ""},
+	} {
+		for _, program := range []string{"", authTestUUID(1)} {
+			log, albums, changes := &stubChangeLog{err: test.err}, &stubAlbums{}, &stubPhotoChanges{}
+			request := authenticatedRequest(test.method, test.address, test.body, true)
+			if program != "" {
+				request = programRequest(test.method, test.address, test.body)
+			}
+			response := httptest.NewRecorder()
+			New(Dependencies{Identity: programStub(identity.SystemRoleAdmin, identity.ScopeOrganise), ChangeLog: log, Albums: albums, PhotoChanges: changes,
+				Logger: slog.New(slog.DiscardHandler)}).ServeHTTP(response, request)
+			if response.Code != test.status || !strings.Contains(response.Body.String(), test.answer) {
+				t.Errorf("%s: status %d, %s", name, response.Code, response.Body)
+			}
+			if last := strings.ReplaceAll(test.last, "PROGRAM", program); albums.last+changes.last != last {
+				t.Errorf("%s: %q, want %q", name, albums.last+changes.last, last)
+			}
+			if test.status != http.StatusBadRequest && log.asked != (changelog.Actor{UserID: authTestUUID(4), ProgramID: program}) {
+				t.Errorf("%s: %+v has asked", name, log.asked)
+			}
+		}
+	}
+}

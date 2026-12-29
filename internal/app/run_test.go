@@ -42,11 +42,11 @@ func TestRunStopsCleanlyWhenContextIsCancelled(t *testing.T) {
 	}
 }
 
-func TestThePhotoListIsRepairedAgainAfterAFailure(t *testing.T) {
+func TestUpkeepGoesOnAfterAFailure(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	var log strings.Builder
-	calls := 0
-	runPhotoListRepairs(ctx, func(context.Context) (int, error) {
+	calls, forgotten := 0, 0
+	runUpkeep(ctx, func(context.Context) (int, error) {
 		calls++
 		switch calls {
 		case 1:
@@ -57,7 +57,15 @@ func TestThePhotoListIsRepairedAgainAfterAFailure(t *testing.T) {
 			stop()
 			return 0, nil
 		}
+	}, func(context.Context) error {
+		if forgotten++; forgotten == 1 {
+			return errors.New("no answer")
+		}
+		return nil
 	}, time.Millisecond, slog.New(slog.NewTextHandler(&log, nil)))
+	if forgotten != 3 || !strings.Contains(log.String(), "no answer") {
+		t.Errorf("old changes were deleted %d times, log = %s", forgotten, log.String())
+	}
 	if calls != 3 || !strings.Contains(log.String(), "temporary failure") || !strings.Contains(log.String(), "photos=3") {
 		t.Errorf("%d calls, log = %s", calls, log.String())
 	}

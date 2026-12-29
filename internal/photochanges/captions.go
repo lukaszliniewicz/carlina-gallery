@@ -42,11 +42,15 @@ func (writing *caption) apply(ctx context.Context, batch *batch) error {
 			batch.unchanged++
 			continue
 		}
+		undo := map[string]any{"caption": before}
+		if !batch.leave(photo.ID, undo, map[string]any{"caption": writing.text}) {
+			continue
+		}
 		if err := analysis.SetCaption(ctx, batch.Tx, analysis.HumanActor(batch.actor), batch.key, photo.Library,
 			analysis.ReviewTarget{AssetID: photo.ID, RevisionID: photo.Version}, writing.text); err != nil {
 			return err
 		}
-		batch.done(photo.ID, map[string]any{"caption": before})
+		batch.done(photo.ID, undo)
 	}
 	return nil
 }

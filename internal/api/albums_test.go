@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -22,12 +23,12 @@ type stubAlbums struct {
 	last string
 }
 
-func (stub *stubAlbums) Create(_ context.Context, _ string, album albums.New) (string, error) {
+func (stub *stubAlbums) Create(_ context.Context, _ albums.Actor, album albums.New) (string, error) {
 	stub.last = fmt.Sprintf("create %s in %s, private %t, %s", album.Name, album.Library, album.Private, album.Selection)
 	return "new", stub.err
 }
 
-func (stub *stubAlbums) Change(_ context.Context, _, id string, change albums.Change) error {
+func (stub *stubAlbums) Change(_ context.Context, _ albums.Actor, id string, change albums.Change) error {
 	text := func(text *string) string {
 		if text == nil {
 			return "-"
@@ -41,13 +42,18 @@ func (stub *stubAlbums) Change(_ context.Context, _, id string, change albums.Ch
 	return stub.err
 }
 
-func (stub *stubAlbums) Delete(_ context.Context, _, id string) error {
+func (stub *stubAlbums) Delete(_ context.Context, _ albums.Actor, id string) error {
 	stub.last = "delete " + id
 	return stub.err
 }
 
-func (stub *stubAlbums) Move(_ context.Context, _, id string, photoIDs []string, before string) error {
+func (stub *stubAlbums) Move(_ context.Context, _ albums.Actor, id string, photoIDs []string, before string) error {
 	stub.last = fmt.Sprintf("move %s %v %q", id, photoIDs, before)
+	return stub.err
+}
+
+func (stub *stubAlbums) TakeBack(_ context.Context, actor albums.Actor, change changelog.Entry) error {
+	stub.last = fmt.Sprintf("take back %s with %q", change.ID, actor.ProgramID)
 	return stub.err
 }
 

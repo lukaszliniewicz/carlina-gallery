@@ -2,7 +2,8 @@
 //
 // It checks every photo at the moment of the change. Those that this person may
 // not change are refused, and the others go on. The result says how to take the
-// change back, with changes of the same kind. Nothing is stored for that.
+// change back, with changes of the same kind. For a person nothing is stored for
+// that. What a program changes is in the changelog, with its way back.
 package photochanges
 
 import (
@@ -13,12 +14,15 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
@@ -47,6 +51,9 @@ const (
 	NewTag = "new_tag"
 	// Busy is a photo that is on its way to the trash or back.
 	Busy = "busy"
+	// ChangedSince is a photo that a program has changed, and then somebody else. It
+	// stays as it is when the change of the program is taken back.
+	ChangedSince = "changed_since"
 )
 
 type Refusal struct {
@@ -55,15 +62,17 @@ type Refusal struct {
 }
 
 type Result struct {
-	Changed   int `json:"changed"`
-	Unchanged int `json:"unchanged"`
+	// ID is what a program can take its change back with. It is in the changelog.
+	ID        string `json:"id,omitempty"`
+	Changed   int    `json:"changed"`
+	Unchanged int    `json:"unchanged"`
 	// Refused has the first hundred, RefusedTotal the number of all.
 	Refused      []Refusal `json:"refused"`
 	RefusedTotal int       `json:"refused_total"`
 	// Pending says that work on files goes on. The lists show the result already.
 	Pending bool `json:"pending"`
 	// Undo takes the change back, one after the other. It is missing if more than
-	// 10,000 photos have changed.
+	// 10,000 photos have changed, and for programs.
 	Undo []Undo `json:"undo,omitempty"`
 }
 
@@ -103,46 +112,129 @@ type Progress struct {
 	Changed bool `json:"-"`
 }
 
-// Apply changes photos, some at a time, and reports after each of them. If it
-// cannot go on, the photos that are left are Busy, because those before them have
-// changed.
+// Apply changes photos, some at a time, and reports after each of them. If it cannot
+// go on, there still is a Result, because those before have changed.
 func (service *Service) Apply(ctx context.Context, actor Actor, which photolist.Which, change Change, report func(Progress)) (Result, error) {
 	ids, err := service.lists.Choose(ctx, actor.UserID, which)
 	if err != nil {
 		return Result{}, err
 	}
-	digest := sha256.Sum256(change.text)
-	entry := entry{actor: actor, change: change.name, digest: hex.EncodeToString(digest[:])}
-	if err := service.pool.QueryRow(ctx, `SELECT 'photos.changes.' || gen_random_uuid()`).Scan(&entry.key); err != nil {
+	var id string
+	var program bool
+	if err := service.pool.QueryRow(ctx, `
+		SELECT gen_random_uuid()::text, EXISTS (SELECT FROM carlina.sessions WHERE session_id = $1::uuid AND kind = 'program')`,
+		actor.SessionID).Scan(&id, &program); err != nil {
 		return Result{}, err
 	}
-	if prepared, ok := change.kind.(interface {
-		prepare(ctx context.Context, service *Service, actor Actor, ids []string) error
-	}); ok {
-		if err := prepared.prepare(ctx, service, actor, ids); err != nil {
+	entry := entryOf(actor, change, id)
+	if program {
+		entry.logged = id
+	}
+	report(Progress{Of: len(ids)})
+	var all outcome
+	if err := service.inBatches(ctx, entry, change.kind, ids, &all, func() { report(all.progress(len(ids))) }); err != nil {
+		if all.changed == 0 {
 			return Result{}, err
 		}
+		service.logger.Error("a change of photos stopped on its way", "request_id", actor.RequestID, "changed", all.changed, "error", err)
 	}
+	result := all.result()
+	if !program {
+		return result, nil
+	}
+	if result.Undo = nil; result.Changed > 0 {
+		result.ID = id
+		if err := changelog.SetRefused(ctx, service.pool, id, result.RefusedTotal); err != nil {
+			service.logger.Error("the log does not say how many photos were refused", "request_id", actor.RequestID, "error", err)
+		}
+	}
+	return result, nil
+}
 
-	number := len(ids)
+// TakeBack undoes what a program has changed, as far as nobody has changed it again
+// since. If that is so for all of it, it returns changelog.ErrChangedSince.
+func (service *Service) TakeBack(ctx context.Context, actor Actor, change changelog.Entry, report func(Progress)) (Result, error) {
+	number := 0
+	for _, step := range change.Undo {
+		number += len(step.Photos)
+	}
+	var id string
+	if err := service.pool.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&id); err != nil {
+		return Result{}, err
+	}
 	report(Progress{Of: number})
 	var all outcome
+	for index, step := range change.Undo {
+		back, err := Parse(step.Change)
+		if err != nil {
+			return Result{}, err
+		}
+		entry := entryOf(actor, back, id+"."+strconv.Itoa(index))
+		entry.undoing, entry.leftAs = true, map[string]int64{}
+		for index, left := range step.LeftAs {
+			entry.leftAs[step.Photos[index]] = left
+		}
+		if err := service.inBatches(ctx, entry, back.kind, step.Photos, &all, func() { report(all.progress(number)) }); err != nil && whyNot(err) == Busy {
+			if all.changed == 0 {
+				return Result{}, err
+			}
+			service.logger.Error("a change was only taken back in part", "request_id", actor.RequestID, "changed", all.changed, "error", err)
+			for _, step := range change.Undo[index+1:] {
+				all.refuseAll(step.Photos, Busy)
+			}
+			break
+		}
+	}
+	result := all.result()
+	if result.Undo = nil; result.Changed+result.Unchanged == 0 {
+		return Result{}, changelog.ErrChangedSince
+	}
+	// Two steps can be about the same photo, if it got one tag instead of another.
+	slices.Sort(all.changedIDs)
+	result.Changed = len(slices.Compact(all.changedIDs))
+	if all.busy {
+		return result, nil // somebody can take back the rest later
+	}
+	if err := changelog.Done(ctx, service.pool, change); err != nil {
+		service.logger.Error("the log does not say that a change was taken back", "request_id", actor.RequestID, "error", err)
+	}
+	return result, nil
+}
+
+// whyNot is the reason for the photos that are left when a change cannot go on.
+func whyNot(err error) string {
+	switch {
+	case errors.Is(err, photolist.ErrNotFound): // the album, or the library of a tag
+		return Gone
+	case errors.Is(err, albums.ErrNotAllowed):
+		return NotAllowed
+	}
+	return Busy
+}
+
+// inBatches changes photos and adds what has become of them to all. If it cannot go
+// on, the photos that are left are refused.
+func (service *Service) inBatches(ctx context.Context, entry entry, kind kind, ids []string, all *outcome, report func()) error {
+	if prepared, ok := kind.(interface {
+		prepare(ctx context.Context, service *Service, actor Actor, ids []string) error
+	}); ok {
+		if err := prepared.prepare(ctx, service, entry.actor, ids); err != nil {
+			all.refuseAll(ids, whyNot(err))
+			return err
+		}
+	}
 	for tries := 0; len(ids) > 0; tries++ {
 		var again []string
-		for some := range slices.Chunk(ids, change.kind.rules().photos) {
-			done, err := database.Retry(ctx, func() (outcome, error) { return service.applyOnce(ctx, entry, change.kind, some) })
+		for some := range slices.Chunk(ids, kind.rules().photos) {
+			done, err := database.Retry(ctx, func() (outcome, error) { return service.applyOnce(ctx, entry, kind, some) })
 			if err != nil {
-				if all.changed == 0 {
-					return Result{}, err
-				}
-				service.logger.Error("a change of photos stopped on its way", "request_id", actor.RequestID, "changed", all.changed, "error", err)
 				rest := ids[slices.Index(ids, some[0]):]
-				all.refuseAll(append(again, rest...), Busy)
-				return all.result(), nil
+				all.refuseAll(append(again, rest...), whyNot(err))
+				return err
 			}
 			again = append(again, done.again...)
 			all.add(done)
-			report(Progress{all.changed + all.unchanged + all.refusedTotal, number, all.changed > 0})
+			report()
 		}
 		if tries == busyTries {
 			all.refuseAll(again, Busy)
@@ -155,7 +247,7 @@ func (service *Service) Apply(ctx context.Context, actor Actor, which photolist.
 			}
 		}
 	}
-	return all.result(), nil
+	return nil
 }
 
 // kind is one kind of change, with what is to become of the photos.
@@ -207,6 +299,19 @@ func (who who) refuses(photo photolist.Seen) string {
 type entry struct {
 	actor               Actor
 	change, key, digest string
+	// logged is the ID in the changelog, if a program makes the change, and asked is
+	// what it has asked for.
+	logged string
+	asked  json.RawMessage
+	// undoing says that this takes back what a program has done, and leftAs what that
+	// has made of the photos.
+	undoing bool
+	leftAs  map[string]int64
+}
+
+func entryOf(actor Actor, change Change, id string) entry {
+	digest := sha256.Sum256(change.text)
+	return entry{actor: actor, change: change.name, asked: change.asked, key: "photos.changes." + id, digest: hex.EncodeToString(digest[:])}
 }
 
 // named are the arguments of a statement, with those that every history wants.
@@ -229,6 +334,10 @@ type outcome struct {
 	again              []string
 	pending            bool
 	undo               []Undo
+	// leftAs says what has become of a photo, where the undo depends on that.
+	leftAs map[string]int64
+	// busy says that somebody can try again with those that were refused.
+	busy bool
 	// known are the positions in undo by the text of the change.
 	known map[string]int
 	// removed are the photos that were taken out of an album.
@@ -236,6 +345,7 @@ type outcome struct {
 }
 
 func (outcome *outcome) refuse(id, reason string) {
+	outcome.busy = outcome.busy || reason == Busy
 	if outcome.refusedTotal++; len(outcome.refused) < maximumRefusals {
 		outcome.refused = append(outcome.refused, Refusal{id, reason})
 	}
@@ -271,10 +381,12 @@ func (outcome *outcome) takeBack(change json.RawMessage, ids ...string) {
 
 func (outcome *outcome) add(done outcome) {
 	outcome.changed += done.changed
+	outcome.changedIDs = append(outcome.changedIDs, done.changedIDs...)
 	outcome.unchanged += done.unchanged
 	outcome.refused = append(outcome.refused, done.refused...)
 	outcome.refused = outcome.refused[:min(len(outcome.refused), maximumRefusals)]
 	outcome.refusedTotal += done.refusedTotal
+	outcome.busy = outcome.busy || done.busy
 	outcome.pending = outcome.pending || done.pending
 	if outcome.changed > MaximumUndo {
 		outcome.undo, outcome.known, outcome.removed = nil, nil, nil
@@ -284,6 +396,10 @@ func (outcome *outcome) add(done outcome) {
 	for _, undo := range done.undo {
 		outcome.takeBack(undo.Change, undo.Photos...)
 	}
+}
+
+func (outcome *outcome) progress(of int) Progress {
+	return Progress{outcome.changed + outcome.unchanged + outcome.refusedTotal, of, outcome.changed > 0}
 }
 
 func (outcome *outcome) result() Result {
@@ -302,6 +418,23 @@ type batch struct {
 	// the end of the transaction.
 	photos []photolist.Seen
 	outcome
+}
+
+// leave notes what becomes of a photo, for the undo of a program. now is what the
+// photo is like before that. It returns false if this is an undo, and somebody has
+// changed the photo since. Both are written like a change.
+func (batch *batch) leave(id string, now, after map[string]any) bool {
+	if left, known := batch.entry.leftAs[id]; known && left != changelog.Hash(now) {
+		batch.refuse(id, ChangedSince)
+		return false
+	}
+	if batch.logged != "" {
+		if batch.outcome.leftAs == nil {
+			batch.outcome.leftAs = map[string]int64{}
+		}
+		batch.outcome.leftAs[id] = changelog.Hash(after)
+	}
+	return true
 }
 
 func (batch *batch) ids() []string {
@@ -434,6 +567,11 @@ func (batch *batch) finish(ctx context.Context) error {
 	if len(batch.changedIDs) == 0 {
 		return nil
 	}
+	if batch.logged != "" {
+		if err := batch.log(ctx); err != nil {
+			return err
+		}
+	}
 	_, err := batch.Exec(ctx, `
 		WITH changed AS (
 			UPDATE carlina.assets SET updated_at = clock_timestamp() WHERE asset_id = ANY($1::uuid[]) RETURNING library_id
@@ -443,6 +581,21 @@ func (batch *batch) finish(ctx context.Context) error {
 		FROM changed GROUP BY library_id`,
 		batch.changedIDs, batch.actor.UserID, batch.actor.SessionID, batch.actor.RequestID, batch.change)
 	return err
+}
+
+// log writes down what a program has changed in this transaction.
+func (batch *batch) log(ctx context.Context) error {
+	entry := changelog.Entry{ID: batch.logged, About: changelog.Photos, Change: batch.asked, Photos: batch.changedIDs}
+	for _, undo := range append(batch.undo, batch.removed.undo()...) {
+		step := changelog.Step{Photos: undo.Photos, Change: undo.Change}
+		for _, id := range undo.Photos {
+			if left, known := batch.outcome.leftAs[id]; known {
+				step.LeftAs = append(step.LeftAs, left)
+			}
+		}
+		entry.Undo = append(entry.Undo, step)
+	}
+	return changelog.Write(ctx, batch.Tx, changelog.Actor{UserID: batch.actor.UserID, ProgramID: batch.actor.SessionID}, entry)
 }
 
 func isID(text string) bool { return new(pgtype.UUID).Scan(text) == nil }

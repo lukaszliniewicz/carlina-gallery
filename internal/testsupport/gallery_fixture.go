@@ -417,3 +417,22 @@ func (gallery *Gallery) SignIn(t testing.TB, userID string) Session {
 	})
 	return session
 }
+
+// ConnectProgram lets a program with some name work for a user. Each call gives it
+// another key.
+func (gallery *Gallery) ConnectProgram(t testing.TB, userID, name string) Session {
+	t.Helper()
+	session := Session{UserID: userID, CSRFHash: strings.Repeat("d", 64), RequestID: "program"}
+	gallery.in(t, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			WITH session AS (
+				INSERT INTO carlina.sessions (kind, user_id, token_hash, csrf_hash, auth_revision, idle_expires_at, absolute_expires_at)
+				SELECT 'program', user_id, encode(sha256(gen_random_uuid()::text::bytea), 'hex'), $2, auth_revision, now() + interval '1 day', now() + interval '1 day'
+				FROM carlina.users WHERE user_id = $1::uuid
+				RETURNING session_id
+			)
+			INSERT INTO carlina.programs (session_id, name, scopes) SELECT session_id, $3, '{organise}' FROM session
+			RETURNING session_id::text`, userID, session.CSRFHash, name).Scan(&session.SessionID)
+	})
+	return session
+}

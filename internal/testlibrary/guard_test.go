@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
@@ -52,6 +53,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	claim := fillQueue(t, library.Pool, user)
+	fillLog(t, library.Pool, user)
 	library.Tidy(t)
 	worker := queue.Worker{Actor: queue.Actor{UserID: user, SessionID: session, CSRFHash: testlibrary.CSRFHash, RequestID: "guard"}, Model: "example"}
 	for _, request := range []struct {
@@ -200,6 +202,10 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			}
 			return len(outcomes), err
 		}, 1},
+		{"what programs have changed", 11000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			page, err := changelog.New(pool).Page(ctx, changelog.Actor{UserID: user}, "")
+			return len(page.Changes) + len(page.Changes[0].Names), err
+		}, 51},
 	} {
 		t.Run(request.name, func(t *testing.T) {
 			found := 0
@@ -328,6 +334,32 @@ func fillQueue(t *testing.T, pool *pgxpool.Pool, user string) (claim string) {
 }
 
 // subject is what the search looks for.
+// fillLog lets a program change photos 20,000 times.
+func fillLog(t *testing.T, pool *pgxpool.Pool, user string) {
+	t.Helper()
+	photos := make([]string, 202)
+	for index := range photos {
+		photos[index] = testlibrary.ID("photo", 1+index*500)
+	}
+	if _, err := pool.Exec(t.Context(), `
+		WITH session AS (
+			INSERT INTO carlina.sessions (kind, user_id, token_hash, csrf_hash, auth_revision, idle_expires_at, absolute_expires_at)
+			SELECT 'program', user_id, repeat('e', 64), repeat('e', 64), auth_revision, now() + interval '1 day', now() + interval '1 day'
+			FROM carlina.users WHERE user_id = $1::uuid RETURNING session_id, user_id
+		), program AS (
+			INSERT INTO carlina.programs (session_id, name, scopes) SELECT session_id, 'Example', '{organise}' FROM session RETURNING session_id
+		), entry AS (
+			INSERT INTO carlina.change_log (session_id, user_id, at, about, change, photos, sample)
+			SELECT session_id, user_id, now() - number * interval '1 minute', 'photos', jsonb_build_object('add_tags', jsonb_build_array($2::text)), 100, ($3::uuid[])[number % 200 : number % 200 + 2]
+			FROM session JOIN program USING (session_id), generate_series(1, 20000) AS number RETURNING change_id
+		)
+		INSERT INTO carlina.change_log_undo (change_id, photos, change)
+		SELECT change_id, array_fill($1::uuid, ARRAY[100]), jsonb_build_object('remove_tags', jsonb_build_array($2::text)) FROM entry`,
+		user, testlibrary.ID("tag of library 1", 1), photos); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type subject struct{}
 
 func (subject) EmbedText(_ context.Context, space search.Space, _ string) ([]float32, error) {

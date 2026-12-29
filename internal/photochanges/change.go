@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 )
@@ -17,7 +18,9 @@ import (
 type Change struct {
 	name string
 	text []byte
-	kind kind
+	// asked is the change without the second key.
+	asked json.RawMessage
+	kind  kind
 }
 
 // Name is the key of the change, for example "add_tags".
@@ -38,7 +41,7 @@ func Parse(text []byte) (Change, error) {
 	}
 	change := Change{text: text}
 	for name := range given {
-		if !slices.Contains([]string{"as_before", "positions", "cover"}, name) {
+		if !slices.Contains([]string{"as_before", "instead_of", "positions", "cover"}, name) {
 			if change.name != "" {
 				return Change{}, photolist.InputError("one change at a time")
 			}
@@ -46,7 +49,10 @@ func Parse(text []byte) (Change, error) {
 		}
 	}
 	var err error
-	change.kind, err = parse(change.name, given)
+	if change.kind, err = parse(change.name, given); err != nil {
+		return Change{}, err
+	}
+	change.asked, err = json.Marshal(map[string]json.RawMessage{change.name: given[change.name]})
 	return change, err
 }
 
@@ -64,7 +70,7 @@ func parse(name string, given map[string]json.RawMessage) (kind, error) {
 		parsed, target = mark, &mark.stars
 	case "add_tags":
 		tagging := &addTags{}
-		parsed, target, extra["as_before"] = tagging, &tagging.names, &tagging.asBefore
+		parsed, target, extra["as_before"], extra["instead_of"] = tagging, &tagging.names, &tagging.asBefore, &tagging.insteadOf
 	case "remove_tags":
 		tagging := &removeTags{}
 		parsed, target = tagging, &tagging.names
@@ -134,11 +140,18 @@ func (moving *move) check() error {
 	return nil
 }
 
-const maximumTags = 50
+const (
+	maximumTags = 50
+	// maximumTagName is in letters, as for a new tag.
+	maximumTagName = 160
+)
 
 func checkTags(names []string) error {
 	if len(names) == 0 || len(names) > maximumTags {
 		return photolist.InputError(fmt.Sprintf("between one and %d tags at a time", maximumTags))
+	}
+	if slices.ContainsFunc(names, func(name string) bool { return utf8.RuneCountInString(name) > maximumTagName }) {
+		return photolist.InputError(fmt.Sprintf("the name of a tag has at most %d letters", maximumTagName))
 	}
 	return nil
 }

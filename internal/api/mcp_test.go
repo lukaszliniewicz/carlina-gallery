@@ -25,6 +25,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
@@ -86,6 +87,7 @@ func (*wholeGallery) OpenPreview(_ context.Context, _, id string) (catalog.Deliv
 
 func mcpDependencies(scopes ...identity.Scope) Dependencies {
 	return Dependencies{Identity: programStub(identity.SystemRoleUser, scopes...), Photos: &wholeLists{}, Albums: &stubAlbums{}, Gallery: &wholeGallery{},
+		PhotoChanges: &stubPhotoChanges{id: "c"}, ChangeLog: &stubChangeLog{},
 		Logger: slog.New(slog.DiscardHandler), Config: config.Config{PublicURL: "https://photos.example.com"}}
 }
 
@@ -148,6 +150,9 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 		{[]identity.Scope{identity.ScopeView}, []string{"find_photos", "get_photos", "look_up", "sum_up_photos"}},
 		{[]identity.Scope{identity.ScopePictures}, []string{"view_photos"}},
 		{[]identity.Scope{identity.ScopeOriginals, identity.ScopeAdmin}, []string{"download_photos"}},
+		{[]identity.Scope{identity.ScopeOrganise}, []string{"change_album", "change_photos", "undo_change"}},
+		{[]identity.Scope{identity.ScopeCorrect}, []string{"change_photos", "undo_change"}},
+		{[]identity.Scope{identity.ScopeFiles}, []string{"change_photos", "undo_change"}},
 		{identity.Scopes, slices.Sorted(maps.Keys(tools))},
 	} {
 		session := connect(t, New(mcpDependencies(test.scopes...)), authTestKey)
@@ -158,10 +163,10 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 		var names []string
 		for _, tool := range list.Tools {
 			names = append(names, tool.Name)
-			if !tool.Annotations.ReadOnlyHint {
-				t.Errorf("%s changes nothing, but does not say so", tool.Name)
+			if tool.Annotations.ReadOnlyHint == slices.Contains([]string{"change_album", "change_photos", "undo_change"}, tool.Name) {
+				t.Errorf("%s does not say whether it changes something", tool.Name)
 			}
-			if schema, _ := json.Marshal(tool.InputSchema); bytes.Contains(schema, []byte("null")) {
+			if schema, _ := json.Marshal(tool.InputSchema); bytes.Contains(schema, []byte(`"null"`)) {
 				t.Errorf("%s has a schema that not every client understands: %s", tool.Name, schema)
 			}
 		}
@@ -214,6 +219,18 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 				return nil, nil
 			},
 		},
+		"change_photos": {func() ([]mcp.Content, error) {
+			return applyChange(visit, changeInput{Photos: photo, Change: selection{"favourite": true}})
+		}},
+		"undo_change": {
+			func() ([]mcp.Content, error) { return undoChange(visit, undoInput{}) },
+			func() ([]mcp.Content, error) { return undoChange(visit, undoInput{Change: authTestUUID(60)}) },
+		},
+		"change_album": {
+			func() ([]mcp.Content, error) { return editAlbum(visit, albumInput{Name: new("Sea")}) },
+			func() ([]mcp.Content, error) { return editAlbum(visit, albumInput{Album: "a", Photos: photo}) },
+			func() ([]mcp.Content, error) { return editAlbum(visit, albumInput{Album: "a", Delete: true}) },
+		},
 	} {
 		clear(asked)
 		for index, use := range uses {
@@ -233,7 +250,7 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 		}
 	}
 	for pattern, right := range rights {
-		if right.tool != "" && right.tool != later && pattern != "/mcp" && tools[right.tool] == nil {
+		if right.tool != "" && pattern != "/mcp" && tools[right.tool] == nil {
 			t.Errorf("%s has the tool %s, which does not exist", pattern, right.tool)
 		}
 	}
@@ -262,8 +279,18 @@ func TestWhatToolsAnswer(t *testing.T) {
 		"no photos":    {"get_photos", map[string]any{"photos": []string{}}, "between 1 and 20", true},
 		"one file": {"download_photos", map[string]any{"photos": []string{one}},
 			"https://photos.example.com/api/v1/gallery/assets/" + one + "/original\n", false},
-		"several files": {"download_photos", map[string]any{"photos": []string{one, two}}, "A ZIP file with 2 photos, 14 bytes.", false},
-		"a big picture": {"view_photos", map[string]any{"photos": []string{one, two, one}, "size": "large"}, "up to 2 large ones", true},
+		"several files":              {"download_photos", map[string]any{"photos": []string{one, two}}, "A ZIP file with 2 photos, 14 bytes.", false},
+		"a change":                   {"change_photos", map[string]any{"photos": []string{one, two}, "change": map[string]any{"rating": 4}}, `{"id":"c","changed":2}`, false},
+		"a kind that does not exist": {"change_photos", map[string]any{"photos": []string{one}, "change": map[string]any{"colour": "red"}}, `there is no change "colour"`, true},
+		"deletion for good":          {"change_photos", map[string]any{"photos": []string{one}, "change": map[string]any{"delete": true}}, `there is no change "delete"`, true},
+		"too many photos": {"change_photos", map[string]any{"selection": map[string]any{"all": []any{}}, "expected": 10001, "change": map[string]any{"rating": 4}},
+			"at most 10000 photos at a time, so that it can be taken back. Divide the selection, for example by year", true},
+		"the latest changes":              {"undo_change", map[string]any{}, `"about":"photos","change":{"add_tags":["t"]},"names":{"t":"Sea"},"photos":3,"undo":"possible"}`, false},
+		"a change taken back":             {"undo_change", map[string]any{"change": authTestUUID(60)}, `{"changed":2}`, false},
+		"a change of an album taken back": {"undo_change", map[string]any{"change": authTestUUID(61)}, "This has been taken back.", false},
+		"a change of somebody else":       {"undo_change", map[string]any{"change": authTestUUID(62)}, "this is gone, or you may not see it", true},
+		"a new album":                     {"change_album", map[string]any{"name": "Trees", "selection": map[string]any{"tag": "t"}}, `"name":"Holiday"`, false},
+		"a big picture":                   {"view_photos", map[string]any{"photos": []string{one, two, one}, "size": "large"}, "up to 2 large ones", true},
 	} {
 		text, _, failed := use(t, session, test.tool, test.input)
 		if failed != test.failed || !strings.Contains(text, test.want) {
@@ -452,6 +479,36 @@ func TestABrokenToolEndsAlone(t *testing.T) {
 	for _, private := range []string{authTestKey, "Aunt", "Forget", "sea"} {
 		if strings.Contains(text, private) {
 			t.Errorf("the log has %q", private)
+		}
+	}
+}
+
+// A model only knows the kinds of change from this text, so it has all of them, and
+// each example works.
+func TestTheExamplesOfChanges(t *testing.T) {
+	t.Parallel()
+	field, _ := reflect.TypeFor[changeInput]().FieldByName("Change")
+	text := strings.ReplaceAll(strings.ReplaceAll(field.Tag.Get("jsonschema"), `"ID or name"`, `"Sea"`), `"ID"`, `"`+authTestUUID(1)+`"`)
+	found := map[string]bool{}
+	for begin := strings.Index(text, "{"); begin >= 0; begin = strings.Index(text, "{") {
+		decoder := json.NewDecoder(strings.NewReader(text[begin:]))
+		var example json.RawMessage
+		if err := decoder.Decode(&example); err != nil {
+			t.Fatalf("no JSON: %.60s", text[begin:])
+		}
+		change, err := photochanges.Parse(example)
+		if err != nil {
+			t.Errorf("%s: %v", example, err)
+		}
+		found[change.Name()] = true
+		text = text[begin+int(decoder.InputOffset()):]
+	}
+	if kinds := slices.Sorted(maps.Keys(changeScopes)); !slices.Equal(slices.Sorted(maps.Keys(found)), kinds) {
+		t.Errorf("the text has %v, and a program can ask for %q", found, kinds)
+	}
+	for _, kind := range []string{"rating", "caption", "taken", "location"} {
+		if _, err := photochanges.Parse([]byte(`{"` + kind + `":null}`)); err != nil {
+			t.Errorf("%s with null: %v", kind, err)
 		}
 	}
 }
