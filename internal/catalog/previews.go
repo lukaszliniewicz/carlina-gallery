@@ -99,6 +99,12 @@ func (catalog *BrowserCatalog) OpenPreview(ctx context.Context, userID, previewI
 	if file.Format == media.PreviewJXL && !jxl {
 		return catalog.convertPreview(ctx, file)
 	}
+	return catalog.OpenPreviewFile(ctx, file)
+}
+
+// OpenPreviewFile opens the file of a preview as it is, or the cut-out of a face, for a
+// caller that may read the photo.
+func (catalog *BrowserCatalog) OpenPreviewFile(ctx context.Context, file previews.File) (Delivery, error) {
 	object, err := catalog.openPreviewFile(ctx, file)
 	if err != nil {
 		return Delivery{}, err

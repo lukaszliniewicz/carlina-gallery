@@ -365,8 +365,10 @@ export const en = {
     undone: 'Undone',
     notUndone: 'This could not be undone, because something has changed again since then.',
     /** What happened to something that is not a photo. Only the name of a tag that a model has proposed can be ignored. */
-    deed: (about: 'album' | 'tag' | 'file' | 'description', what: 'created' | 'changed' | 'deleted' | 'ignored', name: string) =>
-      ({ album: 'Album', tag: 'Tag', file: 'File', description: 'Descriptions' })[about] + ` “${name}” ${what}`,
+    deed: (about: 'album' | 'tag' | 'file' | 'description' | 'person', what: 'created' | 'changed' | 'deleted' | 'ignored', name: string) =>
+      ({ album: 'Album', tag: 'Tag', file: 'File', description: 'Descriptions', person: 'Person' })[about] + ` “${name}” ${what}`,
+    /** What happened to faces that belong to nobody with a name */
+    nameless: 'Faces without a name changed',
     /** What happened to a setting. The name is that of the folder, the library or the model, and for a member "Library: Person". */
     setting: {
       folder: (name: string, what: 'created' | 'changed' | 'deleted') => `Folder “${name}” ${what === 'created' ? 'added' : 'removed'}`,
@@ -764,6 +766,7 @@ export const en = {
     addedOn: (day: string) => `Added on ${day}`,
     season: (season: 'spring' | 'summer' | 'autumn' | 'winter', year: string) => `${{ spring: 'Spring', summer: 'Summer', autumn: 'Autumn', winter: 'Winter' }[season]} ${year}`,
     similar: 'Similar photos',
+    nameless: 'Faces without a name',
     quoted: (text: string) => `“${text}”`,
     remove: (label: string) => `Remove ${label}`,
     area: 'Part of the map',

@@ -95,6 +95,28 @@ func Arrived(ctx context.Context, transaction pgx.Tx, model, libraryID string, f
 	return wake(ctx, transaction, libraryID)
 }
 
+// Resume calls the job again for whoever has been waiting since it has failed for good.
+// It leaves ten minutes for whatever was wrong to pass.
+func Resume(ctx context.Context, transaction pgx.Tx) error {
+	rows, _ := transaction.Query(ctx, `
+		SELECT library_id::text FROM carlina.libraries AS library
+		WHERE EXISTS (SELECT FROM carlina.people AS person WHERE person.library_id = library.library_id AND waiting_since IS NOT NULL)
+		  AND NOT EXISTS (
+			SELECT FROM carlina.jobs WHERE idempotency_key = 'people:' || library_id
+			  AND (finished_at IS NULL OR finished_at > statement_timestamp() - interval '10 minutes'))
+		ORDER BY library_id`)
+	libraries, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("look for faces that are waiting: %w", err)
+	}
+	for _, library := range libraries {
+		if err := wake(ctx, transaction, library); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Waiting says whether a job has something to do in a library.
 func Waiting(ctx context.Context, transaction pgx.Tx, libraryID string) (waiting bool, err error) {
 	err = transaction.QueryRow(ctx, `

@@ -45,6 +45,10 @@ func (stub *stubPreviews) OpenPreview(_ context.Context, userID, previewID strin
 	}, nil
 }
 
+func (stub *stubPreviews) OpenPreviewFile(ctx context.Context, file previews.File) (catalog.Delivery, error) {
+	return stub.OpenPreview(ctx, "", file.ID, false)
+}
+
 func (stub *stubPreviews) RequestPreviews(_ context.Context, _ string, assetIDs []string, large bool, priority int16) ([]catalog.PreviewedPhoto, error) {
 	stub.calls = append(stub.calls, "request")
 	stub.assetIDs, stub.large, stub.priority = assetIDs, large, priority

@@ -32,6 +32,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mapsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
+	peopleinphotos "github.com/lukaszliniewicz/carlina-gallery/internal/people"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
@@ -155,7 +156,7 @@ func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, photos, userID,
 	check(err)
 	_, err = pool.Exec(t.Context(), `INSERT INTO carlina.settings (topic, value) VALUES ('importing', '{"largest_file_bytes":1048576}')`)
 	check(err)
-	return New(Dependencies{Identity: people, Sources: sources, Nextcloud: &stubNextcloudService{}, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool), ChangeLog: changelist.New(pool),
+	return New(Dependencies{Identity: people, Sources: sources, Nextcloud: &stubNextcloudService{}, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool), ChangeLog: changelist.New(pool), People: peopleinphotos.New(pool),
 		PhotoChanges: changes, Tags: tagRepository, Queue: queue.New(pool, lists, changes), AISettings: &stubAISettings{}, Consents: consents.New(pool),
 		Uploads: uploads, ImportSettings: importsettings.New(records), Settings: records, MapSettings: mapsettings.New(records), PreviewSettings: pictures,
 		FaceSettings: faces.New(pool, jobRepository, pictures), NextcloudSettings: nextcloudsettings.New(records, people), LibrarySearch: searching,
@@ -211,7 +212,13 @@ func TestAProgramLosesWhatItsPersonLoses(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			gallery := newRealGallery(t, identity.Scopes[:len(identity.Scopes)-2]...)
-			asked := [][3]string{{http.MethodGet, "/api/v1/photos?limit=10"}, {http.MethodGet, "/api/v1/albums"}, {http.MethodGet, "/api/v1/folders"}}
+			anna, face := gallery.AddPerson(t, "Anna"), ""
+			for _, photo := range []testsupport.Photo{gallery.own, gallery.inFolder} {
+				face = gallery.AddFace(t, photo, anna, 0)
+			}
+			testsupport.WriteFaceFile(t, gallery.folder, face)
+			asked := [][3]string{{http.MethodGet, "/api/v1/people"}, {http.MethodGet, "/api/v1/people/" + anna}, {http.MethodGet, "/api/v1/faces/" + face + "/picture"},
+				{http.MethodGet, "/api/v1/photos?limit=10"}, {http.MethodGet, "/api/v1/albums"}, {http.MethodGet, "/api/v1/folders"}}
 			for index, photo := range []testsupport.Photo{gallery.own, gallery.inFolder} {
 				asked = append(asked, [][3]string{
 					{http.MethodGet, "/api/v1/photos/" + photo.AssetID},

@@ -36,6 +36,7 @@ func (err InputError) Error() string { return string(err) }
 //	{"folder": ID, "subfolders": true}
 //	{"album": ID}, which for a smart album means its selection
 //	{"tag": ID, "below": true, "from": "people" or "ai"}
+//	{"person": ID} for somebody whose face is in the photo, or null for faces that still need a name
 //	{"taken": "2024", "2024-07" or "2024-07-19"}, or {"from": "2024-07-19T14:00:00", "before": …}
 //	{"added": the same, by the clock of UTC}
 //	{"corrected": true} for a date that a person has corrected
@@ -193,6 +194,8 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 		return withID(given, name, (*search).album)
 	case "tag":
 		return tag(given)
+	case "person":
+		return withPerson(given)
 	case "taken":
 		return period(given, name, &taken)
 	case "added":

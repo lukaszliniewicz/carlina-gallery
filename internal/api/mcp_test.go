@@ -83,6 +83,10 @@ func (*wholeGallery) RequestPreviews(_ context.Context, _ string, ids []string, 
 	return photos, nil
 }
 
+func (gallery *wholeGallery) OpenPreviewFile(ctx context.Context, file previews.File) (catalog.Delivery, error) {
+	return gallery.OpenPreview(ctx, "", file.ID, false)
+}
+
 func (*wholeGallery) OpenPreview(_ context.Context, _, id string, _ bool) (catalog.Delivery, error) {
 	picture := testPicture(80, 60)
 	if id == "l" {
@@ -100,7 +104,7 @@ func mcpDependencies(scopes ...identity.Scope) Dependencies {
 		NextcloudSettings: &stubNextcloudSettings{server: nextcloudsettings.Server{URL: "https://photos.example.com/cloud"}}, LibrarySearch: &stubLibrarySearch{}, TimeZones: stubTimeZones{},
 		Admin: &stubAdministration{directories: []identity.LibraryDirectory{{LibraryID: authTestUUID(8), Name: "Photos", Members: []identity.LibraryMember{
 			{UserID: authTestUUID(4), Role: identity.MembershipRoleOwner, LocationPrecision: identity.LocationExact}}}}},
-		Identity: person, Photos: &wholeLists{}, Albums: &stubAlbums{}, Gallery: &wholeGallery{},
+		Identity: person, Photos: &wholeLists{}, Albums: &stubAlbums{}, People: &stubPeople{}, Gallery: &wholeGallery{},
 		PhotoChanges: &stubPhotoChanges{id: "c"}, ChangeLog: &stubChangeLog{}, Queue: &stubQueue{}, Tags: &stubTagsService{taxonomy: someTags(), taxonomyApply: someTags()}, AISettings: &stubAISettings{}, Consents: &stubConsents{},
 		Uploads: &stubUploadService{destinations: []upload.Destination{{Library: "l"}}}, ImportSettings: &stubImportSettings{limits: importsettings.Limits{LargestFileBytes: 1024}},
 		Sources: someFolders(), Nextcloud: &stubNextcloudService{connectors: []identity.ConnectorAccount{{ID: authTestUUID(7), LoginName: "ada", State: "active"}}},
@@ -188,7 +192,7 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 		{[]identity.Scope{identity.ScopeView}, []string{"find_photos", "get_photos", "look_up", "sum_up_photos"}},
 		{[]identity.Scope{identity.ScopePictures}, []string{"view_photos"}},
 		{[]identity.Scope{identity.ScopeOriginals, identity.ScopeAdminRead}, []string{"check_setup", "download_photos"}},
-		{[]identity.Scope{identity.ScopeOrganise}, []string{"change_album", "change_photos", "undo_change"}},
+		{[]identity.Scope{identity.ScopeOrganise}, []string{"change_album", "change_people", "change_photos", "undo_change"}},
 		{[]identity.Scope{identity.ScopeCorrect}, []string{"change_photos", "undo_change"}},
 		{[]identity.Scope{identity.ScopeFiles}, []string{"change_photos", "prepare_upload", "undo_change"}},
 		{identity.Scopes, slices.Sorted(maps.Keys(tools))},
@@ -203,7 +207,7 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 			names = append(names, tool.Name)
 			kind := changes
 			switch tool.Name {
-			case "change_album", "change_photos", "undo_change", "queue_photos", "change_queue", "change_tag_list", "change_folder", "change_settings", "change_library":
+			case "change_album", "change_people", "change_photos", "undo_change", "queue_photos", "change_queue", "change_tag_list", "change_folder", "change_settings", "change_library":
 			case "next_photos", "prepare_upload": // who calls it twice gets twice as many
 				kind = works
 			case "submit_results", "keep_photos":
@@ -289,13 +293,18 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 			func() ([]mcp.Content, error) { return lookUp(visit, lookUpInput{Kind: "place"}) },
 			func() ([]mcp.Content, error) { return lookUp(visit, lookUpInput{Kind: "folder"}) },
 			func() ([]mcp.Content, error) { return lookUp(visit, lookUpInput{Kind: "folder", Folder: "f"}) },
+			func() ([]mcp.Content, error) { return lookUp(visit, lookUpInput{Kind: "person"}) },
+			func() ([]mcp.Content, error) { return lookUp(visit, lookUpInput{Kind: "person", Person: "1"}) },
 		},
 		"sum_up_photos": {
 			func() ([]mcp.Content, error) { return sumUpPhotos(visit, sumUpInput{By: "tag"}) },
 			func() ([]mcp.Content, error) { return sumUpPhotos(visit, sumUpInput{By: "area"}) },
 		},
-		"get_photos":  {func() ([]mcp.Content, error) { return getPhotos(visit, getInput{Photos: photo}) }},
-		"view_photos": {func() ([]mcp.Content, error) { return viewPhotos(visit, viewInput{Photos: photo}) }},
+		"get_photos": {func() ([]mcp.Content, error) { return getPhotos(visit, getInput{Photos: photo}) }},
+		"view_photos": {
+			func() ([]mcp.Content, error) { return viewPhotos(visit, viewInput{Photos: photo}) },
+			func() ([]mcp.Content, error) { return viewPhotos(visit, viewInput{Faces: []string{"f"}}) },
+		},
 		"download_photos": {
 			func() ([]mcp.Content, error) { return downloadPhotos(visit, downloadInput{Photos: two}) },
 			// The program fetches the addresses itself.
@@ -315,6 +324,15 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 			func() ([]mcp.Content, error) { return editAlbum(visit, albumInput{Name: new("Sea")}) },
 			func() ([]mcp.Content, error) { return editAlbum(visit, albumInput{Album: "a", Photos: photo}) },
 			func() ([]mcp.Content, error) { return editAlbum(visit, albumInput{Album: "a", Delete: true}) },
+		},
+		"change_people": {
+			func() ([]mcp.Content, error) {
+				return decideAboutPeople(visit, peopleInput{Person: "1", Name: new("Anna")})
+			},
+			func() ([]mcp.Content, error) { return decideAboutPeople(visit, peopleInput{Person: "1", SameAs: "2"}) },
+			func() ([]mcp.Content, error) {
+				return decideAboutPeople(visit, peopleInput{Question: "d", Same: new(true)})
+			},
 		},
 		"change_tag_list": {
 			func() ([]mcp.Content, error) { return changeTagList(visit, tagListInput{Library: "l"}) },
@@ -443,6 +461,14 @@ func TestWhatToolsAnswer(t *testing.T) {
 		"deletion for good":          {"change_photos", map[string]any{"photos": []string{one}, "change": map[string]any{"delete": true}}, `there is no change "delete"`, true},
 		"too many photos": {"change_photos", map[string]any{"selection": map[string]any{"all": []any{}}, "expected": 10001, "change": map[string]any{"rating": 4}},
 			"at most 10000 photos at a time, so that it can be taken back. Divide the selection, for example by year", true},
+		"people":                          {"look_up", map[string]any{"kind": "person"}, `"condition":{"person":"1"},"photos":3,"unsure_faces":2}]}`, false},
+		"groups":                          {"look_up", map[string]any{"kind": "group"}, `{"found":[{"condition":{"person":"2"},"photos":3,"unsure_faces":2,"faces":[{"id":"f2","photo":"p2"}]}],"same_person":[{"question":"d","one":{"name":"Anna"`, false},
+		"faces":                           {"look_up", map[string]any{"kind": "person", "person": "1"}, `"faces":[{"id":"f1","photo":"p1"}],"least_certain":[{"id":"u","photo":"p"}]}`, false},
+		"a name":                          {"change_people", map[string]any{"person": "1", "name": "Anna", "are": []string{"a"}}, `{"id":"step"}`, false},
+		"nobody":                          {"change_people", map[string]any{"name": "Anna"}, "say who it is about", true},
+		"two things":                      {"change_people", map[string]any{"person": "1", "name": "Anna", "not_in": []string{"p"}}, "one after the other", true},
+		"an answer without one":           {"change_people", map[string]any{"question": "d"}, "true or false", true},
+		"a change of people taken back":   {"undo_change", map[string]any{"change": authTestUUID(65)}, "This has been taken back.", false},
 		"the latest changes":              {"undo_change", map[string]any{}, `"about":"photos","change":{"add_tags":["t"]},"names":{"t":"Sea"},"photos":3,"undo":"possible"}`, false},
 		"a change taken back":             {"undo_change", map[string]any{"change": authTestUUID(60)}, `{"changed":2}`, false},
 		"a change of an album taken back": {"undo_change", map[string]any{"change": authTestUUID(61)}, "This has been taken back.", false},
@@ -469,6 +495,7 @@ func TestToolsShowPictures(t *testing.T) {
 	}{
 		"usual":  {map[string]any{"photos": []string{one, hidden}}, 80, 60, `"` + hidden + `" is gone, or you may not see it.`},
 		"large":  {map[string]any{"photos": []string{one}, "size": "large"}, 400, 300, one + ":"},
+		"a face": {map[string]any{"faces": []string{"f"}}, 80, 60, "f:"},
 		"a part": {map[string]any{"photos": []string{one}, "area": map[string]float64{"x": 0.5, "y": 0, "width": 0.5, "height": 0.25}}, 200, 75, one + ":"},
 	} {
 		text, pictures, failed := use(t, session, "view_photos", test.input)
@@ -495,7 +522,7 @@ func TestTextsFromFilesStayData(t *testing.T) {
 	t.Parallel()
 	session := connect(t, New(mcpDependencies(identity.ScopeView)), authTestKey)
 	for tool, input := range map[string]map[string]any{
-		"find_photos": {}, "get_photos": {"photos": []string{authTestUUID(40)}}, "sum_up_photos": {"by": "tag"},
+		"find_photos": {}, "get_photos": {"photos": []string{authTestUUID(40)}}, "sum_up_photos": {"by": "tag"}, "look_up": {"kind": "person"},
 	} {
 		text, _, _ := use(t, session, tool, input)
 		inside, begins := strings.CutPrefix(strings.TrimSpace(text), dataBegins)

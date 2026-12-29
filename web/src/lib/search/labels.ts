@@ -142,6 +142,7 @@ function saying({ condition, label, missing }: NamedCondition): string | undefin
   const name = known ? nameOf(known) : undefined;
   if (name) return name;
   if (condition.favourite === 'mine') return t.pages.favourites;
+  if (condition.person === null) return t.search.nameless;
   const text = JSON.stringify(condition);
   const fitting = names.find((one) => JSON.stringify(named[one]) === text);
   return fitting ? t.search.named[fitting] : label;

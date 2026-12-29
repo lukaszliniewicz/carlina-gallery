@@ -129,8 +129,8 @@ export type Details = {
   landmarks?: { names: string[] } & SeenBy;
   tags: { id: string; name: string; from: 'person' | 'ai' }[];
   albums: { id: string; name: string }[];
-  /** From left to right. Only those who may give names see faces without one. */
-  faces?: { face: Face; person: { id: string; name: string } }[];
+  /** From left to right. Only those who may give names see faces without one. `area` is in shares of the width and height. */
+  faces?: { face: Face; area: { x: number; y: number; width: number; height: number }; person: { id: string; name: string; hidden?: boolean } }[];
   added_by?: string;
   may: { change: boolean; /** Date and place */ correct: boolean; trash: boolean; download: boolean; no_download?: 'place_withheld'; /** There are others that look like it. */ like?: boolean };
 };

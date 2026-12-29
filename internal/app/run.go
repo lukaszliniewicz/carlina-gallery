@@ -32,6 +32,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/people"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
@@ -112,6 +113,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var uploadService upload.Service
 	var tagsService tags.Service
 	var albumChanges api.Albums
+	var peopleInPhotos api.People
 	var photoChanges api.PhotoChanges
 	var changeLog *changelist.Repository
 	var settingRecords *settings.Records
@@ -161,6 +163,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		}
 		tagsService = tagsRepository
 		albumChanges = albums.NewRepository(pool)
+		peopleInPhotos = people.New(pool)
 		databaseProbe = database.HealthProbe{Pool: pool, Timeout: cfg.DatabaseHealth}
 		converter := media.NewConverter(convertedPreviewBytes)
 		if files, err := media.Confinement(ctx); err == nil && !files {
@@ -357,6 +360,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 
 			Tags:         tagsService,
 			Albums:       albumChanges,
+			People:       peopleInPhotos,
 			PhotoChanges: photoChanges,
 			ChangeLog:    changeLog,
 			Queue:        describing,

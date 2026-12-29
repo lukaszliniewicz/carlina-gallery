@@ -48,7 +48,7 @@ func TestWhatSomebodyTakesAwayNeverComesBack(t *testing.T) {
 	g := newGallery(t)
 	g.arrive(t, seen{name: "a1"}, seen{name: "a2", degrees: 5}, seen{name: "a3", degrees: 10}, seen{name: "a4", degrees: 15}, seen{name: "x", degrees: 7})
 	anna := g.name(t, "Anna", "a1", "a2", "a3", "a4")
-	if _, err := g.Check(t.Context(), g.UserID, anna, Faces{AreNot: g.faces("x")}, nil); err != nil {
+	if _, err := g.Check(t.Context(), by(g.UserID), anna, Faces{AreNot: g.faces("x")}, nil); err != nil {
 		t.Fatal(err)
 	}
 	g.sort(t)
@@ -58,18 +58,18 @@ func TestWhatSomebodyTakesAwayNeverComesBack(t *testing.T) {
 
 	// It holds for whoever Anna becomes part of, and for a group with this face.
 	g.arrive(t, seen{name: "o1", looks: 1}, seen{name: "o2", looks: 1, degrees: 5}, seen{name: "o3", looks: 1, degrees: 10})
-	if _, err := g.Join(t.Context(), g.UserID, anna, g.of(t, "o1"), Faces{}); err != nil {
+	if _, err := g.Join(t.Context(), by(g.UserID), anna, g.of(t, "o1"), Faces{}); err != nil {
 		t.Fatal(err)
 	}
 	g.sort(t)
 	g.expect(t, "Anna: a1* a2* a3* a4* a5 o1 o2 o3 | x")
-	if _, err := g.Join(t.Context(), g.UserID, g.of(t, "x"), g.of(t, "a1"), Faces{}); err != nil {
+	if _, err := g.Join(t.Context(), by(g.UserID), g.of(t, "x"), g.of(t, "a1"), Faces{}); err != nil {
 		t.Fatal(err)
 	}
 	g.expect(t, "Anna: a1* a2* a3* a4* a5 o1 o2 o3 | x")
 
 	// Only somebody who has looked at the face can bring it back.
-	if _, err := g.Join(t.Context(), g.UserID, g.of(t, "x"), g.of(t, "a1"), Faces{Are: g.faces("x")}); err != nil {
+	if _, err := g.Join(t.Context(), by(g.UserID), g.of(t, "x"), g.of(t, "a1"), Faces{Are: g.faces("x")}); err != nil {
 		t.Fatal(err)
 	}
 	g.expect(t, "Anna: a1* a2* a3* a4* a5 o1 o2 o3 x*")
@@ -84,7 +84,7 @@ func TestAFaceLeavesWhenItsPeopleTurnOutToBeTheSame(t *testing.T) {
 	g.sort(t)
 	g.expect(t, "a1 a2 a3 a4 | b1 b2 b3 x")
 	testsupport.Exec(t, g.pool, `INSERT INTO carlina.faces_taken_away (face_id, person_id) VALUES ($1::uuid, $2::uuid)`, g.ids["x"], one)
-	if _, err := g.Join(t.Context(), g.UserID, one, other, Faces{}); err != nil {
+	if _, err := g.Join(t.Context(), by(g.UserID), one, other, Faces{}); err != nil {
 		t.Fatal(err)
 	}
 	g.sort(t)
@@ -101,7 +101,7 @@ func TestAQuestionIsAskedOnce(t *testing.T) {
 	if questions := g.questions(t); questions != "1" {
 		t.Fatalf("%s questions, want 1", questions)
 	}
-	if _, err := g.Answer(t.Context(), g.UserID, g.question(t), false); err != nil {
+	if _, err := g.Answer(t.Context(), by(g.UserID), g.question(t), false); err != nil {
 		t.Fatal(err)
 	}
 	g.arrive(t, seen{name: "b5", degrees: 58}, seen{name: "b6", degrees: 50})
@@ -111,7 +111,7 @@ func TestAQuestionIsAskedOnce(t *testing.T) {
 
 	// The answer holds for a third group with which one of them is put together.
 	g.arrive(t, seen{name: "c1", looks: 1}, seen{name: "c2", looks: 1}, seen{name: "c3", looks: 1})
-	if _, err := g.Join(t.Context(), g.UserID, one, g.of(t, "c1"), Faces{}); err != nil {
+	if _, err := g.Join(t.Context(), by(g.UserID), one, g.of(t, "c1"), Faces{}); err != nil {
 		t.Fatal(err)
 	}
 	if known := g.text(t, `SELECT count(*)::text FROM carlina.people_pairs WHERE different AND $1::uuid IN (one, other) AND $2::uuid IN (one, other)`,
@@ -133,7 +133,7 @@ func TestWhoStaysAfterAQuestion(t *testing.T) {
 		if name != "" {
 			stays = g.name(t, name, "b1", "b2", "b3")
 		}
-		if _, err := g.Answer(t.Context(), g.UserID, g.ask(t, one, other), true); err != nil {
+		if _, err := g.Answer(t.Context(), by(g.UserID), g.ask(t, one, other), true); err != nil {
 			t.Fatal(err)
 		}
 		if g.of(t, "a1") != stays || g.of(t, "b1") != stays {
@@ -149,13 +149,13 @@ func TestNamesAreNotTakenTwice(t *testing.T) {
 	_, ben := g.two(t)
 	g.name(t, "Änne", "a1")
 	for name, want := range map[string]error{"änne": ErrNameTaken, " ÄNNE ": ErrNameTaken, "Anne": nil, "": nil} {
-		if _, err := g.Change(t.Context(), g.UserID, ben, Change{Name: &name}); !errors.Is(err, want) {
+		if _, err := g.Change(t.Context(), by(g.UserID), ben, Change{Name: &name}); !errors.Is(err, want) {
 			t.Errorf("%q: %v, want %v", name, err, want)
 		}
 	}
 	for _, name := range []string{strings.Repeat("a", 121), "a\x07b"} {
 		var wrong photolist.InputError
-		if _, err := g.Change(t.Context(), g.UserID, ben, Change{Name: &name}); !errors.As(err, &wrong) {
+		if _, err := g.Change(t.Context(), by(g.UserID), ben, Change{Name: &name}); !errors.As(err, &wrong) {
 			t.Errorf("%q: %v", name, err)
 		}
 	}
@@ -172,15 +172,15 @@ func TestWhoMayChangePeople(t *testing.T) {
 		viewer: {ErrNotAllowed, photolist.ErrNotFound}, contributor: {}, stranger: {photolist.ErrNotFound, photolist.ErrNotFound},
 	} {
 		for index, id := range []string{one, other} {
-			undo, err := g.Change(t.Context(), user, id, Change{Hidden: &hide})
+			undo, err := g.Change(t.Context(), by(user), id, Change{Hidden: &hide})
 			if !errors.Is(err, want[index]) {
 				t.Errorf("%s: %v, want %v", id, err, want[index])
 			}
 			if err == nil {
-				if err := g.Undo(t.Context(), g.UserID, undo); !errors.Is(err, photolist.ErrNotFound) {
+				if err := g.Undo(t.Context(), by(g.UserID), undo); !errors.Is(err, photolist.ErrNotFound) {
 					t.Errorf("somebody else takes it back: %v", err)
 				}
-				if err := g.Undo(t.Context(), user, undo); err != nil {
+				if err := g.Undo(t.Context(), by(user), undo); err != nil {
 					t.Error(err)
 				}
 			}
@@ -193,19 +193,19 @@ func TestWhoMayChangePeople(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "Anna"
-	if _, err := g.Change(t.Context(), contributor, one, Change{Hidden: &hide}); !errors.Is(err, photolist.ErrNotFound) {
+	if _, err := g.Change(t.Context(), by(contributor), one, Change{Hidden: &hide}); !errors.Is(err, photolist.ErrNotFound) {
 		t.Errorf("change of somebody who cannot be seen: %v", err)
 	}
-	if _, err := g.Join(t.Context(), contributor, other, one, Faces{}); !errors.Is(err, photolist.ErrNotFound) {
+	if _, err := g.Join(t.Context(), by(contributor), other, one, Faces{}); !errors.Is(err, photolist.ErrNotFound) {
 		t.Errorf("join with somebody who cannot be seen: %v", err)
 	}
-	if _, err := g.Check(t.Context(), contributor, other, Faces{AreNot: g.faces("a2")}, nil); err != nil {
+	if _, err := g.Check(t.Context(), by(contributor), other, Faces{AreNot: g.faces("a2")}, nil); err != nil {
 		t.Error(err)
 	}
 	if known := g.text(t, `SELECT count(*)::text FROM carlina.faces_taken_away`); known != "0" {
 		t.Error("somebody has said something about a face that they do not see")
 	}
-	if _, err := g.Change(t.Context(), contributor, other, Change{Name: &name}); err != nil {
+	if _, err := g.Change(t.Context(), by(contributor), other, Change{Name: &name}); err != nil {
 		t.Errorf("a name that somebody has who cannot be seen: %v", err)
 	}
 	if _, err := photos.Repair(t.Context(), g.pool); err != nil { // Every test has to leave the list right.
@@ -243,22 +243,22 @@ func TestEveryStepCanBeTakenBack(t *testing.T) {
 		want string
 	}{
 		{"name", func() (string, error) {
-			return g.Change(ctx, user, one, Change{Name: &name, Faces: Faces{Are: g.faces("a1", "a2"), AreNot: g.faces("a3")}})
+			return g.Change(ctx, by(user), one, Change{Name: &name, Faces: Faces{Are: g.faces("a1", "a2"), AreNot: g.faces("a3")}})
 		}, "Anna: a1* a2* a4 a5 a6 | a3 | b1 b2 b3 b4 | c1 c2 c3"},
-		{"hide and choose a cover", func() (string, error) { return g.Change(ctx, user, one, Change{Hidden: &hide, Cover: &cover}) }, ""},
+		{"hide and choose a cover", func() (string, error) { return g.Change(ctx, by(user), one, Change{Hidden: &hide, Cover: &cover}) }, ""},
 		{"check", func() (string, error) {
-			return g.Check(ctx, user, one, Faces{Are: g.faces("a1", "a2", "a3", "b1"), AreNot: g.faces("a4")}, []string{both.AssetID})
+			return g.Check(ctx, by(user), one, Faces{Are: g.faces("a1", "a2", "a3", "b1"), AreNot: g.faces("a4")}, []string{both.AssetID})
 		}, "a1* a2* a3* a6 | a4 | a5 | b1 b2 b3 b4 | c1 c2 c3"},
 		{"take all away", func() (string, error) {
-			return g.Check(ctx, user, third, Faces{AreNot: g.faces("c1", "c2", "c3")}, nil)
+			return g.Check(ctx, by(user), third, Faces{AreNot: g.faces("c1", "c2", "c3")}, nil)
 		},
 			"a1 a2 a3 a4 a5 a6 | b1 b2 b3 b4 | c1 | c2 | c3"},
 		{"join", func() (string, error) {
-			return g.Join(ctx, user, other, third, Faces{Are: g.faces("b1"), AreNot: g.faces("b2")})
+			return g.Join(ctx, by(user), other, third, Faces{Are: g.faces("b1"), AreNot: g.faces("b2")})
 		}, "a1 a2 a3 a4 a5 a6 | b1* b4 c1 c2 c3 | b2 | b3"},
-		{"join two in one photo", func() (string, error) { return g.Join(ctx, user, one, other, Faces{}) }, "a1 a2 a3 a5 a6 b1 b2 b3 b4 | a4 | c1 c2 c3"},
-		{"yes", func() (string, error) { return g.Answer(ctx, user, question, true) }, "a1 a2 a3 a5 a6 b1 b2 b3 b4 | a4 | c1 c2 c3"},
-		{"no", func() (string, error) { return g.Answer(ctx, user, question, false) }, "a1 a2 a3 a4 a5 a6 | b1 b2 b3 b4 | c1 c2 c3"},
+		{"join two in one photo", func() (string, error) { return g.Join(ctx, by(user), one, other, Faces{}) }, "a1 a2 a3 a5 a6 b1 b2 b3 b4 | a4 | c1 c2 c3"},
+		{"yes", func() (string, error) { return g.Answer(ctx, by(user), question, true) }, "a1 a2 a3 a5 a6 b1 b2 b3 b4 | a4 | c1 c2 c3"},
+		{"no", func() (string, error) { return g.Answer(ctx, by(user), question, false) }, "a1 a2 a3 a4 a5 a6 | b1 b2 b3 b4 | c1 c2 c3"},
 	}
 	for _, step := range steps {
 		before := g.everything(t)
@@ -272,14 +272,14 @@ func TestEveryStepCanBeTakenBack(t *testing.T) {
 		if g.everything(t) == before {
 			t.Errorf("%s has changed nothing", step.name)
 		}
-		if err := g.Undo(ctx, user, undo); err != nil {
+		if err := g.Undo(ctx, by(user), undo); err != nil {
 			t.Fatalf("take back %s: %v", step.name, err)
 		}
 		if after := g.everything(t); after != before {
 			t.Errorf("after taking back %s:\n%s\nwant\n%s", step.name, after, before)
 		}
 		g.check(t)
-		if err := g.Undo(ctx, user, undo); !errors.Is(err, photolist.ErrNotFound) {
+		if err := g.Undo(ctx, by(user), undo); !errors.Is(err, photolist.ErrNotFound) {
 			t.Errorf("take back %s twice: %v", step.name, err)
 		}
 
@@ -288,7 +288,7 @@ func TestEveryStepCanBeTakenBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		g.sort(t)
-		if err := g.Undo(ctx, user, undo); err != nil {
+		if err := g.Undo(ctx, by(user), undo); err != nil {
 			t.Fatalf("take back %s after the gallery has sorted: %v", step.name, err)
 		}
 		g.sort(t)
@@ -304,48 +304,48 @@ func TestAStepIsNotTakenBackAfterALaterOne(t *testing.T) {
 	}{
 		"another name": {
 			func(g *gallery, one, _ string) (string, error) {
-				return g.Change(t.Context(), g.UserID, one, Change{Name: &anna})
+				return g.Change(t.Context(), by(g.UserID), one, Change{Name: &anna})
 			},
 			func(g *gallery, one, _ string) (string, error) {
-				return g.Change(t.Context(), g.UserID, one, Change{Name: &ben})
+				return g.Change(t.Context(), by(g.UserID), one, Change{Name: &ben})
 			}, false},
 		"the name has gone to somebody else": {
 			func(g *gallery, one, _ string) (string, error) {
-				if _, err := g.Change(t.Context(), g.UserID, one, Change{Name: &anna}); err != nil {
+				if _, err := g.Change(t.Context(), by(g.UserID), one, Change{Name: &anna}); err != nil {
 					return "", err
 				}
-				return g.Change(t.Context(), g.UserID, one, Change{Name: &ben})
+				return g.Change(t.Context(), by(g.UserID), one, Change{Name: &ben})
 			},
 			func(g *gallery, _, other string) (string, error) {
-				return g.Change(t.Context(), g.UserID, other, Change{Name: &anna})
+				return g.Change(t.Context(), by(g.UserID), other, Change{Name: &anna})
 			}, false},
 		"the same face": {
 			func(g *gallery, one, _ string) (string, error) {
-				return g.Check(t.Context(), g.UserID, one, Faces{Are: g.faces("a1")}, nil)
+				return g.Check(t.Context(), by(g.UserID), one, Faces{Are: g.faces("a1")}, nil)
 			},
 			func(g *gallery, one, _ string) (string, error) {
-				return g.Check(t.Context(), g.UserID, one, Faces{AreNot: g.faces("a1")}, nil)
+				return g.Check(t.Context(), by(g.UserID), one, Faces{AreNot: g.faces("a1")}, nil)
 			}, false},
 		"another face": {
 			func(g *gallery, one, _ string) (string, error) {
-				return g.Check(t.Context(), g.UserID, one, Faces{Are: g.faces("a1")}, nil)
+				return g.Check(t.Context(), by(g.UserID), one, Faces{Are: g.faces("a1")}, nil)
 			},
 			func(g *gallery, one, _ string) (string, error) {
-				return g.Check(t.Context(), g.UserID, one, Faces{Are: g.faces("a2")}, nil)
+				return g.Check(t.Context(), by(g.UserID), one, Faces{Are: g.faces("a2")}, nil)
 			}, true},
 		"the face that has left has a name": {
 			func(g *gallery, one, _ string) (string, error) {
-				return g.Check(t.Context(), g.UserID, one, Faces{AreNot: g.faces("a1")}, nil)
+				return g.Check(t.Context(), by(g.UserID), one, Faces{AreNot: g.faces("a1")}, nil)
 			},
 			func(g *gallery, _, _ string) (string, error) {
-				return g.Change(t.Context(), g.UserID, g.of(t, "a1"), Change{Name: &ben})
+				return g.Change(t.Context(), by(g.UserID), g.of(t, "a1"), Change{Name: &ben})
 			}, false},
 		"the person is part of another one": {
 			func(g *gallery, one, _ string) (string, error) {
-				return g.Check(t.Context(), g.UserID, one, Faces{AreNot: g.faces("a1")}, nil)
+				return g.Check(t.Context(), by(g.UserID), one, Faces{AreNot: g.faces("a1")}, nil)
 			},
 			func(g *gallery, one, other string) (string, error) {
-				return g.Join(t.Context(), g.UserID, one, other, Faces{})
+				return g.Join(t.Context(), by(g.UserID), one, other, Faces{})
 			}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -360,17 +360,17 @@ func TestAStepIsNotTakenBackAfterALaterOne(t *testing.T) {
 				t.Fatal(err)
 			}
 			if test.allowed {
-				if err := g.Undo(t.Context(), g.UserID, first); err != nil {
+				if err := g.Undo(t.Context(), by(g.UserID), first); err != nil {
 					t.Error(err)
 				}
 				return
 			}
 			before := g.everything(t)
-			if err := g.Undo(t.Context(), g.UserID, first); !errors.Is(err, ErrChangedSince) || g.everything(t) != before {
+			if err := g.Undo(t.Context(), by(g.UserID), first); !errors.Is(err, ErrChangedSince) || g.everything(t) != before {
 				t.Errorf("first step: %v", err)
 			}
 			for _, undo := range []string{second, first} { // In the right order, both can be taken back.
-				if err := g.Undo(t.Context(), g.UserID, undo); err != nil {
+				if err := g.Undo(t.Context(), by(g.UserID), undo); err != nil {
 					t.Error(err)
 				}
 			}
@@ -385,7 +385,7 @@ func TestAStepIsTakenBackAfterAPhotoHasGone(t *testing.T) {
 	one, _ := g.two(t)
 	photo := g.photo(t, seen{name: "c1", looks: 1})
 	g.sort(t)
-	undo, err := g.Join(t.Context(), g.UserID, g.of(t, "c1"), one, Faces{})
+	undo, err := g.Join(t.Context(), by(g.UserID), g.of(t, "c1"), one, Faces{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +399,7 @@ func TestAStepIsTakenBackAfterAPhotoHasGone(t *testing.T) {
 		}
 		return memory.GiveBack(t.Context(), tx, "")
 	})
-	if err := g.Undo(t.Context(), g.UserID, undo); err != nil {
+	if err := g.Undo(t.Context(), by(g.UserID), undo); err != nil {
 		t.Fatal(err)
 	}
 	g.expect(t, "a1 a2 a3 a4 | b1 b2 b3")
@@ -411,16 +411,16 @@ func TestTwoPeopleCheckTheSameFaces(t *testing.T) {
 	g := newGallery(t)
 	one, _ := g.two(t)
 	contributor := g.AddMember(t, "contributor", "contributor")
-	if _, err := g.Check(t.Context(), g.UserID, one, Faces{AreNot: g.faces("a4")}, nil); err != nil {
+	if _, err := g.Check(t.Context(), by(g.UserID), one, Faces{AreNot: g.faces("a4")}, nil); err != nil {
 		t.Fatal(err)
 	}
-	undo, err := g.Check(t.Context(), contributor, one, Faces{Are: g.faces("a1", "a2", "a3", "a4")}, nil)
+	undo, err := g.Check(t.Context(), by(contributor), one, Faces{Are: g.faces("a1", "a2", "a3", "a4")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	g.sort(t)
 	g.expect(t, "a1* a2* a3* | a4 | b1 b2 b3")
-	if err := g.Undo(t.Context(), contributor, undo); err != nil {
+	if err := g.Undo(t.Context(), by(contributor), undo); err != nil {
 		t.Fatal(err)
 	}
 	g.expect(t, "a1 a2 a3 | a4 | b1 b2 b3")
@@ -459,20 +459,20 @@ func TestManyWorkAtTheSameTime(t *testing.T) {
 				var err error
 				switch name := fmt.Sprintf("Person %d of %d", round, number); round % 5 {
 				case 0:
-					undo, err = g.Change(t.Context(), user, person, Change{Name: &name, Faces: Faces{Are: []string{face}}})
+					undo, err = g.Change(t.Context(), by(user), person, Change{Name: &name, Faces: Faces{Are: []string{face}}})
 				case 1, 2:
-					undo, err = g.Join(t.Context(), user, person, other, Faces{})
+					undo, err = g.Join(t.Context(), by(user), person, other, Faces{})
 				case 3:
-					undo, err = g.Check(t.Context(), user, person, Faces{AreNot: []string{face}}, nil)
+					undo, err = g.Check(t.Context(), by(user), person, Faces{AreNot: []string{face}}, nil)
 				default:
-					undo, err = g.Check(t.Context(), user, person, Faces{Are: []string{face, second}}, nil)
+					undo, err = g.Check(t.Context(), by(user), person, Faces{Are: []string{face, second}}, nil)
 				}
 				var same photolist.InputError
 				if err != nil && !errors.Is(err, photolist.ErrNotFound) && !errors.As(err, &same) {
 					problems <- err
 				}
 				if err == nil && round%2 == 0 {
-					if err := g.Undo(t.Context(), user, undo); err != nil && !errors.Is(err, ErrChangedSince) {
+					if err := g.Undo(t.Context(), by(user), undo); err != nil && !errors.Is(err, ErrChangedSince) {
 						problems <- err
 					}
 				}
@@ -506,7 +506,7 @@ func TestAFaceArrivesWhileGroupsAreJoined(t *testing.T) {
 		start, joined := make(chan struct{}), make(chan error, 1)
 		go func() {
 			<-start
-			_, err := g.Join(t.Context(), g.UserID, one, other, Faces{})
+			_, err := g.Join(t.Context(), by(g.UserID), one, other, Faces{})
 			joined <- err
 		}()
 		close(start)

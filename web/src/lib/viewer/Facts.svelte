@@ -40,6 +40,8 @@
   let names = $state(0);
   let naming = $state.raw<Group>();
   const mayName = $derived(!readonly && session.mayChange(photo.library));
+  /** Nobody is asked again about a stranger whom somebody has hidden. */
+  const faces = $derived(details?.faces?.filter(({ person }) => person.name || !person.hidden) ?? []);
   const ask = (id: string) => personOf(id).then((group) => (naming = group), () => message.say(t.common.loadProblem));
 
   /** A caption while somebody writes it. It belongs to one photo, so it does not move on to the next. */
@@ -131,12 +133,12 @@
         <dd><a href={alike('library', library.library_id)}>{library.library_name}</a></dd>
       </div>
     {/if}
-    {#if details?.faces?.length}
+    {#if faces.length}
       <div>
         <dt><Icon name="people" /><span class="sr-only">{t.pages.people}</span></dt>
         <dd>
           <ul>
-            {#each details.faces as { face, person } (face.id)}
+            {#each faces as { face, person } (face.id)}
               <li>
                 <span class="face"><FacePicture {face} /></span>
                 {#if person.name}

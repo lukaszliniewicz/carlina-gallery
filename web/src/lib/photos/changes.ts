@@ -63,7 +63,7 @@ export const archive = (which: Which) =>
 
 export type Suggestion = {
   /** `meaning` is the text itself, for photos that show it. It comes where the gallery can search for that. */
-  kind: 'place' | 'tag' | 'date' | 'camera' | 'person' | 'folder' | 'album' | 'meaning';
+  kind: 'place' | 'tag' | 'date' | 'camera' | 'person' | 'uploader' | 'folder' | 'album' | 'meaning';
   label: string;
   condition: Selection;
   photos?: number;

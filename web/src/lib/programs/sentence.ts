@@ -4,6 +4,7 @@ import type { Deed } from './api';
 /** What a program has done, in the words that a person reads after doing the same. */
 export function sentence(deed: Deed): string {
   if (deed.about === 'setting') return t.programs.setting[deed.change.of](deed.change.name, deed.change.what);
+  if (deed.about === 'person' && !deed.change.name) return t.programs.nameless;
   if (deed.about !== 'photos') return t.programs.deed(deed.about, deed.change.what, deed.change.name);
   const { change, names } = deed;
   const photos = t.photos.count(deed.photos);

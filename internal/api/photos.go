@@ -11,6 +11,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/people"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
@@ -185,13 +186,15 @@ func writeListError(writer http.ResponseWriter, request *http.Request, dependenc
 		writeError(writer, request, http.StatusNotFound, "not_found", "this is gone, or you may not see it")
 	case errors.Is(err, photochanges.ErrSignedOut), errors.Is(err, changelog.ErrEnded):
 		writeError(writer, request, http.StatusUnauthorized, "authentication_required", "authentication is required")
-	case errors.Is(err, changelog.ErrChangedSince):
+	case errors.Is(err, changelog.ErrChangedSince), errors.Is(err, people.ErrChangedSince):
 		writeError(writer, request, http.StatusConflict, "changed_since", changelog.ErrChangedSince.Error())
 	case errors.Is(err, errArchiveRunning):
 		writeError(writer, request, http.StatusConflict, "archive_running", "one download is still running, please wait until it has finished")
 	case errors.Is(err, errOnlyPeople):
 		writeError(writer, request, http.StatusForbidden, "not_for_programs", errOnlyPeople.Error())
-	case errors.Is(err, albums.ErrNotAllowed), errors.Is(err, errOnlyLooks), errors.Is(err, tags.ErrAccessDenied):
+	case errors.Is(err, people.ErrNameTaken):
+		writeError(writer, request, http.StatusConflict, "name_taken", people.ErrNameTaken.Error())
+	case errors.Is(err, albums.ErrNotAllowed), errors.Is(err, people.ErrNotAllowed), errors.Is(err, errOnlyLooks), errors.Is(err, tags.ErrAccessDenied):
 		writeError(writer, request, http.StatusForbidden, "not_allowed", "you may look at this, but not change it")
 	default:
 		dependencies.Logger.Error("photos", "request_id", requestID(request), "error", err)

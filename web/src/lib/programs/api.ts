@@ -42,7 +42,7 @@ export type Deed = {
   undo: 'possible' | 'done' | 'impossible';
 } & (
   | { about: 'photos'; change: Change; /** Of the albums and tags in the change */ names: Record<string, string> }
-  | { about: 'album' | 'tag' | 'file' | 'description'; change: { what: 'created' | 'changed' | 'deleted' | 'ignored'; name: string } }
+  | { about: 'album' | 'tag' | 'file' | 'description' | 'person'; change: { what: 'created' | 'changed' | 'deleted' | 'ignored'; /** Empty for people who have none */ name: string } }
   | { about: 'setting'; change: { of: SettingKind; what: 'created' | 'changed' | 'deleted'; name: string } }
 );
 

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -55,6 +56,9 @@ func (g *gallery) in(t *testing.T, change func(pgx.Tx) error) {
 		t.Fatal(err)
 	}
 }
+
+// by is somebody in a browser.
+func by(userID string) changelog.Actor { return changelog.Actor{UserID: userID} }
 
 // photo adds a photo with faces, which nobody has sorted yet.
 func (g *gallery) photo(t *testing.T, faces ...seen) testsupport.Photo {
@@ -289,7 +293,7 @@ func TestFacesThatCameTooEarlyFollow(t *testing.T) {
 func (g *gallery) name(t *testing.T, name string, faces ...string) string {
 	t.Helper()
 	id := g.of(t, faces[0])
-	if _, err := g.Change(t.Context(), g.UserID, id, Change{Name: &name, Faces: Faces{Are: g.faces(faces...)}}); err != nil {
+	if _, err := g.Change(t.Context(), by(g.UserID), id, Change{Name: &name, Faces: Faces{Are: g.faces(faces...)}}); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -327,7 +331,7 @@ func TestANameBringsFacesFromBefore(t *testing.T) {
 	g.sort(t)
 	g.expect(t, "Anna: a1* a2* a3* | single")
 	g.arrive(t, seen{name: "a4", degrees: 40})
-	if _, err := g.Check(t.Context(), g.UserID, g.of(t, "a4"), Faces{Are: g.faces("a4")}, nil); err != nil {
+	if _, err := g.Check(t.Context(), by(g.UserID), g.of(t, "a4"), Faces{Are: g.faces("a4")}, nil); err != nil {
 		t.Fatal(err)
 	}
 	g.sort(t)

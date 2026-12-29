@@ -44,6 +44,8 @@ func registerChangeRoutes(mux *routes, dependencies Dependencies) {
 			switch change.About {
 			case changelog.Album:
 				return nothing, dependencies.Albums.TakeBack(ctx, actor, change)
+			case changelog.Person:
+				return nothing, dependencies.People.Undo(ctx, actor, change.ID)
 			case changelog.Tag:
 				return nothing, dependencies.Tags.TakeBack(ctx, tags.Actor(who), change)
 			}

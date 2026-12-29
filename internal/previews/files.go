@@ -24,6 +24,9 @@ var files = Files{
 	Table: "carlina.previews", ID: "preview_id", Folder: "previews", Ending: `CASE format WHEN 'jxl' THEN '.jxl' ELSE '.jpg' END`,
 }
 
+// Faces are the cut-outs of faces.
+var Faces = Files{Table: "carlina.faces", ID: "face_id", Folder: "faces", Ending: `'.jpg'`}
+
 // fileKey is storage.PreviewObjectKey for a row of carlina.previews.
 var fileKey = files.Key()
 

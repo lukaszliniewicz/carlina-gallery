@@ -135,7 +135,7 @@ func TestSuggestions(t *testing.T) {
 		{viewer, "summer", "", "", "date Summer 2024 2, date Summer 2023 1"},
 		{viewer, "lato 2023", "", "", "date Summer 2023 1"},
 		{viewer, "august", "", "", ""},
-		{viewer, person, "", "", "person " + person + " 1"},
+		{viewer, person, "", "", "uploader " + person + " 1"},
 		{viewer, "empty", "", "", ""},
 		{viewer, "zoom", "", "", "album Zoom 2"},
 		{viewer, "", "album", "", "album Seaside 1, album Zoom 2"},
@@ -144,7 +144,7 @@ func TestSuggestions(t *testing.T) {
 		{viewer, "", "tag", "", "tag Sea 3, tag Black Sea 2, tag Łódź 1"},
 		{viewer, "", "tag", `{"camera":"Canon EOS 5D"}`, "tag Black Sea 1"},
 		{viewer, "", "", `{"tag":"` + keyword(t, pool, "Sea") + `"}`,
-			"place Pomorskie 2, tag Black Sea 2, person " + person + " 1, camera Canon EOS 5D 2, date 2024 2, date July 2024 2, folder FOLDER 1, album Seaside 1"},
+			"place Pomorskie 2, tag Black Sea 2, uploader " + person + " 1, camera Canon EOS 5D 2, date 2024 2, date July 2024 2, folder FOLDER 1, album Seaside 1"},
 	} {
 		got := suggested(t, pool, test.userID, test.text, test.kind, test.within)
 		if test.text == "" && test.kind == "" {
@@ -156,7 +156,7 @@ func TestSuggestions(t *testing.T) {
 			for _, one := range strings.Split(test.want, ", ") {
 				wantKinds = append(wantKinds, strings.Fields(one)[0])
 			}
-			if len(gotKinds) != 8 || len(wantKinds) != 8 {
+			if len(gotKinds) != 9 || len(wantKinds) != 8 {
 				t.Errorf("without a text: %s", got)
 			}
 			continue
@@ -237,6 +237,7 @@ func TestNobodyLearnsANameWithoutAPhoto(t *testing.T) {
 			testsupport.Exec(t, pool, `
 				WITH album AS (INSERT INTO carlina.albums (library_id, created_by, private, name) VALUES ($1::uuid, $2::uuid, FALSE, 'Secret') RETURNING album_id)
 				INSERT INTO carlina.album_photos (album_id, asset_id, position) SELECT album_id, $3::uuid, 1 FROM album`, gallery.LibraryID, gallery.UserID, photo.AssetID)
+			gallery.AddFace(t, photo, gallery.AddPerson(t, "Somebody Secret"), 0.5)
 			viewer := gallery.AddMember(t, "viewer", "viewer")
 			// A second photo without any names, so that the first one's names say something.
 			gallery.AddPhoto(t, testsupport.Original{Name: "other.jpg"})
@@ -245,7 +246,7 @@ func TestNobodyLearnsANameWithoutAPhoto(t *testing.T) {
 				t.Fatalf("the map before: %+v", shown)
 			}
 			before, err := repository.Suggestions(t.Context(), viewer, "", "", photolist.Selection{})
-			if err != nil || len(before) != 8 {
+			if err != nil || len(before) != 9 {
 				t.Fatalf("before: %+v, %v", before, err)
 			}
 
@@ -272,15 +273,15 @@ func TestNobodyLearnsANameWithoutAPhoto(t *testing.T) {
 				if some, err := repository.Suggestions(t.Context(), viewer, suggestion.Label, suggestion.Kind, photolist.Selection{}); err != nil || len(some) != 0 {
 					t.Errorf("%s: %+v, %v", suggestion.Label, some, err)
 				}
-				if suggestion.Kind != "tag" && suggestion.Kind != "folder" && suggestion.Kind != "album" && suggestion.Kind != "person" {
+				if suggestion.Kind != "tag" && suggestion.Kind != "folder" && suggestion.Kind != "album" && suggestion.Kind != "person" && suggestion.Kind != "uploader" {
 					continue
 				}
 				condition, _ := json.Marshal(suggestion.Condition)
 				// The first label is of the photo itself, which this person did see before.
 				labels, err := repository.Labels(t.Context(), viewer, string(condition))
 				want := photolist.Label{Kind: suggestion.Kind, Condition: condition, Missing: true}
-				if change == "" {
-					want.Missing = false // Everybody sees the trash.
+				if change == "" && suggestion.Kind != "person" {
+					want.Missing = false // Everybody sees the trash. People have no photos there.
 					want.Label = suggestion.Label
 				}
 				if err != nil || len(labels) != 1 || fmt.Sprintf("%+v", labels[0]) != fmt.Sprintf("%+v", want) {

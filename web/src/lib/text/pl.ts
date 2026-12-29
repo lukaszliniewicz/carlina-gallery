@@ -353,9 +353,10 @@ export const pl: Text = {
     undone: 'Cofnięto',
     notUndone: 'Nie udało się tego cofnąć, bo od tamtej pory coś się znów zmieniło.',
     deed: (about, what, name) => {
-      const thing = { album: 'Album', tag: 'Tag', file: 'Plik', description: 'Opisy' }[about];
+      const thing = { album: 'Album', tag: 'Tag', file: 'Plik', description: 'Opisy', person: 'Osoba' }[about];
       return `${thing} „${name}”: ${{ created: 'utworzono', changed: 'zmieniono', deleted: 'usunięto', ignored: 'pominięto' }[what]}`;
     },
+    nameless: 'Zmieniono twarze bez imienia',
     setting: {
       folder: (name, what) => `Folder „${name}”: ${what === 'created' ? 'dodano' : 'usunięto z galerii'}`,
       rules: (name) => `Folder „${name}”: zmieniono to, co jest pomijane`,
@@ -745,6 +746,7 @@ export const pl: Text = {
     addedOn: (day) => `Dodane ${day}`,
     season: (season, year) => `${{ spring: 'Wiosna', summer: 'Lato', autumn: 'Jesień', winter: 'Zima' }[season]} ${year}`,
     similar: 'Podobne zdjęcia',
+    nameless: 'Twarze bez imienia',
     quoted: (text) => `„${text}”`,
     remove: (label) => `Usuń: ${label}`,
     area: 'Fragment mapy',
