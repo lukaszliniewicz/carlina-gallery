@@ -764,6 +764,46 @@ func TestAFolderMovesDuringAScan(t *testing.T) {
 	moveDuringAScan(t, inOneFolder, folderSteps, func(g *changing) string { return g.at("in") }, placesIn)
 }
 
+// A folder is just getting another name when a scan lists what is there, so it is in neither
+// place. Another folder that is gone had the new name before.
+func TestAFolderTakesTheNameOfOneThatIsGone(t *testing.T) {
+	g := newChanging(t)
+	g.fill(map[string]string{"in/a.jpg": "a", "old/b.jpg": "b", "c.jpg": "c"})
+	g.work(t)
+	photos, folder := g.filesOf(g.source), g.at("in")
+	if err := os.RemoveAll(filepath.Join(g.folder, "old")); err != nil {
+		t.Fatal(err)
+	}
+	away := filepath.Join(t.TempDir(), "in")
+	place := filepath.Join(g.folder, "in")
+	reached := false
+	g.moment.source = g.source
+	g.before("FROM carlina.source_folders WHERE parent_id = $1::uuid AND NOT in_trash", func() {
+		if err := os.Rename(place, away); err != nil {
+			t.Error(err)
+		}
+		// After this statement, the scan looks at the disk. Then it begins to write.
+		g.duringScan(g.source, 2, func() {
+			if err := os.Rename(away, place); err != nil {
+				t.Error(err)
+			}
+			g.made(g.changeFolder(folder, "old", ""))
+			g.duringScan(g.source, 1, func() {
+				reached = true
+				if there := number(t, g.gallery, `
+					SELECT count(*) FROM carlina.source_folders WHERE folder_id = $1::uuid AND path = '/old' AND absent_since IS NULL`, folder); there != 1 {
+					t.Error("the scan misses the folder that has moved")
+				}
+			})
+		})
+	})
+	g.scan(t)
+	if !reached {
+		t.Fatal("the scan did not come that far")
+	}
+	g.samePhotos("after the scan", photos, map[string]string{"in/a.jpg": "old/a.jpg", "c.jpg": "c.jpg"})
+}
+
 // moveDuringAScan moves something while a scan is at any moment. The move is over before
 // the scan goes on, or it takes until after the scan. Then the scan before that can also
 // have missed everything, as on a drive that was away for a moment. After all steps,

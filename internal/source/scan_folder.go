@@ -281,8 +281,9 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 			// The gallery can have moved one of them since the scan read what is known. In the
 			// trash no scan looks for it, so nothing would take this back.
 			if _, err := tx.Exec(ctx, `
-				UPDATE carlina.source_folders SET absent_since = clock_timestamp()
-				WHERE folder_id = ANY($1::uuid[]) AND parent_id = $2::uuid AND path = ANY($3::text[]) AND absent_since IS NULL`,
+				UPDATE carlina.source_folders AS folder SET absent_since = clock_timestamp()
+				FROM unnest($1::uuid[], $3::text[]) AS gone (id, path)
+				WHERE folder.folder_id = gone.id AND folder.path = gone.path AND folder.parent_id = $2::uuid AND folder.absent_since IS NULL`,
 				goneFolders, folder.ID, gonePlaces); err != nil {
 				return err
 			}
