@@ -16,16 +16,20 @@
   let replacing = $state.raw<Proposal>();
   let text = $state('');
   let found = $state.raw<Suggestion[]>([]);
+  /** The number of results for which the list was read */
+  let counted = -1;
+  /** A decision makes every list out of date that is still on its way. */
+  let decisions = 0;
 
   $effect(() => {
     const under = new AbortController();
-    let counted = -1;
     // In a large library the server needs a moment for this.
     const load = () => {
       const now = untrack(() => results);
       if (now === counted || document.visibilityState !== 'visible') return;
       counted = now;
-      proposals(under.signal).then((tags) => (known = tags), () => (counted = -1));
+      const before = decisions;
+      proposals(under.signal).then((tags) => { if (before === decisions) known = tags; }, () => (counted = -1));
     };
     load();
     const again = setInterval(load, 60_000);
@@ -50,6 +54,8 @@
     problem = false;
     try {
       await settle(name, as);
+      decisions += 1;
+      counted = -1;
       known = known.filter((other) => other.name !== name);
     } catch {
       problem = true;

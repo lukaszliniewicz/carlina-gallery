@@ -6,7 +6,9 @@ import { library, session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos } from '../../test/photos';
 import type { Which } from '../photos/changes';
 import { session } from '../session.svelte';
+import { message } from '../ui/message.svelte';
 import type { Entry, Order } from './api';
+import Proposals from './Proposals.svelte';
 import Queue from './Queue.svelte';
 import Results from './Results.svelte';
 import Start from './Start.svelte';
@@ -84,6 +86,41 @@ describe('an order', () => {
   });
 });
 
+describe('an order that changes', () => {
+  const estimates = (counts: Record<string, unknown>) => ({ body }: RecordedRequest) =>
+    ('expected' in (body as object) ? entry(body as Order) : counts[(body as Order).details.join()]);
+  const open = () => {
+    const [onstarted, onclose] = [vi.fn(), vi.fn()];
+    return { ...render(Start, { which: { selection: {}, expected: 300 }, title: 'Hel 2026', onstarted, onclose }), onstarted, user: userEvent.setup() };
+  };
+
+  it('waits until it is known how many photos are left', async () => {
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    server.on('POST /api/v1/queue', estimates({ 'caption,tags': { photos: 300, finished: 290, samples: [] }, 'caption,tags,text': promise }));
+    const { user } = open();
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'Start' });
+    await waitFor(() => expect(start.disabled).toBe(false));
+    await user.click(screen.getByRole('checkbox', { name: 'Text in the photo' }));
+    expect(start.disabled).toBe(true);
+    resolve({ photos: 300, finished: 0, samples: [] });
+    expect(await screen.findByRole('checkbox', { name: /^Try it/ })).toBeTruthy();
+    await waitFor(() => expect(start.disabled).toBe(false));
+  });
+
+  it('leaves the page alone when somebody has closed the dialog meanwhile', async () => {
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    server.on('POST /api/v1/queue', ({ body }: RecordedRequest) => ('expected' in (body as object) ? promise : { photos: 3, finished: 0, samples: [] }));
+    const { user, onstarted, unmount } = open();
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'Start' });
+    await waitFor(() => expect(start.disabled).toBe(false));
+    await user.click(start);
+    unmount();
+    resolve(entry());
+    await waitFor(() => expect(message.text).toContain('Tatra'));
+    expect(onstarted).not.toHaveBeenCalled();
+  });
+});
+
 describe('the queue', () => {
   const only = async (more: Partial<Entry>) => {
     server.on('GET /api/v1/queue', { entries: [entry(more)], writers });
@@ -101,6 +138,27 @@ describe('the queue', () => {
     await user.click(item.getByRole('button', { name: 'Pause' }));
     expect(await item.findByRole('button', { name: 'Go on' })).toBeTruthy();
     expect(server.calls('PATCH /api/v1/queue/a')[0].body).toEqual({ state: 'paused' });
+  });
+
+  it('does not go back to an older answer', async () => {
+    const user = userEvent.setup();
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    vi.useFakeTimers({ toFake: ['setInterval'] });
+    try {
+      const item = await only({});
+      server.on('GET /api/v1/queue', () => promise);
+      await vi.advanceTimersByTimeAsync(5000);
+      server.on('PATCH /api/v1/queue/a', entry({ state: 'paused' }));
+      server.on('GET /api/v1/queue', { entries: [entry({ state: 'paused' })], writers });
+      await user.click(item.getByRole('button', { name: 'Pause' }));
+      expect(await item.findByRole('button', { name: 'Go on' })).toBeTruthy();
+      resolve({ entries: [entry()], writers });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(item.queryByRole('button', { name: 'Pause' })).toBeNull();
+      expect(server.calls('GET /api/v1/queue')).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('waits after a trial until somebody has looked at it', async () => {
@@ -122,6 +180,33 @@ describe('the queue', () => {
     await waitFor(() => expect(server.calls('DELETE /api/v1/queue/a')[0]?.query.get('results')).toBe('discard'));
   });
 
+  it('does not propose a tag again that somebody has decided about', async () => {
+    const user = userEvent.setup();
+    const [kite, ship] = [{ name: 'kite', photos: 12, samples: [] }, { name: 'ship', photos: 3, samples: [] }];
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    vi.useFakeTimers({ toFake: ['setInterval'] });
+    try {
+      server.on('GET /api/v1/queue/tags', { tags: [kite, ship] });
+      server.on('POST /api/v1/queue/tags', status(204));
+      const page = render(Proposals, { results: 1 });
+      await screen.findByText('kite');
+      server.on('GET /api/v1/queue/tags', () => promise);
+      await page.rerender({ results: 2 });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await user.click(screen.getByRole('button', { name: 'Add kite to the tags' }));
+      await waitFor(() => expect(screen.queryByText('kite')).toBeNull());
+      resolve({ tags: [kite, ship] });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.queryByText('kite')).toBeNull();
+      server.on('GET /api/v1/queue/tags', { tags: [ship, { ...kite, name: 'sail' }] });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await screen.findByText('sail')).toBeTruthy();
+      expect(server.calls('GET /api/v1/queue/tags')).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('lets a person decide about tags that were proposed', async () => {
     const user = userEvent.setup();
     server.on('GET /api/v1/queue', { entries: [], writers });
@@ -138,6 +223,30 @@ describe('the queue', () => {
 });
 
 describe('results', () => {
+  it('belong to what is chosen, whichever answer comes last, and come once', async () => {
+    const user = userEvent.setup();
+    const result = (index: number, caption: string, state = 'done') => ({ photo: photos[index], state, caption, tags: [], proposed: [], landmarks: [] });
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    server.on('GET /api/v1/queue/a/photos', ({ query }: RecordedRequest) =>
+      query.get('state') === 'failed' ? { photos: [result(2, 'A blurred one', 'failed')] } : query.get('after') ? promise : { photos: [result(0, 'A kite')], next: 'n' });
+    render(Results, { id: 'a' });
+    expect(await screen.findByText('A kite')).toBeTruthy();
+    await user.click(await screen.findByRole('button', { name: 'Described 1,200' }));
+    expect(screen.getByText('A kite')).toBeTruthy();
+
+    const more = screen.getByRole<HTMLButtonElement>('button', { name: 'Show more' });
+    await user.click(more);
+    expect(more.disabled).toBe(true);
+    await user.click(more);
+    await user.click(screen.getByRole('button', { name: 'Did not work 4' }));
+    expect(await screen.findByText('A blurred one')).toBeTruthy();
+    resolve({ photos: [result(1, 'A boat')], next: 'm' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText('A boat')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
+    expect(server.calls('GET /api/v1/queue/a/photos')).toHaveLength(3);
+  });
+
   it('show what was written, and let photos that did not work be tried again', async () => {
     const user = userEvent.setup();
     const [photo, other] = photos;

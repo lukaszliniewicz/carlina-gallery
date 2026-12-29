@@ -2,7 +2,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { changeAlbum, type Album } from '../albums/api';
-  import Start from '../descriptions/Start.svelte';
+  import Start, { sayBegun } from '../descriptions/Start.svelte';
   import { change, sort, type Person } from '../people/api';
   import { make } from '../people/doing';
   import { session } from '../session.svelte';
@@ -176,10 +176,10 @@
 {#if describing}
   <Start
     which={chosen.which()} title={chosen.everything ? title : t.photos.count(chosen.count)} onclose={() => (describing = false)}
-    onstarted={({ name }) => {
+    onstarted={(entry) => {
       describing = false;
       chosen.clear();
-      message.say(t.descriptions.begun(name), { label: t.descriptions.show, run: () => void goto('/settings/descriptions') });
+      sayBegun(entry);
     }}
   />
 {/if}
