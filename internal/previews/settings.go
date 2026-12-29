@@ -74,9 +74,14 @@ func (repository *Repository) Remake(ctx context.Context, actor settings.Actor) 
 		}
 		if others > 0 {
 			chosen.RemakeOthers = true
-		} else {
-			chosen.Round++
+			return nil
 		}
+		// An undo can have led back to an earlier round, of which there are newer pictures.
+		var last int
+		if err := transaction.QueryRow(ctx, `SELECT COALESCE(max(made_with), 0) FROM carlina.previews`).Scan(&last); err != nil {
+			return fmt.Errorf("look for the last round of previews: %w", err)
+		}
+		chosen.Round = max(chosen.Round, last) + 1
 		return nil
 	})
 }
