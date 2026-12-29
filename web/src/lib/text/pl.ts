@@ -815,6 +815,7 @@ export const pl: Text = {
     allIn: (library) => `Wszystko z biblioteki ${library}`,
     addedBy: (person) => `Od: ${person}`,
     addedOn: (day) => `Dodane ${day}`,
+    addedSince: (day) => `Dodane od ${day}`,
     season: (season, year) => `${{ spring: 'Wiosna', summer: 'Lato', autumn: 'Jesień', winter: 'Zima' }[season]} ${year}`,
     similar: 'Podobne zdjęcia',
     nameless: 'Twarze bez imienia',

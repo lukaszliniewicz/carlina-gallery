@@ -137,6 +137,12 @@ describe('search', () => {
     expect(sentence([{ condition: { country: 'PL' }, label: 'Poland' }, { condition: { person: null } }])).toBe('Poland, Faces without a name');
   });
 
+  it('have words for a part of the map and for a day from which on photos count', () => {
+    expect(sentence([
+      { condition: { place: { west: 18, south: 54, east: 19, north: 55 } } }, { condition: { taken: '2024' }, label: '2024' }, { condition: { added: { from: '2026-11-29' } } }
+    ])).toBe('Part of the map, 2024, Added since 29 Nov 2026');
+  });
+
   it('asks for names that it does not know, and says when there is none', async () => {
     const server = fakeServer({ 'GET /api/v1/photos/labels': { labels: [{ kind: 'tag', label: 'Sea', condition: { tag: 's' } }, { kind: 'tag', condition: { tag: 'gone' }, missing: true }] } });
     render(Labels, { conditions: [['tag', 's'], ['tag', 'gone'], ['camera', 'X-T5']] });
