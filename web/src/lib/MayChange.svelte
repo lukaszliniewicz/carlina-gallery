@@ -21,7 +21,7 @@
     saved = problem = '';
     try {
       allowed = (await setMayChange(source.id, wanted, csrfToken)).may_change ?? wanted;
-      saved = wanted ? t.mayChange.on : t.mayChange.off;
+      saved = allowed ? t.mayChange.on : t.mayChange.off;
       onchanged();
     } catch (error) {
       problem = (error instanceof APIError && t.mayChange.problems[error.code]) || t.mayChange.problem;
