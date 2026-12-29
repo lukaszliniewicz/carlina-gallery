@@ -31,7 +31,7 @@ func TestBuildNextcloudUploadTargetNormalizesAndRequiresActiveSelection(t *testi
 		selectionDigest:     selection.Digest(),
 		selection:           selection,
 	}
-	target, err := buildNextcloudUploadTarget(authority, NextcloudUploadTargetInput{
+	target, err := buildNextcloudUploadTarget(authority, UploadTargetInput{
 		DestinationID: authority.destinationID, RelativeChild: "/2026/Summer", Filename: "Lake.jpg",
 	})
 	if err != nil {
@@ -40,7 +40,7 @@ func TestBuildNextcloudUploadTargetNormalizesAndRequiresActiveSelection(t *testi
 	if target.ParentPath != "/Photos/2026/Summer" || target.FinalPath != "/Photos/2026/Summer/Lake.jpg" {
 		t.Fatalf("target = %+v", target)
 	}
-	for _, input := range []NextcloudUploadTargetInput{
+	for _, input := range []UploadTargetInput{
 		{DestinationID: authority.destinationID, RelativeChild: "/../outside", Filename: "Lake.jpg"},
 		{DestinationID: authority.destinationID, RelativeChild: "/.carlina-upload-work", Filename: "Lake.jpg"},
 		{DestinationID: authority.destinationID, RelativeChild: "/2026", Filename: ".carlina-upload-work"},
@@ -51,13 +51,13 @@ func TestBuildNextcloudUploadTargetNormalizesAndRequiresActiveSelection(t *testi
 			t.Errorf("buildNextcloudUploadTarget(%+v) = %v", input, err)
 		}
 	}
-	ordinary, err := buildNextcloudUploadTarget(authority, NextcloudUploadTargetInput{
+	ordinary, err := buildNextcloudUploadTarget(authority, UploadTargetInput{
 		DestinationID: authority.destinationID, RelativeChild: "/50% off #2", Filename: "Where? %2e%2e.jpg",
 	})
 	if err != nil || ordinary.FinalPath != "/Photos/50% off #2/Where? %2e%2e.jpg" {
 		t.Errorf("a name with #, ? and %%: %+v, %v", ordinary, err)
 	}
-	excluded, err := buildNextcloudUploadTarget(authority, NextcloudUploadTargetInput{
+	excluded, err := buildNextcloudUploadTarget(authority, UploadTargetInput{
 		DestinationID: authority.destinationID, RelativeChild: "/excluded", Filename: "Lake.jpg",
 	})
 	if !errors.Is(err, ErrForbidden) {
@@ -69,7 +69,7 @@ func TestBuildNextcloudUploadTargetNormalizesAndRequiresActiveSelection(t *testi
 	if classified := classifyNextcloudUploadReconcileTargetError(ErrForbidden); !errors.Is(classified, ErrForbidden) {
 		t.Fatalf("classifyNextcloudUploadReconcileTargetError(ErrForbidden) = %v", classified)
 	}
-	if excluded != (NextcloudUploadTarget{}) {
+	if excluded != (UploadTarget{}) {
 		t.Fatalf("excluded target = %+v", excluded)
 	}
 	if classified := classifyNextcloudUploadReconcileTargetError(ErrInvalidInput); !errors.Is(classified, ErrInvalidInput) {
@@ -79,7 +79,7 @@ func TestBuildNextcloudUploadTargetNormalizesAndRequiresActiveSelection(t *testi
 
 func TestPublishNextcloudUploadUsesOnlyClosedTargetFacts(t *testing.T) {
 	t.Parallel()
-	target := NextcloudUploadTarget{
+	target := UploadTarget{
 		DestinationID:   nextcloudUploadDestinationPrefix + "00000000-0000-4000-8000-000000000001",
 		SourceBindingID: "00000000-0000-4000-8000-000000000001",
 		LibraryID:       "00000000-0000-4000-8000-000000000002",
@@ -135,7 +135,7 @@ func TestPublishNextcloudUploadUsesOnlyClosedTargetFacts(t *testing.T) {
 
 func TestPublishNextcloudUploadRejectsUnverifiedAdapterOutcome(t *testing.T) {
 	t.Parallel()
-	target := NextcloudUploadTarget{FinalPath: "/Photos/Lake.jpg"}
+	target := UploadTarget{FinalPath: "/Photos/Lake.jpg"}
 	publisher := &uploadPublisherFake{ordinaryResult: nextcloud.DAVUploadResult{
 		Path: "/Photos/Lake.jpg", ETag: `W/"weak"`, ContentLength: 1,
 	}}
@@ -151,7 +151,7 @@ func TestPublishNextcloudUploadRejectsUnverifiedAdapterOutcome(t *testing.T) {
 
 func TestPublishNextcloudUploadResumesOrdinaryFinalWithoutReput(t *testing.T) {
 	t.Parallel()
-	target := NextcloudUploadTarget{ParentPath: "/Photos", FinalPath: "/Photos/Lake.jpg"}
+	target := UploadTarget{ParentPath: "/Photos", FinalPath: "/Photos/Lake.jpg"}
 	publisher := &uploadPublisherFake{recoveryResult: nextcloud.DAVUploadResult{
 		Path: target.FinalPath, ETag: `"recovered"`, FileID: "file-id", ContentLength: 11,
 	}}
@@ -175,7 +175,7 @@ func TestPublishNextcloudUploadResumesOrdinaryFinalWithoutReput(t *testing.T) {
 }
 
 func TestPublishNextcloudUploadFencesLegacyOrdinaryIdentityBeforeCurrentStaging(t *testing.T) {
-	target := NextcloudUploadTarget{ParentPath: "/Photos", FinalPath: "/Photos/Lake.jpg"}
+	target := UploadTarget{ParentPath: "/Photos", FinalPath: "/Photos/Lake.jpg"}
 	credential := identity.ConnectorCredential{
 		Account: identity.ConnectorAccount{ExternalSubject: "nc-user"}, LoginName: "nc-login",
 		AppPassword: []byte("test app password is long enough"),
@@ -234,7 +234,7 @@ func TestPublishNextcloudUploadFencesLegacyOrdinaryIdentityBeforeCurrentStaging(
 }
 
 func TestPublishNextcloudUploadSupportsExtensionlessOrdinaryAndChunkedFinals(t *testing.T) {
-	target := NextcloudUploadTarget{ParentPath: "/Photos", FinalPath: "/Photos/camera"}
+	target := UploadTarget{ParentPath: "/Photos", FinalPath: "/Photos/camera"}
 	credential := identity.ConnectorCredential{
 		Account: identity.ConnectorAccount{ExternalSubject: "nc-user"}, LoginName: "nc-login",
 		AppPassword: []byte("test app password is long enough"),
@@ -265,7 +265,7 @@ func TestPublishNextcloudUploadSupportsExtensionlessOrdinaryAndChunkedFinals(t *
 
 func TestValidateNextcloudUploadTargetAcceptsRootAndNestedImmediateChildren(t *testing.T) {
 	t.Parallel()
-	base := NextcloudUploadTarget{
+	base := UploadTarget{
 		DestinationID:   nextcloudUploadDestinationPrefix + "00000000-0000-4000-8000-000000000001",
 		SourceBindingID: "00000000-0000-4000-8000-000000000001",
 		LibraryID:       "00000000-0000-4000-8000-000000000002",
@@ -332,7 +332,7 @@ func TestVerifyPublishedNextcloudUploadPinsAndHashesFinalContent(t *testing.T) {
 	content := []byte("verified upload content")
 	digest := sha256.Sum256(content)
 	expectedSHA256 := hex.EncodeToString(digest[:])
-	target := NextcloudUploadTarget{FinalPath: "/Photos/Lake.jpg"}
+	target := UploadTarget{FinalPath: "/Photos/Lake.jpg"}
 	credential := identity.ConnectorCredential{Account: identity.ConnectorAccount{ExternalSubject: "owner-user"}, LoginName: "owner-login"}
 	published := VerifiedNextcloudUploadObject{
 		Path: target.FinalPath, ETag: `"final-v1"`, Bytes: int64(len(content)), MediaType: "image/jpeg",

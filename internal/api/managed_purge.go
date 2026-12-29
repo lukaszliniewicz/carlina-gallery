@@ -162,7 +162,7 @@ func managedPurgeFailureCode(code managedpurge.FailureCode) managedpurge.Failure
 	switch code {
 	case managedpurge.FailureNone, managedpurge.FailureAuthorityLost, managedpurge.FailurePlanBlocked, managedpurge.FailureStoreAmbiguous, managedpurge.FailureStoreUnavailable:
 		return code
-	case managedpurge.FailureLeaseRecovered:
+	case managedpurge.FailureLeaseRecovered, managedpurge.FailureFileChanged:
 		return code
 	default:
 		return ""

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -89,10 +90,44 @@ func (repository *Repository) listBindings(ctx context.Context, session identity
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate source bindings: %w", err)
 	}
+	if session.Program == nil {
+		if err := addOtherLibraries(ctx, transaction, session.User.ID, bindings); err != nil {
+			return nil, err
+		}
+	}
 	if err := transaction.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit source binding listing: %w", err)
 	}
 	return bindings, nil
+}
+
+// addOtherLibraries says which other libraries have the folder of a source, a part of it
+// or a folder around it. It is for whoever may let the gallery change the folder, because
+// their photos can go to the trash then too.
+func addOtherLibraries(ctx context.Context, transaction pgx.Tx, userID string, bindings []Binding) error {
+	rows, _ := transaction.Query(ctx, `
+		SELECT source.source_binding_id::text, array_agg(DISTINCT library.name ORDER BY library.name)
+		FROM carlina.source_bindings AS source
+		JOIN carlina.library_memberships AS member ON member.library_id = source.library_id AND member.user_id = $1::uuid
+		JOIN carlina.users AS person ON person.user_id = member.user_id
+		JOIN carlina.source_bindings AS other ON other.root_reference = source.root_reference AND other.library_id <> source.library_id
+		JOIN carlina.libraries AS library ON library.library_id = other.library_id
+		WHERE source.kind = 'local_readonly' AND source.state = 'active' AND other.kind = 'local_readonly' AND other.state = 'active'
+		  AND member.state = 'active' AND member.role IN ($2, $3) AND person.system_role = $4
+		  AND (starts_with(rtrim(other.local_root_path, '/') || '/', rtrim(source.local_root_path, '/') || '/')
+			OR starts_with(rtrim(source.local_root_path, '/') || '/', rtrim(other.local_root_path, '/') || '/'))
+		GROUP BY source.source_binding_id`, userID, identity.MembershipRoleOwner, identity.MembershipRoleManager, identity.SystemRoleAdmin)
+	var sourceID string
+	var libraries []string
+	if _, err := pgx.ForEachRow(rows, []any{&sourceID, &libraries}, func() error {
+		if index := slices.IndexFunc(bindings, func(binding Binding) bool { return binding.ID == sourceID }); index >= 0 {
+			bindings[index].AlsoIn = libraries
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("look for other libraries with the same folder: %w", err)
+	}
+	return nil
 }
 
 func (repository *Repository) createLocalBinding(ctx context.Context, session identity.Session,
@@ -253,23 +288,9 @@ func (repository *Repository) revokeBinding(ctx context.Context, session identit
 	if err := repository.validateSession(ctx, transaction, session); err != nil {
 		return err
 	}
-	var kind, libraryID, systemRole, membershipRole string
-	err = transaction.QueryRow(ctx, `
-		SELECT binding.kind, binding.library_id::text, user_record.system_role, membership.role
-		FROM carlina.source_bindings AS binding
-		JOIN carlina.users AS user_record ON user_record.user_id = $2::uuid
-		JOIN carlina.library_memberships AS membership
-		  ON membership.library_id = binding.library_id AND membership.user_id = user_record.user_id
-		WHERE binding.source_binding_id = $1::uuid AND binding.state = 'active'
-		  AND user_record.state = 'active' AND membership.state = 'active'
-		FOR UPDATE OF binding, membership
-		FOR SHARE OF user_record
-	`, bindingID, session.User.ID).Scan(&kind, &libraryID, &systemRole, &membershipRole)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
+	kind, libraryID, administers, err := lockBinding(ctx, transaction, session.User.ID, bindingID)
 	if err != nil {
-		return fmt.Errorf("authorize source binding revocation: %w", err)
+		return err
 	}
 	if kind == "nextcloud_dav" {
 		if err := transaction.Rollback(ctx); err != nil {
@@ -277,8 +298,7 @@ func (repository *Repository) revokeBinding(ctx context.Context, session identit
 		}
 		return repository.revokeGrant(ctx, session, bindingID, requestID)
 	}
-	if kind != "local_readonly" || systemRole != identity.SystemRoleAdmin ||
-		(membershipRole != identity.MembershipRoleOwner && membershipRole != identity.MembershipRoleManager) {
+	if kind != "local_readonly" || !administers {
 		return ErrForbidden
 	}
 	if err := logFolder(ctx, transaction, session, bindingID, false); err != nil {
@@ -287,7 +307,7 @@ func (repository *Repository) revokeBinding(ctx context.Context, session identit
 	now := repository.now().UTC()
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_bindings
-		SET state = 'revoked', authority_revision = authority_revision + 1, updated_at = $2
+		SET state = 'revoked', may_change = FALSE, authority_revision = authority_revision + 1, updated_at = $2
 		WHERE source_binding_id = $1::uuid`, bindingID, now); err != nil {
 		return fmt.Errorf("revoke local source binding: %w", err)
 	}
@@ -308,6 +328,30 @@ func (repository *Repository) revokeBinding(ctx context.Context, session identit
 		return fmt.Errorf("commit local source binding revocation: %w", err)
 	}
 	return nil
+}
+
+// lockBinding locks a source for one of the people of its library. The person
+// administers it as a folder on this server if they administer both the gallery and
+// the library.
+func lockBinding(ctx context.Context, transaction pgx.Tx, userID, bindingID string) (kind, libraryID string, administers bool, err error) {
+	err = transaction.QueryRow(ctx, `
+		SELECT binding.kind, binding.library_id::text, user_record.system_role = $3 AND membership.role IN ($4, $5)
+		FROM carlina.source_bindings AS binding
+		JOIN carlina.users AS user_record ON user_record.user_id = $2::uuid
+		JOIN carlina.library_memberships AS membership
+		  ON membership.library_id = binding.library_id AND membership.user_id = user_record.user_id
+		WHERE binding.source_binding_id = $1::uuid AND binding.state = 'active'
+		  AND user_record.state = 'active' AND membership.state = 'active'
+		FOR UPDATE OF binding, membership
+		FOR SHARE OF user_record`, bindingID, userID,
+		identity.SystemRoleAdmin, identity.MembershipRoleOwner, identity.MembershipRoleManager).Scan(&kind, &libraryID, &administers)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, ErrNotFound
+	}
+	if err != nil {
+		return "", "", false, fmt.Errorf("authorize somebody for a source: %w", err)
+	}
+	return kind, libraryID, administers, nil
 }
 
 func (repository *Repository) createGrant(ctx context.Context, session identity.Session, input CreateGrantInput,
@@ -1535,7 +1579,7 @@ const bindingSelect = `
 		COALESCE(binding.local_root_path, binding.root_reference), binding.root_reference, binding.state, binding.authority_revision,
 		binding.created_at, binding.updated_at, binding.folders_left, binding.scan_finished_at,
 		binding.unavailable_since, COALESCE(binding.unavailable_reason, ''),
-		binding.photos, binding.waiting, binding.failed, binding.skipped, binding.created_by::text,
+		binding.photos, binding.waiting, binding.failed, binding.skipped, binding.created_by::text, binding.may_change,
 		EXISTS (SELECT FROM carlina.users AS creator WHERE creator.user_id = binding.created_by AND creator.state = 'disabled')
 	FROM carlina.source_bindings AS binding
 	JOIN carlina.libraries AS library ON library.library_id = binding.library_id
@@ -1575,7 +1619,7 @@ func scanBinding(row rowScanner) (Binding, error) {
 		&binding.RootPath, &binding.RootReference, &binding.State, &binding.AuthorityRevision,
 		&binding.CreatedAt, &binding.UpdatedAt, &foldersLeft, &binding.Status.CheckedAt,
 		&unavailableSince, &unavailableReason,
-		&binding.Status.Photos, &binding.Status.Waiting, &binding.Status.Failed, &binding.Status.Skipped, &binding.createdBy, &binding.Status.Paused); err != nil {
+		&binding.Status.Photos, &binding.Status.Waiting, &binding.Status.Failed, &binding.Status.Skipped, &binding.createdBy, &binding.MayChange, &binding.Status.Paused); err != nil {
 		return Binding{}, err
 	}
 	binding.SourceBindingID = binding.ID

@@ -57,6 +57,7 @@ func storedFailure(code string) error {
 const (
 	DestinationKindManagedOriginals = "managed_originals"
 	DestinationKindNextcloudDAV     = "nextcloud_dav"
+	DestinationKindLocalFolder      = "local_folder"
 
 	StateReceiving   = "receiving"
 	StatePublishing  = "publishing"
@@ -75,6 +76,8 @@ type Destination struct {
 	// the files itself.
 	Folder string `json:"folder,omitempty"`
 	Name   string `json:"name,omitempty"`
+	// Kind is "nextcloud" or "server" for a folder, as in the list of all folders.
+	Kind string `json:"kind,omitempty"`
 
 	libraryName string
 }

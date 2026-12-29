@@ -328,7 +328,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	localRoots, err := gallerysource.OpenServerFolders(cfg.PhotoDirectory, cfg.LocalSourceRootsFile,
 		cfg.ManagedOriginalDirectory, cfg.PreviewDirectory)
 	if err != nil {
-		return fmt.Errorf("load local read-only source roots: %w", err)
+		return fmt.Errorf("load the folders on this server: %w", err)
 	}
 	if cfg.DatabaseURL != "" && cfg.CredentialKeyFile == "" {
 		return fmt.Errorf("a credential key is required for the database-backed source worker")
@@ -424,7 +424,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("prepare nextcloud source mutation processor: %w", err)
 	}
-	mutationProcessor.ErrorOutput = stderr
+	mutationProcessor.Folders, mutationProcessor.ErrorOutput = materializer, stderr
 	workerOptions := workers.SourceOptions{WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout}
 	worker, err := workers.NewSource(jobRepository, materializer, workerOptions, mutationProcessor)
 	if err != nil {
@@ -438,6 +438,7 @@ func runSourceWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("prepare managed purge authority: %w", err)
 	}
+	purgeProcessor.Folders = materializer
 	worker.SetManagedPurgeProcessor(purgeProcessor)
 	finishStartup(observability.OK)
 	// Each step can find something to do for the next one.

@@ -241,7 +241,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	publicationState := &integrationNextcloudPublicationState{}
-	remoteAuthority := &nextcloudUploadAuthorityFake{target: source.NextcloudUploadTarget{
+	remoteAuthority := &nextcloudUploadAuthorityFake{target: source.UploadTarget{
 		DestinationID:   DestinationKindNextcloudDAV + ":" + bindingID,
 		SourceBindingID: bindingID, LibraryID: libraryID, RelativeChild: "/", Filename: "remote.png",
 		ParentPath: "/Photos", FinalPath: "/Photos/remote.png",
@@ -263,7 +263,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 			}
 			return nil
 		})}
-	remoteAuthority.destinations = []source.NextcloudUploadDestination{{
+	remoteAuthority.destinations = []source.UploadDestination{{
 		LibraryID: libraryID, LibraryName: "Upload integration",
 	}}
 	spoolDirectory := filepath.Join(t.TempDir(), "remote-spool")
@@ -524,8 +524,8 @@ type integrationNextcloudPublicationState struct {
 }
 
 type nextcloudUploadAuthorityFake struct {
-	destinations []source.NextcloudUploadDestination
-	target       source.NextcloudUploadTarget
+	destinations []source.UploadDestination
+	target       source.UploadTarget
 	publishErr   error
 	reconcileErr error
 	// beforeReconcile is what happens while Nextcloud is asked.
@@ -538,26 +538,26 @@ type nextcloudUploadAuthorityFake struct {
 
 func (fake *nextcloudUploadAuthorityFake) ListNextcloudUploadDestinations(context.Context,
 	identity.Session,
-) ([]source.NextcloudUploadDestination, error) {
-	return append([]source.NextcloudUploadDestination(nil), fake.destinations...), nil
+) ([]source.UploadDestination, error) {
+	return append([]source.UploadDestination(nil), fake.destinations...), nil
 }
 
-func (fake *nextcloudUploadAuthorityFake) NextcloudUploadFolder(context.Context, identity.Session, string, string) (source.NextcloudUploadTargetInput, error) {
-	return source.NextcloudUploadTargetInput{DestinationID: fake.target.DestinationID, RelativeChild: fake.target.RelativeChild}, nil
+func (fake *nextcloudUploadAuthorityFake) UploadFolder(context.Context, identity.Session, string, string) (source.UploadTargetInput, error) {
+	return source.UploadTargetInput{DestinationID: fake.target.DestinationID, RelativeChild: fake.target.RelativeChild}, nil
 }
 
 func (fake *nextcloudUploadAuthorityFake) ResolveNextcloudUploadTarget(_ context.Context, _ identity.Session,
-	input source.NextcloudUploadTargetInput,
-) (source.NextcloudUploadTarget, error) {
+	input source.UploadTargetInput,
+) (source.UploadTarget, error) {
 	if input.DestinationID != fake.target.DestinationID || input.RelativeChild != fake.target.RelativeChild ||
 		input.Filename != fake.target.Filename {
-		return source.NextcloudUploadTarget{}, source.ErrInvalidInput
+		return source.UploadTarget{}, source.ErrInvalidInput
 	}
 	return fake.target, nil
 }
 
 func (fake *nextcloudUploadAuthorityFake) PublishNextcloudUpload(_ context.Context, _ identity.Session,
-	_ source.NextcloudUploadTarget, request source.NextcloudUploadPublishRequest,
+	_ source.UploadTarget, request source.NextcloudUploadPublishRequest,
 ) (source.VerifiedNextcloudUploadObject, error) {
 	fake.publishCalls++
 	fake.lastPublish = request
@@ -574,16 +574,16 @@ func (fake *nextcloudUploadAuthorityFake) PublishNextcloudUpload(_ context.Conte
 }
 
 func (fake *nextcloudUploadAuthorityFake) ReconcileUploadedNextcloudObject(_ context.Context, _ identity.Session,
-	_ source.NextcloudUploadTarget, _ source.VerifiedNextcloudUploadObject, _ string,
-) (source.NextcloudUploadReconcileResult, error) {
+	_ source.UploadTarget, _ source.VerifiedNextcloudUploadObject, _ string,
+) (source.UploadReconcileResult, error) {
 	fake.reconcileCalls++
 	if fake.beforeReconcile != nil {
 		fake.beforeReconcile()
 	}
 	if errors.Is(fake.reconcileErr, source.ErrChanged) {
-		return source.NextcloudUploadReconcileResult{Publication: fake.publication}, fake.reconcileErr
+		return source.UploadReconcileResult{Publication: fake.publication}, fake.reconcileErr
 	}
-	return source.NextcloudUploadReconcileResult{}, fake.reconcileErr
+	return source.UploadReconcileResult{}, fake.reconcileErr
 }
 
 type readyRacingIngestor struct {

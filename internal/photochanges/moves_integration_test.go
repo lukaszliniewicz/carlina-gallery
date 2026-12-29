@@ -71,6 +71,33 @@ func TestTheTrashAndTheWayBack(t *testing.T) {
 	is("trash_pending")
 }
 
+// An administrator can let the gallery change a folder. Then its photos are like those
+// that the gallery keeps, but a contributor may only delete what they have added.
+func TestPhotosInAFolderThatMayChange(t *testing.T) {
+	f := open(t)
+	photo := f.AddFolderPhoto(t, testsupport.Original{Name: "folder.jpg", SHA256: strings.Repeat("a", 64)}).AssetID
+	f.query(`UPDATE carlina.source_bindings SET may_change = TRUE RETURNING ''`)
+	contributor := photochanges.Actor(f.SignIn(t, f.AddMember(t, "contributor", "contributor")))
+	manager := photochanges.Actor(f.SignIn(t, f.AddMember(t, "manager", "manager")))
+	if result := f.apply(contributor, `{"trash":true}`, photo); !slices.Equal(result.Refused, []photochanges.Refusal{{ID: photo, Reason: photochanges.NotYours}}) {
+		t.Errorf("a contributor deletes the photo of somebody else: %+v", result)
+	}
+	result := f.apply(manager, `{"trash":true}`, photo)
+	if result.Changed != 1 || !result.Pending {
+		t.Fatalf("a manager: %+v", result)
+	}
+	// No worker has begun, so the file has not moved.
+	if back := f.apply(manager, string(result.Undo[0].Change), result.Undo[0].Photos...); back.Changed != 1 || back.Pending {
+		t.Errorf("the way back: %+v", back)
+	}
+	if state := f.query(`SELECT photo.state || ' ' || file.mutation_state FROM carlina.assets AS photo, carlina.source_objects AS file`); state != "active active" {
+		t.Errorf("the photo and its file are %s", state)
+	}
+	if again := f.apply(manager, `{"trash":true}`, photo); again.Changed != 1 {
+		t.Errorf("once more: %+v", again)
+	}
+}
+
 // Somebody who has just restored photos goes on working with them, while a worker
 // still has to move the files.
 func TestPhotosOnTheirWayBackCanBeChanged(t *testing.T) {

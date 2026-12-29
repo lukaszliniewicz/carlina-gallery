@@ -683,21 +683,21 @@ func TestAFolderOfTheGalleryTakesUploads(t *testing.T) {
 		if (id == destinations[0].FolderID) != (folder == cloudFolder) {
 			t.Fatalf("%s is %s, and the chosen folder is %s", folder, id, destinations[0].FolderID)
 		}
-		target, err := g.sources.NextcloudUploadFolder(t.Context(), g.session, g.library, id)
-		if want := (source.NextcloudUploadTargetInput{DestinationID: "nextcloud_dav:" + g.nextcloud, RelativeChild: below}); err != nil || target != want {
+		target, err := g.sources.UploadFolder(t.Context(), g.session, g.library, id)
+		if want := (source.UploadTargetInput{DestinationID: "nextcloud_dav:" + g.nextcloud, RelativeChild: below}); err != nil || target != want {
 			t.Fatalf("%s is %+v, %v, want %+v", folder, target, err, want)
 		}
-		if _, err := g.sources.NextcloudUploadFolder(t.Context(), g.session, id, id); !errors.Is(err, source.ErrNotFound) {
+		if _, err := g.sources.UploadFolder(t.Context(), g.session, id, id); !errors.Is(err, source.ErrNotFound) {
 			t.Fatalf("%s in another library: %v", folder, err)
 		}
 		for role, session := range others {
-			if _, err := g.sources.NextcloudUploadFolder(t.Context(), session, g.library, id); !errors.Is(err, source.ErrNotFound) {
+			if _, err := g.sources.UploadFolder(t.Context(), session, g.library, id); !errors.Is(err, source.ErrNotFound) {
 				t.Fatalf("%s for somebody else, %q in the library: %v", folder, role, err)
 			}
 		}
 	}
 	g.exec(t, `UPDATE carlina.library_memberships SET role = 'viewer' WHERE user_id = '`+g.session.User.ID+`'`)
-	if _, err := g.sources.NextcloudUploadFolder(t.Context(), g.session, g.library, destinations[0].FolderID); !errors.Is(err, source.ErrNotFound) {
+	if _, err := g.sources.UploadFolder(t.Context(), g.session, g.library, destinations[0].FolderID); !errors.Is(err, source.ErrNotFound) {
 		t.Fatalf("for somebody who only looks: %v", err)
 	}
 }

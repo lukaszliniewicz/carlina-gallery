@@ -284,9 +284,6 @@ func (details *Details) readSeen(ctx context.Context, transaction pgx.Tx) error 
 	return err
 }
 
-// trashableSQL says whether this person can move the file of a photo to the trash
-// of Nextcloud: it is their account, and the server lets them do it and undo it.
-// Files in a folder on the server are only read.
 // ownSQL says that the person of a "membership" has added a photo, or connected the
 // folder that it is in.
 const ownSQL = `COALESCE(COALESCE(
@@ -303,7 +300,8 @@ const (
 	// can move.
 	OtherNextcloud = "other_nextcloud"
 	ReadOnly       = "read_only"
-	// NotInTrash is a photo in the trash whose file Nextcloud no longer keeps there.
+	// NotInTrash is a photo in the trash whose file is not there any more, because
+	// Nextcloud or somebody else has deleted it.
 	NotInTrash = "not_in_trash"
 )
 
@@ -314,13 +312,16 @@ const PlaceWithheld = "place_withheld"
 // fixedSQL is why a person cannot move a photo to the trash or back, or nothing.
 const fixedSQL = `CASE
 	WHEN membership.role = 'viewer' THEN '` + NotAllowed + `'
-	WHEN source_asset.asset_id IS NULL AND membership.role = 'contributor' AND NOT ` + ownSQL + ` THEN '` + NotYours + `'
+	WHEN (source_asset.asset_id IS NULL OR source_binding.may_change) AND membership.role = 'contributor' AND NOT ` + ownSQL + ` THEN '` + NotYours + `'
 	WHEN source_object.trash_emptied_at IS NOT NULL THEN '` + NotInTrash + `'
 	WHEN source_asset.asset_id IS NULL OR ` + trashableSQL + ` THEN ''
 	WHEN source_binding.kind = 'nextcloud_dav' AND source_binding.created_by <> membership.user_id THEN '` + OtherNextcloud + `'
 	ELSE '` + ReadOnly + `' END`
 
-const trashableSQL = `(source_binding.kind = 'nextcloud_dav' AND source_binding.state = 'active' AND strpos(upper(source_object.permissions), 'D') > 0
+// trashableSQL says whether the file of a photo can go to the trash and back: in
+// Nextcloud if it is the account of this person, and the server lets them do it and
+// undo it; in a folder on this server if the gallery may change it.
+const trashableSQL = `(source_binding.may_change AND source_binding.state = 'active' OR source_binding.kind = 'nextcloud_dav' AND source_binding.state = 'active' AND strpos(upper(source_object.permissions), 'D') > 0
 	AND EXISTS (
 		SELECT FROM carlina.connector_accounts AS account
 		WHERE account.connector_account_id = source_asset.connector_account_id AND account.user_id = membership.user_id

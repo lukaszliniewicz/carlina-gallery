@@ -212,7 +212,7 @@ func TestSavingTheAddressDoesNotWaitForAnUploadThatWaitsForIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, err := coordinator.ResolveNextcloudUploadTarget(ctx, person.session, NextcloudUploadTargetInput{
+	target, err := coordinator.ResolveNextcloudUploadTarget(ctx, person.session, UploadTargetInput{
 		DestinationID: nextcloudUploadDestinationPrefix + grant.Grant.ID, RelativeChild: "/", Filename: "a.jpg",
 	})
 	if err != nil {
@@ -246,7 +246,7 @@ func TestAnEarlierUploadIsLookedUpBeforeItIsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, err := coordinator.ResolveNextcloudUploadTarget(t.Context(), person.session, NextcloudUploadTargetInput{
+	target, err := coordinator.ResolveNextcloudUploadTarget(t.Context(), person.session, UploadTargetInput{
 		DestinationID: nextcloudUploadDestinationPrefix + grant.Grant.ID, RelativeChild: "/", Filename: "a.jpg",
 	})
 	if err != nil {

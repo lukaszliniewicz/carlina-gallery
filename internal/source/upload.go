@@ -29,7 +29,7 @@ const (
 	nextcloudUploadAdvisorySeed      = int64(0x4361726c55706c)
 )
 
-var errNextcloudUploadPolicyExcluded = fmt.Errorf("%w: upload target excluded by selection policy", ErrForbidden)
+var errUploadExcluded = fmt.Errorf("%w: upload target excluded by selection policy", ErrForbidden)
 
 type nextcloudUploadAuthority struct {
 	destinationID       string
@@ -56,7 +56,7 @@ type storedNextcloudUploadObject struct {
 
 func (repository *Repository) listNextcloudUploadDestinations(ctx context.Context,
 	session identity.Session,
-) ([]NextcloudUploadDestination, error) {
+) ([]UploadDestination, error) {
 	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("begin Nextcloud upload destination listing: %w", err)
@@ -95,7 +95,7 @@ func (repository *Repository) listNextcloudUploadDestinations(ctx context.Contex
 		return nil, fmt.Errorf("list Nextcloud upload destinations: %w", err)
 	}
 	defer rows.Close()
-	destinations := make([]NextcloudUploadDestination, 0)
+	destinations := make([]UploadDestination, 0)
 	for rows.Next() {
 		var bindingID, libraryID, libraryName, folderID, folderPath string
 		if err := rows.Scan(&bindingID, &libraryID, &libraryName, &folderID, &folderPath); err != nil {
@@ -105,7 +105,7 @@ func (repository *Repository) listNextcloudUploadDestinations(ctx context.Contex
 		if folderName == "/" {
 			folderName = "Nextcloud" // everything there, which has no name
 		}
-		destinations = append(destinations, NextcloudUploadDestination{
+		destinations = append(destinations, UploadDestination{
 			LibraryID: libraryID, LibraryName: libraryName,
 			FolderID: folderID, FolderName: folderName,
 		})
@@ -119,138 +119,139 @@ func (repository *Repository) listNextcloudUploadDestinations(ctx context.Contex
 	return destinations, nil
 }
 
-func (repository *Repository) nextcloudUploadFolder(ctx context.Context, session identity.Session, libraryID, folderID string) (NextcloudUploadTargetInput, error) {
+func (repository *Repository) uploadFolder(ctx context.Context, session identity.Session, libraryID, folderID string) (UploadTargetInput, error) {
 	if !uuidPattern.MatchString(libraryID) || !uuidPattern.MatchString(folderID) {
-		return NextcloudUploadTargetInput{}, ErrInvalidInput
+		return UploadTargetInput{}, ErrInvalidInput
 	}
-	var bindingID, below string
+	target := UploadTargetInput{}
 	err := repository.pool.QueryRow(ctx, `
-		SELECT binding.source_binding_id::text, '/' || ltrim(substr(folder.path, length(top.path) + 1), '/')
+		SELECT CASE binding.kind WHEN 'nextcloud_dav' THEN $3 ELSE $4 END || binding.source_binding_id, '/' || ltrim(substr(folder.path, length(top.path) + 1), '/')
 		FROM carlina.source_folders AS folder
 		JOIN carlina.source_folders AS top ON top.source_binding_id = folder.source_binding_id AND top.parent_id IS NULL
 		JOIN carlina.source_bindings AS binding ON binding.source_binding_id = folder.source_binding_id
-		JOIN carlina.library_memberships AS membership ON membership.library_id = binding.library_id AND membership.user_id = $3::uuid
-		WHERE folder.folder_id = $1::uuid AND binding.library_id = $2::uuid AND binding.kind = 'nextcloud_dav' AND binding.state = 'active'
-		  AND folder.absent_since IS NULL AND membership.state = 'active' AND membership.role IN ('owner', 'manager', 'contributor')
-		  AND EXISTS (SELECT FROM carlina.source_grants AS source_grant
+		JOIN carlina.library_memberships AS membership ON membership.library_id = binding.library_id AND membership.user_id = $5::uuid
+		WHERE folder.folder_id = $1::uuid AND binding.library_id = $2::uuid AND binding.state = 'active' AND folder.absent_since IS NULL
+		  AND membership.state = 'active' AND membership.role IN ('owner', 'manager', 'contributor')
+		  AND (binding.kind <> 'nextcloud_dav' OR EXISTS (SELECT FROM carlina.source_grants AS source_grant
 			JOIN carlina.connector_accounts AS connector ON connector.connector_account_id = source_grant.connector_account_id
-			WHERE source_grant.source_grant_id = binding.nextcloud_source_grant_id AND connector.user_id = $3::uuid)`,
-		folderID, libraryID, session.User.ID).Scan(&bindingID, &below)
+			WHERE source_grant.source_grant_id = binding.nextcloud_source_grant_id AND connector.user_id = $5::uuid))`,
+		folderID, libraryID, nextcloudUploadDestinationPrefix, folderUploadPrefix, session.User.ID).Scan(
+		&target.DestinationID, &target.RelativeChild)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return NextcloudUploadTargetInput{}, ErrNotFound
+		return UploadTargetInput{}, ErrNotFound
 	}
 	if err != nil {
-		return NextcloudUploadTargetInput{}, fmt.Errorf("find the folder of an upload: %w", err)
+		return UploadTargetInput{}, fmt.Errorf("find the folder of an upload: %w", err)
 	}
-	return NextcloudUploadTargetInput{DestinationID: nextcloudUploadDestinationPrefix + bindingID, RelativeChild: below}, nil
+	return target, nil
 }
 
 func (repository *Repository) resolveNextcloudUploadTarget(ctx context.Context, session identity.Session,
-	input NextcloudUploadTargetInput,
-) (NextcloudUploadTarget, error) {
+	input UploadTargetInput,
+) (UploadTarget, error) {
 	target, _, err := repository.resolveNextcloudUploadPublication(ctx, session, input)
 	return target, err
 }
 
 func (repository *Repository) resolveNextcloudUploadPublication(ctx context.Context, session identity.Session,
-	input NextcloudUploadTargetInput,
-) (NextcloudUploadTarget, nextcloudUploadAuthority, error) {
+	input UploadTargetInput,
+) (UploadTarget, nextcloudUploadAuthority, error) {
 	bindingID, err := parseNextcloudUploadDestination(input.DestinationID)
 	if err != nil {
-		return NextcloudUploadTarget{}, nextcloudUploadAuthority{}, err
+		return UploadTarget{}, nextcloudUploadAuthority{}, err
 	}
 	transaction, err := repository.pool.Begin(ctx)
 	if err != nil {
-		return NextcloudUploadTarget{}, nextcloudUploadAuthority{}, fmt.Errorf("begin Nextcloud upload target resolution: %w", err)
+		return UploadTarget{}, nextcloudUploadAuthority{}, fmt.Errorf("begin Nextcloud upload target resolution: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
 	authority, err := repository.lockNextcloudUploadAuthority(ctx, transaction, session, bindingID)
 	if err != nil {
-		return NextcloudUploadTarget{}, nextcloudUploadAuthority{}, err
+		return UploadTarget{}, nextcloudUploadAuthority{}, err
 	}
 	target, err := buildNextcloudUploadTarget(authority, input)
 	if err != nil {
-		return NextcloudUploadTarget{}, nextcloudUploadAuthority{}, err
+		return UploadTarget{}, nextcloudUploadAuthority{}, err
 	}
 	if err := transaction.Commit(ctx); err != nil {
-		return NextcloudUploadTarget{}, nextcloudUploadAuthority{}, fmt.Errorf("commit Nextcloud upload target resolution: %w", err)
+		return UploadTarget{}, nextcloudUploadAuthority{}, fmt.Errorf("commit Nextcloud upload target resolution: %w", err)
 	}
 	return target, authority, nil
 }
 
 func (repository *Repository) reconcileUploadedNextcloudObject(ctx context.Context, session identity.Session,
-	target NextcloudUploadTarget, object VerifiedNextcloudUploadObject, requestID string, publication NextcloudPublication,
-) (NextcloudUploadReconcileResult, error) {
+	target UploadTarget, object VerifiedNextcloudUploadObject, requestID string, publication NextcloudPublication,
+) (UploadReconcileResult, error) {
 	bindingID, err := validateNextcloudUploadTarget(target)
 	if err != nil {
-		return NextcloudUploadReconcileResult{}, err
+		return UploadReconcileResult{}, err
 	}
 	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
-		return NextcloudUploadReconcileResult{}, fmt.Errorf("begin Nextcloud upload reconciliation: %w", err)
+		return UploadReconcileResult{}, fmt.Errorf("begin Nextcloud upload reconciliation: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
 	if err := publication.Publish(ctx, transaction); err != nil {
-		return NextcloudUploadReconcileResult{}, fmt.Errorf("%w: %w", ErrConflict, err)
+		return UploadReconcileResult{}, fmt.Errorf("%w: %w", ErrConflict, err)
 	}
 	if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, $2))`,
 		target.SourceBindingID+":"+target.FinalPath, nextcloudUploadAdvisorySeed); err != nil {
-		return NextcloudUploadReconcileResult{}, fmt.Errorf("lock Nextcloud upload target: %w", err)
+		return UploadReconcileResult{}, fmt.Errorf("lock Nextcloud upload target: %w", err)
 	}
 	authority, err := repository.lockNextcloudUploadAuthority(ctx, transaction, session, bindingID)
 	if err != nil {
-		return NextcloudUploadReconcileResult{}, err
+		return UploadReconcileResult{}, err
 	}
-	currentTarget, err := buildNextcloudUploadTarget(authority, NextcloudUploadTargetInput{
+	currentTarget, err := buildNextcloudUploadTarget(authority, UploadTargetInput{
 		DestinationID: target.DestinationID, RelativeChild: target.RelativeChild, Filename: target.Filename,
 	})
 	if err != nil {
-		return NextcloudUploadReconcileResult{}, classifyNextcloudUploadReconcileTargetError(err)
+		return UploadReconcileResult{}, classifyNextcloudUploadReconcileTargetError(err)
 	}
 	if !sameNextcloudUploadTarget(target, currentTarget) {
-		return NextcloudUploadReconcileResult{}, ErrConflict
+		return UploadReconcileResult{}, ErrConflict
 	}
 	verified, err := normalizeVerifiedNextcloudUploadObject(currentTarget, object)
 	if err != nil {
-		return NextcloudUploadReconcileResult{}, err
+		return UploadReconcileResult{}, err
 	}
 
 	existing, found, err := repository.lockNextcloudUploadObject(ctx, transaction, authority.sourceBindingID,
 		verified.externalID)
 	if err != nil {
-		return NextcloudUploadReconcileResult{}, err
+		return UploadReconcileResult{}, err
 	}
 	objectID, known := existing.id, found && existing.state == "active" && existing.path == verified.path
 	if !known {
 		// A scan can have seen the file before it had its name.
 		objectID, err = repository.upsertTargetedNextcloudUploadObject(ctx, transaction, authority, verified)
 		if err != nil {
-			return NextcloudUploadReconcileResult{}, err
+			return UploadReconcileResult{}, err
 		}
 	}
 	if err := repository.upsertTargetedNextcloudUploadSelectionDecision(ctx, transaction, authority, objectID,
 		currentTarget.FinalPath); err != nil {
-		return NextcloudUploadReconcileResult{}, err
+		return UploadReconcileResult{}, err
 	}
 	if err := photos.RefreshFiles(ctx, transaction, []string{objectID}); err != nil {
-		return NextcloudUploadReconcileResult{}, err
+		return UploadReconcileResult{}, err
 	}
 	requested, err := repository.requestImport(ctx, transaction, objectID, priorityWaited)
 	if err != nil {
-		return NextcloudUploadReconcileResult{}, err
+		return UploadReconcileResult{}, err
 	}
 	if !known {
 		if err := insertAudit(ctx, transaction, session, authority.libraryID, "source.upload_reconciled",
 			"source_object", objectID, requestID, map[string]any{
 				"destination_id": authority.destinationID, "byte_length": verified.bytes, "media_type": verified.mediaType,
 			}); err != nil {
-			return NextcloudUploadReconcileResult{}, err
+			return UploadReconcileResult{}, err
 		}
 	}
 	if err := transaction.Commit(ctx); err != nil {
-		return NextcloudUploadReconcileResult{}, fmt.Errorf("commit Nextcloud upload reconciliation: %w", err)
+		return UploadReconcileResult{}, fmt.Errorf("commit Nextcloud upload reconciliation: %w", err)
 	}
-	return NextcloudUploadReconcileResult{SourceObjectID: objectID, Materialization: requested}, nil
+	return UploadReconcileResult{SourceObjectID: objectID, Materialization: requested}, nil
 }
 
 // classifyNextcloudUploadReconcileTargetError distinguishes a fresh target
@@ -258,7 +259,7 @@ func (repository *Repository) reconcileUploadedNextcloudObject(ctx context.Conte
 // exclusion means that the target drifted and must not be retried as though
 // the caller lacked permission to select it in the first place.
 func classifyNextcloudUploadReconcileTargetError(err error) error {
-	if errors.Is(err, errNextcloudUploadPolicyExcluded) {
+	if errors.Is(err, errUploadExcluded) {
 		return ErrConflict
 	}
 	return err
@@ -342,38 +343,38 @@ func (repository *Repository) lockNextcloudUploadAuthority(ctx context.Context, 
 }
 
 func buildNextcloudUploadTarget(authority nextcloudUploadAuthority,
-	input NextcloudUploadTargetInput,
-) (NextcloudUploadTarget, error) {
+	input UploadTargetInput,
+) (UploadTarget, error) {
 	bindingID, err := parseNextcloudUploadDestination(input.DestinationID)
 	if err != nil || bindingID != authority.sourceBindingID || authority.selection == nil {
-		return NextcloudUploadTarget{}, ErrInvalidInput
+		return UploadTarget{}, ErrInvalidInput
 	}
 	child, err := normalizeNextcloudUploadChild(input.RelativeChild)
 	if err != nil {
-		return NextcloudUploadTarget{}, err
+		return UploadTarget{}, err
 	}
 	filename, err := normalizeNextcloudUploadFilename(input.Filename)
 	if err != nil {
-		return NextcloudUploadTarget{}, err
+		return UploadTarget{}, err
 	}
 	parent := joinNextcloudUploadPath(authority.rootPath, child)
 	finalPath := joinNextcloudUploadPath(parent, "/"+filename)
 	canonicalFinal, err := nextcloud.NormalizeDAVPath(finalPath)
 	if err != nil || canonicalFinal != finalPath {
-		return NextcloudUploadTarget{}, ErrInvalidInput
+		return UploadTarget{}, ErrInvalidInput
 	}
 	relativeFinal, err := RootRelativeSelectionPath(authority.rootPath, canonicalFinal)
 	if err != nil || relativeFinal != joinNextcloudUploadPath(child, "/"+filename) {
-		return NextcloudUploadTarget{}, ErrInvalidInput
+		return UploadTarget{}, ErrInvalidInput
 	}
 	decision, err := authority.selection.Decide(relativeFinal)
 	if err != nil {
-		return NextcloudUploadTarget{}, err
+		return UploadTarget{}, err
 	}
 	if !decision.Included {
-		return NextcloudUploadTarget{}, errNextcloudUploadPolicyExcluded
+		return UploadTarget{}, errUploadExcluded
 	}
-	return NextcloudUploadTarget{
+	return UploadTarget{
 		DestinationID: authority.destinationID, SourceBindingID: authority.sourceBindingID, LibraryID: authority.libraryID,
 		RelativeChild: child, Filename: filename, ParentPath: parent, FinalPath: canonicalFinal,
 	}, nil
@@ -435,7 +436,7 @@ func joinNextcloudUploadPath(parent, child string) string {
 	return parent + child
 }
 
-func validateNextcloudUploadTarget(target NextcloudUploadTarget) (string, error) {
+func validateNextcloudUploadTarget(target UploadTarget) (string, error) {
 	bindingID, err := parseNextcloudUploadDestination(target.DestinationID)
 	if err != nil || target.SourceBindingID != bindingID || !uuidPattern.MatchString(target.LibraryID) {
 		return "", ErrInvalidInput
@@ -463,7 +464,7 @@ func isNextcloudUploadImmediateChild(parent, filename, candidate string) bool {
 	return candidate == joinNextcloudUploadPath(parent, "/"+filename)
 }
 
-func sameNextcloudUploadTarget(left, right NextcloudUploadTarget) bool {
+func sameNextcloudUploadTarget(left, right UploadTarget) bool {
 	return left.DestinationID == right.DestinationID && left.SourceBindingID == right.SourceBindingID &&
 		left.LibraryID == right.LibraryID && left.RelativeChild == right.RelativeChild && left.Filename == right.Filename &&
 		left.ParentPath == right.ParentPath && left.FinalPath == right.FinalPath
@@ -485,7 +486,7 @@ func nextcloudFileExternalID(fileID string) string {
 	return "fileid:" + fileID
 }
 
-func normalizeVerifiedNextcloudUploadObject(target NextcloudUploadTarget,
+func normalizeVerifiedNextcloudUploadObject(target UploadTarget,
 	object VerifiedNextcloudUploadObject,
 ) (normalizedVerifiedNextcloudUploadObject, error) {
 	if canonical, err := nextcloud.NormalizeDAVPath(object.Path); err != nil || canonical != object.Path ||
@@ -609,7 +610,7 @@ func (repository *Repository) upsertTargetedNextcloudUploadSelectionDecision(ctx
 }
 
 func publishNextcloudUpload(ctx context.Context, publisher davUploadPublisher,
-	credential identity.ConnectorCredential, target NextcloudUploadTarget,
+	credential identity.ConnectorCredential, target UploadTarget,
 	request NextcloudUploadPublishRequest,
 ) (VerifiedNextcloudUploadObject, error) {
 	if publisher == nil || request.Content == nil || request.Bytes < 1 ||
@@ -700,7 +701,7 @@ func publishNextcloudUpload(ctx context.Context, publisher davUploadPublisher,
 // one additional byte for truncation/overrun, and compares the staged SHA-256.
 // It runs before the caller can persist a source observation or enqueue work.
 func verifyPublishedNextcloudUpload(ctx context.Context, reader davReader,
-	credential identity.ConnectorCredential, target NextcloudUploadTarget,
+	credential identity.ConnectorCredential, target UploadTarget,
 	published VerifiedNextcloudUploadObject, expectedSHA256 string,
 ) (VerifiedNextcloudUploadObject, error) {
 	if reader == nil || target.FinalPath == "" || published.Path != target.FinalPath || published.Bytes < 1 ||

@@ -371,26 +371,28 @@ func TestPeopleTakeTurns(t *testing.T) {
 	f.order(f.UserID, "caption")
 	f.order(f.AddMember(t, "second", "contributor"), "landmarks")
 	var mutex sync.Mutex
-	now, most, captions := 0, 0, 0
+	captions := 0
+	// A question is answered only when there is another one beside it.
+	together := make(chan struct{})
 	f.behave(func(asked testsupport.ChatRequest) (int, string) {
 		mutex.Lock()
-		now++
-		most = max(most, now)
 		if strings.Contains(asked.Words, "This photo needs: caption.") {
 			captions++
 		}
 		mutex.Unlock()
-		time.Sleep(20 * time.Millisecond)
-		mutex.Lock()
-		now--
-		mutex.Unlock()
+		select {
+		case together <- struct{}{}:
+		case <-together:
+		case <-time.After(10 * time.Second):
+			t.Error("a question was alone")
+		}
 		return wellBehaved(asked)
 	})
 	for range 4 {
 		f.once()
 	}
-	if asked := f.questions(); asked != 8 || most != 2 || captions != 4 {
-		t.Errorf("%d questions, %d at once, %d for the first person", asked, most, captions)
+	if asked := f.questions(); asked != 8 || captions != 4 {
+		t.Errorf("%d questions, %d for the first person", asked, captions)
 	}
 }
 

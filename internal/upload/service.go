@@ -47,6 +47,7 @@ type Repository struct {
 	ingestor       managedIngestor
 	storeKey       string
 	nextcloud      source.NextcloudUploadAuthority
+	folders        source.FolderUploads
 	spool          *Spool
 	chunkThreshold int64
 	now            func() time.Time
@@ -55,7 +56,9 @@ type Repository struct {
 // Options adds the restart-safe Nextcloud path without broadening the managed
 // ingestor or exposing provider credentials to this package.
 type Options struct {
-	Nextcloud      source.NextcloudUploadAuthority
+	Nextcloud source.NextcloudUploadAuthority
+	// Folders is nil if photos cannot be uploaded into folders on this server.
+	Folders        source.FolderUploads
 	Spool          *Spool
 	ChunkThreshold int64
 }
@@ -79,14 +82,13 @@ func NewWithOptions(pool *pgxpool.Pool, ingestor managedIngestor, options Option
 		return nil, fmt.Errorf("upload repository chunk threshold must be between 5 MiB and 1 TiB")
 	}
 	return &Repository{
-		pool: pool, ingestor: ingestor, storeKey: storeKey, nextcloud: options.Nextcloud,
+		pool: pool, ingestor: ingestor, storeKey: storeKey, nextcloud: options.Nextcloud, folders: options.Folders,
 		spool:          options.Spool,
 		chunkThreshold: options.ChunkThreshold, now: time.Now,
 	}, nil
 }
 
 // ListDestinations returns only destinations the current session can write.
-// Local read-only source bindings are deliberately absent.
 func (repository *Repository) ListDestinations(ctx context.Context, session identity.Session) ([]Destination, error) {
 	transaction, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -127,20 +129,29 @@ func (repository *Repository) ListDestinations(ctx context.Context, session iden
 	if err := transaction.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit upload destination listing: %w", err)
 	}
-	if repository.nextcloud != nil {
-		remote, err := repository.nextcloud.ListNextcloudUploadDestinations(ctx, session)
-		if err != nil {
-			return nil, mapSourceError(err)
-		}
-		for _, destination := range remote {
-			if destination.FolderID == "" {
+	addFolders := func(kind string, folders []source.UploadDestination) {
+		for _, folder := range folders {
+			if folder.FolderID == "" {
 				continue // before the first scan, the gallery has no folder to show
 			}
 			destinations = append(destinations, Destination{
-				Library: destination.LibraryID, Folder: destination.FolderID, Name: destination.FolderName,
-				libraryName: destination.LibraryName,
+				Library: folder.LibraryID, Folder: folder.FolderID, Name: folder.FolderName, Kind: kind, libraryName: folder.LibraryName,
 			})
 		}
+	}
+	if repository.nextcloud != nil {
+		folders, err := repository.nextcloud.ListNextcloudUploadDestinations(ctx, session)
+		if err != nil {
+			return nil, mapSourceError(err)
+		}
+		addFolders("nextcloud", folders)
+	}
+	if repository.folders != nil {
+		folders, err := repository.folders.FolderUploadDestinations(ctx, session)
+		if err != nil {
+			return nil, mapSourceError(err)
+		}
+		addFolders("server", folders)
 	}
 	sort.SliceStable(destinations, func(left, right int) bool {
 		return destinations[left].libraryName < destinations[right].libraryName
@@ -155,7 +166,7 @@ func (repository *Repository) Locate(ctx context.Context, session identity.Sessi
 	if repository.nextcloud == nil {
 		return "", "", ErrForbidden
 	}
-	target, err := repository.nextcloud.NextcloudUploadFolder(ctx, session, libraryID, folderID)
+	target, err := repository.nextcloud.UploadFolder(ctx, session, libraryID, folderID)
 	if err != nil {
 		return "", "", mapSourceError(err)
 	}
@@ -179,6 +190,8 @@ func (repository *Repository) Create(ctx context.Context, session identity.Sessi
 		status, err = repository.CreateManaged(ctx, session, request, sent)
 	case strings.HasPrefix(destination, DestinationKindNextcloudDAV+":"):
 		status, err = repository.createNextcloud(ctx, session, request, sent)
+	case strings.HasPrefix(destination, DestinationKindLocalFolder+":"):
+		status, err = repository.createInFolder(ctx, session, request, sent)
 	default:
 		return Status{}, ErrInvalidInput
 	}

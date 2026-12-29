@@ -35,8 +35,8 @@ ssh -L 8088:127.0.0.1:8088 you@your-server
 
 ## Add your photo folders
 
-The gallery sees only the folders you give it, and it never writes to them. Create
-`compose.override.yaml` next to `compose.yaml`:
+The gallery sees only the folders you give it, and with `:ro` at the end it can only
+read them. Create `compose.override.yaml` next to `compose.yaml`:
 
 ```yaml
 services:
@@ -63,6 +63,41 @@ gallery's own data to that user:
 docker compose run --rm --no-deps --user 0:0 --cap-add CHOWN --cap-add DAC_READ_SEARCH \
   --entrypoint chown gallery --recursive 1001:1001 /data
 ```
+
+### Folders that the gallery may change
+
+If the gallery is to put new photos into a folder and delete some there, leave out `:ro`
+for that folder, as in `- /home/me/Pictures:/photos/Pictures`, and run
+`docker compose up --detach`. An administrator can then allow it for the folder in the
+settings. The gallery first tries whether it can write, rename and delete there, and
+until somebody allows it, it only reads. If you remove the folder from its library and add
+it again, somebody has to allow it again. New files belong to the user that the gallery
+runs as.
+
+Two libraries can have the same folder, or one a folder inside that of the other. A photo
+that somebody deletes in one of them is then gone from both. The settings show which
+other libraries have a folder.
+
+Deleted photos go into the hidden folder `.carlina-trash` at the top of the folder that
+you have added. They keep their folders and names there, with a number if a name is taken.
+So you can take them out by hand, and the gallery notices. A file is deleted for good only
+if the owner of the gallery asks for that, thirty days later at the earliest. Until then
+it needs its space.
+
+Before that, the gallery compares the content. If something else is in the place of the
+photo by then, for example because you have edited it in the trash, nothing is deleted and
+the photo stays in the trash. Move or delete that file by hand, and then try again.
+
+Some network drives cannot rename a file without the risk of replacing another one. The
+gallery refuses to change those.
+
+You can also allow it for a folder in which Nextcloud keeps its files, but that has a
+price there. Nextcloud sees changes only after it has scanned the folder, with
+`occ files:scan`. A photo that was moved is a new file for it, without its shares and
+favourites. What you delete in the gallery is not in the trash of Nextcloud. If you
+connect your Nextcloud account to the gallery instead, you avoid all of this.
+
+### Photos in Nextcloud
 
 Photos in Nextcloud need no folder. An administrator enters the address of the server
 in the settings, and then everybody connects their own account. The address takes

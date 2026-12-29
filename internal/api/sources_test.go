@@ -15,6 +15,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
 func TestSourceRoutesEnforceSessionCSRFAndReturnInventory(t *testing.T) {
@@ -239,11 +240,12 @@ func TestSourceManagementRoutesRemainAvailableWithoutLiveProvider(t *testing.T) 
 		ID: sourceID, SourceBindingID: sourceID, Kind: "local_readonly", RootReference: "photos",
 		LibraryID: authTestUUID(8), State: "active",
 		Status: source.Status{Unavailable: &source.Unavailable{Since: authTestNow, Reason: "folder_empty"}},
-	}}}
+	}, {ID: authTestUUID(41), Kind: "local_readonly", State: "active", AlsoIn: []string{"Family"}}}}
 	handler := sourceTestHandler(authenticatedStub(identity.SystemRoleUser), service)
 	listed := httptest.NewRecorder()
 	handler.ServeHTTP(listed, authenticatedRequest(http.MethodGet, "/api/v1/sources", "", false))
 	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"reason":"folder_empty"`) ||
+		strings.Count(listed.Body.String(), `"also_in"`) != 1 || !strings.Contains(listed.Body.String(), `"also_in":["Family"]`) ||
 		strings.Contains(listed.Body.String(), "local_root_path") || strings.Contains(listed.Body.String(), "directory_fingerprint") {
 		t.Fatalf("management list with unavailable provider status=%d body=%s", listed.Code, listed.Body.String())
 	}
@@ -251,6 +253,37 @@ func TestSourceManagementRoutesRemainAvailableWithoutLiveProvider(t *testing.T) 
 	handler.ServeHTTP(revoked, authenticatedRequest(http.MethodDelete, "/api/v1/sources/"+sourceID, "", true))
 	if revoked.Code != http.StatusNoContent || service.revokeCalls != 1 {
 		t.Fatalf("management revoke status=%d calls=%d body=%s", revoked.Code, service.revokeCalls, revoked.Body.String())
+	}
+}
+
+func TestLettingTheGalleryChangeAFolder(t *testing.T) {
+	t.Parallel()
+	full := &source.CannotChange{Reason: sourcemutation.DiskFull, Cause: errors.New("write /srv/private: no space left on device")}
+	for _, test := range []struct {
+		body   string
+		err    error
+		status int
+		want   string
+	}{
+		{`{"may_change":true}`, nil, http.StatusOK, `"may_change":true`},
+		{`{"may_change":false}`, nil, http.StatusOK, `"may_change":false`},
+		{`{}`, nil, http.StatusBadRequest, "invalid_source_input"},
+		{`{"may_change":true}`, full, http.StatusConflict, "folder_disk_full"},
+		{`{"may_change":true}`, source.ErrForbidden, http.StatusForbidden, "source_forbidden"},
+	} {
+		handler := sourceTestHandler(authenticatedStub(identity.SystemRoleAdmin), &stubSourceService{mayChangeErr: test.err})
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, authenticatedRequest(http.MethodPatch, "/api/v1/sources/"+authTestUUID(9), test.body, true))
+		if body := response.Body.String(); response.Code != test.status || !strings.Contains(body, test.want) || strings.Contains(body, "/srv/private") {
+			t.Errorf("%s with %v = %d %s", test.body, test.err, response.Code, body)
+		}
+	}
+	for reason := range folderProblems {
+		response := httptest.NewRecorder()
+		writeUploadError(response, httptest.NewRequest(http.MethodPost, "/", nil), Dependencies{}, "upload", &source.CannotChange{Reason: reason})
+		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "folder_"+reason) {
+			t.Errorf("an upload with %s = %d %s", reason, response.Code, response.Body.String())
+		}
 	}
 }
 
@@ -485,6 +518,7 @@ type stubSourceService struct {
 	scanCalls                  int
 	retryCalls                 int
 	scanErr                    error
+	mayChangeErr               error
 	selectionState             source.SelectionState
 	selectionErr               error
 	getSelectionCalls          int
@@ -524,6 +558,10 @@ func (service *stubSourceService) CreateLocalBinding(context.Context, identity.S
 ) (source.CreateBindingResult, error) {
 	service.createCalls++
 	return service.localCreateResult, nil
+}
+
+func (service *stubSourceService) SetMayChange(_ context.Context, _ identity.Session, id string, mayChange bool, _ string) (source.Binding, error) {
+	return source.Binding{ID: id, MayChange: mayChange}, service.mayChangeErr
 }
 
 func (service *stubSourceService) RevokeBinding(context.Context, identity.Session, string, string) error {

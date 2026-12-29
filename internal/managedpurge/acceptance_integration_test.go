@@ -1188,3 +1188,67 @@ type faultingPurgeStore struct {
 	deleteErr         error
 	deleteBeforeError bool
 }
+
+// A purge that did not happen leaves a photo in the trash like any other: somebody
+// can take it out, or delete it for good after all.
+func TestAPhotoIsStillInTheTrashAfterARollbackPostgreSQL(t *testing.T) {
+	ctx, pool, jr, svc := openPurgeAcceptance(t)
+	purge := func(f purgeFixture, generation int64, stores ...storage.ObjectStore) (state string) {
+		t.Helper()
+		input := purgeConfirmationInput(f)
+		input.ExpectedLifecycleGeneration = generation
+		confirmation, err := svc.CreateConfirmation(ctx, f.actor, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = svc.Apply(ctx, f.actor, purgeCommandInput(f, confirmation.Token, fmt.Sprintf("purge-%d", generation))); err != nil {
+			t.Fatal(err)
+		}
+		prioritizePurgeJob(t, ctx, pool, f.asset)
+		processor, err := NewProcessor(pool, jr, stores)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job, found, err := jr.ClaimKind(ctx, "source", JobKind, "purge-again")
+		if err != nil || !found {
+			t.Fatalf("claim = %t, %v", found, err)
+		}
+		if err = processor.ProcessManagedPurge(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		if err = pool.QueryRow(ctx, `SELECT state FROM carlina.assets WHERE asset_id = $1::uuid`, f.asset).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+
+	again, restored := newPurgeFixture(t, ctx, pool, 1), newPurgeFixture(t, ctx, pool, 1)
+	for _, f := range []purgeFixture{again, restored} {
+		// This worker does not know the store.
+		if state := purge(f, 2); state != "trashed" {
+			t.Fatalf("after the first attempt the photo is %s", state)
+		}
+	}
+	if state := purge(again, 4, again.store); state != "purged" {
+		t.Errorf("after the second attempt the photo is %s", state)
+	}
+
+	moves, err := sourcemutation.NewRepository(pool, jr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	person := sourcemutation.Actor{UserID: restored.actor.UserID, SessionID: restored.actor.SessionID, RequestID: "restore"}
+	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
+		return moves.Begin(ctx, tx, person, restored.asset, sourcemutation.Restore)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job, found, err := jr.ClaimKind(ctx, "source", "source.mutation", "restore")
+	if err != nil || !found {
+		t.Fatalf("claim = %t, %v", found, err)
+	}
+	if err := moves.ProcessSourceMutation(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	assertPurgeAssetAndBlobs(t, ctx, pool, restored, "active", "available")
+}

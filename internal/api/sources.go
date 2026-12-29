@@ -10,6 +10,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 )
 
 // Source-selection requests have a separate wire budget. Domain rule and
@@ -145,6 +146,33 @@ func registerSourceRoutes(mux *routes, dependencies Dependencies) {
 			status = http.StatusCreated
 		}
 		writeJSON(writer, status, result)
+	})
+
+	mux.HandleFunc("PATCH /api/v1/sources/{sourceID}", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		if !requireSourceService(writer, request, dependencies) {
+			return
+		}
+		session, ok := requireSession(writer, request, dependencies)
+		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
+			return
+		}
+		var body struct {
+			MayChange *bool `json:"may_change"`
+		}
+		if !decodeIdentityJSON(writer, request, &body) {
+			return
+		}
+		if body.MayChange == nil {
+			writeError(writer, request, http.StatusBadRequest, "invalid_source_input", "say with may_change whether the gallery may change the folder")
+			return
+		}
+		binding, err := dependencies.Sources.SetMayChange(request.Context(), session, request.PathValue("sourceID"), *body.MayChange, requestID(request))
+		if err != nil {
+			writeSourceError(writer, request, dependencies, "set whether a folder may change", err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, binding)
 	})
 
 	mux.HandleFunc("DELETE /api/v1/sources/{sourceID}", func(writer http.ResponseWriter, request *http.Request) {
@@ -333,9 +361,31 @@ func requireSourceService(writer http.ResponseWriter, request *http.Request, dep
 	return true
 }
 
+// folderProblems say why the gallery cannot change a folder on this server.
+var folderProblems = map[string]string{
+	sourcemutation.FolderAway:         "the folder is not there at the moment, maybe because its drive is not connected",
+	sourcemutation.FolderReadOnly:     "the gallery can only read this folder, because it is mounted that way",
+	sourcemutation.FolderNotPermitted: "the user that the gallery runs as may not change files in this folder",
+	sourcemutation.DiskFull:           "the disk is full",
+	sourcemutation.DriveUnsuitable:    "this drive cannot move a file without the risk of replacing another one",
+	sourcemutation.FileChanged:        "something in the folder has just changed",
+}
+
+// writeFolderProblem answers for a folder that cannot be changed, and reports false for
+// every other error.
+func writeFolderProblem(writer http.ResponseWriter, request *http.Request, err error) bool {
+	var problem *source.CannotChange
+	if !errors.As(err, &problem) {
+		return false
+	}
+	writeError(writer, request, http.StatusConflict, "folder_"+problem.Reason, folderProblems[problem.Reason])
+	return true
+}
+
 func writeSourceError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies,
 	operation string, err error) {
 	switch {
+	case writeFolderProblem(writer, request, err):
 	case errors.Is(err, source.ErrInvalidInput):
 		writeError(writer, request, http.StatusBadRequest, "invalid_source_input", err.Error())
 	case errors.Is(err, source.ErrForbidden):

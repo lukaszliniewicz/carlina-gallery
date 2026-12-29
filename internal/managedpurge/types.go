@@ -61,6 +61,8 @@ const (
 	FailureStoreAmbiguous   FailureCode = "store_ambiguous"
 	FailureStoreUnavailable FailureCode = "store_unavailable"
 	FailureLeaseRecovered   FailureCode = "lease_recovered"
+	// FailureFileChanged means that another file is where that of the photo was.
+	FailureFileChanged FailureCode = "file_changed"
 )
 
 type Status struct {
