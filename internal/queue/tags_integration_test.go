@@ -157,6 +157,35 @@ func TestModelsUseTheTagsOfTheLibrary(t *testing.T) {
 	testsupport.CheckPhotoTags(t, f.pool)
 }
 
+// A result from an older version of the gallery can have a name in two spellings. When
+// somebody ignores the name and later makes a tag of it, models see that in their list.
+func TestANameInTwoSpellings(t *testing.T) {
+	f := open(t)
+	photos := f.photos(2)
+	id := f.add(order(func(order *queue.Order) { order.Details = []string{"tags"} }))
+	worker := f.worker("model")
+	batch := f.next(worker, id, 1)
+	f.handIn(worker, batch.Claim, queue.Answer{Number: 1, Tags: []string{"Kite"}})
+	testsupport.Exec(t, f.pool, `UPDATE carlina.photo_descriptions SET proposed = '{Kite,kite}'`)
+	f.same("proposed tags", f.proposed(f.UserID), "kite 1 1")
+	ids, err := photolist.New(f.pool).ProposedIn(t.Context(), f.UserID, "KITE")
+	f.must(err)
+	f.same("photos with the name", ids, []string{batch.Photos[0].Photo.ID})
+
+	f.must(f.queue.Decide(t.Context(), f.owner, queue.Decision{Name: "Kite", Ignore: true}))
+	f.same("proposed tags after that", f.proposed(f.UserID), "")
+	repository, err := tags.NewRepository(f.pool)
+	f.must(err)
+	_, err = repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "subject", "Kite")
+	f.must(err)
+	batch = f.next(worker, id, 1)
+	if !slices.Contains(batch.Tags, "Kite") {
+		t.Errorf("the model does not see the tag: %v", batch.Tags)
+	}
+	f.handIn(worker, batch.Claim, queue.Answer{Number: 1, Tags: []string{"Kite"}})
+	f.same("tags of the other photo", f.shown(photos[1])+f.shown(photos[0]), "Kite ai")
+}
+
 // People and models have used one tag for some photos, and another one for others.
 func TestPhotosOfATagThatBecomesAPartOfAnother(t *testing.T) {
 	f := open(t)
