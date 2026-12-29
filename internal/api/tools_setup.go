@@ -517,7 +517,7 @@ func changeSettings(visit *visit, input settingsInput) ([]mcp.Content, error) {
 			Accounts int `json:"accounts"`
 		}
 		if err := visit.ask(http.MethodGet, settings+"nextcloud", nil, &server); err != nil {
-			return nil, err
+			return nil, stopped("nextcloud", err)
 		}
 		before := server.URL
 		if input.Nextcloud != nil {
