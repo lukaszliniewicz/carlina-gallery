@@ -100,6 +100,59 @@ func TestConverterSharesTheWork(t *testing.T) {
 	})
 }
 
+// Everybody who waits for one picture takes one place, so that others get theirs.
+func TestConverterHasOnePlaceForEachPicture(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		program := &conversions{time: time.Second}
+		converter := newConverter("test-pictures", 0, program)
+		begun := time.Now()
+		var all sync.WaitGroup
+		for _, id := range []string{"same", "same", "same", "b", "c"} {
+			all.Go(func() {
+				if _, err := converter.JPEG(t.Context(), id, reading(id)); err != nil {
+					t.Error(err)
+				}
+			})
+			synctest.Wait()
+		}
+		all.Wait()
+		if took := time.Since(begun); took != time.Second || program.count.Load() != 3 {
+			t.Errorf("%d conversions took %s", program.count.Load(), took)
+		}
+	})
+}
+
+// If the first one leaves before a conversion has begun, the others still get it.
+func TestConverterGoesOnForThoseWhoStay(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		program := &conversions{time: time.Second}
+		converter := newConverter("test-pictures", 0, program)
+		var all sync.WaitGroup
+		ask := func(ctx context.Context, id string, want error) {
+			all.Go(func() {
+				if _, err := converter.JPEG(ctx, id, reading(id)); !errors.Is(err, want) {
+					t.Errorf("%s: %v, want %v", id, err, want)
+				}
+			})
+			synctest.Wait()
+		}
+		for _, id := range []string{"a", "b", "c"} {
+			ask(t.Context(), id, nil)
+		}
+		first, leave := context.WithCancel(t.Context())
+		ask(first, "same", context.Canceled)
+		ask(t.Context(), "same", nil)
+		ask(t.Context(), "same", nil)
+		leave()
+		all.Wait()
+		if program.count.Load() != 4 {
+			t.Errorf("%d conversions, want 4", program.count.Load())
+		}
+	})
+}
+
 func TestConverterReportsFailures(t *testing.T) {
 	t.Parallel()
 	program := &conversions{}
