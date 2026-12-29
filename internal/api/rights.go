@@ -64,6 +64,21 @@ var rights = map[string]right{
 	"DELETE /api/v1/albums/{albumID}":     by("change_album", identity.ScopeOrganise),
 	"POST /api/v1/albums/{albumID}/order": by("change_album", identity.ScopeOrganise),
 
+	// Describing photos needs nothing else. A program that is only for that sees the
+	// photos of its claims, and how far the entries are for which it works.
+	"POST /api/v1/queue/claims":                   by("next_photos", identity.ScopeDescribe),
+	"POST /api/v1/queue/claims/{claimID}/results": by("submit_results", identity.ScopeDescribe),
+	"PATCH /api/v1/queue/claims/{claimID}":        by("keep_photos", identity.ScopeDescribe),
+	"GET /api/v1/queue":                           by("queue_status", identity.ScopeDescribe, identity.ScopeQueue),
+
+	"POST /api/v1/queue":                 by("queue_photos", identity.ScopeQueue),
+	"PATCH /api/v1/queue/{entryID}":      by("change_queue", identity.ScopeQueue),
+	"DELETE /api/v1/queue/{entryID}":     by("change_queue", identity.ScopeQueue),
+	"GET /api/v1/queue/{entryID}/photos": by("change_queue", identity.ScopeQueue),
+	"POST /api/v1/queue/{entryID}/retry": by("change_queue", identity.ScopeQueue),
+	"GET /api/v1/queue/tags":             by("change_queue", identity.ScopeQueue),
+	"POST /api/v1/queue/tags":            by("change_queue", identity.ScopeQueue),
+
 	"GET /api/v1/photos/labels":                                                    {closed: notYet},
 	"GET /api/v1/places":                                                           {closed: notYet},
 	"GET /api/v1/libraries/{libraryID}/taxonomy":                                   {closed: notYet},
@@ -99,14 +114,6 @@ var rights = map[string]right{
 	"PUT /api/v1/libraries/{libraryID}/search":                                     {closed: notYet},
 	"PUT /api/v1/libraries/{libraryID}/search/models/{spaceID}":                    {closed: notYet},
 	"POST /api/v1/libraries/{libraryID}/search/retry":                              {closed: notYet},
-	"GET /api/v1/queue":                                                            {closed: notYet},
-	"POST /api/v1/queue":                                                           {closed: notYet},
-	"PATCH /api/v1/queue/{entryID}":                                                {closed: notYet},
-	"DELETE /api/v1/queue/{entryID}":                                               {closed: notYet},
-	"GET /api/v1/queue/{entryID}/photos":                                           {closed: notYet},
-	"POST /api/v1/queue/{entryID}/retry":                                           {closed: notYet},
-	"GET /api/v1/queue/tags":                                                       {closed: notYet},
-	"POST /api/v1/queue/tags":                                                      {closed: notYet},
 	"GET /api/v1/admin/users":                                                      {closed: notYet},
 	"GET /api/v1/admin/libraries":                                                  {closed: notYet},
 	"POST /api/v1/admin/libraries":                                                 {closed: notYet},

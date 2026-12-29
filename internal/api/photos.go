@@ -165,12 +165,18 @@ func show(dependencies Dependencies, known []string, read func(request *http.Req
 // errOnlyLooks is the answer to somebody who may change no photo at all.
 var errOnlyLooks = errors.New("this person may only look at photos")
 
+// errOnlyPeople is the answer to a program that wants what is only for people.
+var errOnlyPeople = errors.New("only a person can do this, on the page of the queue")
+
 func writeListError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, err error) {
 	wrong, isInput := errors.AsType[photolist.InputError](err)
 	unavailable, isUnavailable := errors.AsType[photolist.Unavailable](err)
+	missing, isMissing := errors.AsType[missingScopes](err)
 	switch {
 	case isInput:
 		writeError(writer, request, http.StatusBadRequest, "invalid_query", wrong.Error())
+	case isMissing:
+		writeError(writer, request, http.StatusForbidden, "scope_missing", missing.Error())
 	case isUnavailable:
 		writeError(writer, request, http.StatusServiceUnavailable, "search_unavailable", unavailable.Error())
 	case errors.Is(err, photolist.ErrNotFound), errors.Is(err, queue.ErrNotFound):
@@ -181,6 +187,8 @@ func writeListError(writer http.ResponseWriter, request *http.Request, dependenc
 		writeError(writer, request, http.StatusConflict, "changed_since", changelog.ErrChangedSince.Error())
 	case errors.Is(err, errArchiveRunning):
 		writeError(writer, request, http.StatusConflict, "archive_running", "one download is still running, please wait until it has finished")
+	case errors.Is(err, errOnlyPeople):
+		writeError(writer, request, http.StatusForbidden, "not_for_programs", errOnlyPeople.Error())
 	case errors.Is(err, albums.ErrNotAllowed), errors.Is(err, errOnlyLooks):
 		writeError(writer, request, http.StatusForbidden, "not_allowed", "you may look at this, but not change it")
 	default:

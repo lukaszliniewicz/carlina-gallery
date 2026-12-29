@@ -662,3 +662,54 @@ func TestPicturesAreMadeForTheQueue(t *testing.T) {
 	f.same("the photo that has one now", f.next(worker, id, 8).Photos[0].Photo.ID == photos[0], true)
 	f.same("the other one", f.query(`SELECT concat(state, ' ', reason) FROM carlina.queue_photos WHERE asset_id = $1::uuid`, photos[1]), "failed no_picture")
 }
+
+func TestAnEntrySaysWhoWorksOnIt(t *testing.T) {
+	f := open(t)
+	f.photos(6)
+	entry := f.add(order())
+	itself := f.itself()
+	kitchen := queue.Worker{Actor: queue.Actor(f.ConnectProgram(t, f.UserID, "Kitchen")), Model: "flash"}
+	batch := f.next(kitchen, "", 4)
+	working := func() string {
+		t.Helper()
+		one, err := f.queue.Entry(t.Context(), f.UserID, entry)
+		f.must(err)
+		return fmt.Sprintf("%+v", one.Working)
+	}
+	f.same("a program", working(), "[{Model:flash Program:Kitchen Photos:4}]")
+	f.must(f.queue.GiveBack(t.Context(), kitchen, batch.Claim, 5, 2, 3))
+	f.same("a program that has given two photos back", working(), "[{Model:flash Program:Kitchen Photos:2}]")
+	f.same("the others", f.query(`SELECT string_agg(concat(number, ' ', state, ' ', not_before > now()), ', ' ORDER BY number) FROM carlina.queue_photos WHERE number IS NOT NULL`),
+		"1 claimed f, 2 waiting t, 3 waiting t, 4 claimed f")
+	f.must(f.queue.Change(t.Context(), f.owner, entry, queue.Change{Writer: &queue.Writer{Provider: "home", Model: "small"}}))
+	f.allow(true, false)
+	f.next(itself, entry, 1)
+	f.same("the gallery itself", working(), "[{Model:flash Program:Kitchen Photos:2} {Model:small Program: Photos:1}]")
+}
+
+func TestLargePicturesComeInSmallBatches(t *testing.T) {
+	f := open(t)
+	for range 3 {
+		f.AddPreview(t, f.AddPhoto(t, testsupport.Original{}), "large")
+	}
+	f.add(order(func(order *queue.Order) { order.Size = "large" }))
+	f.same("photos", len(f.next(f.worker("flash"), "", 8).Photos), queue.MaximumLarge)
+}
+
+func TestAClaimKnowsItsModel(t *testing.T) {
+	f := open(t)
+	f.photos(2)
+	entry := f.add(order())
+	batch := f.next(f.worker("flash"), "", 2)
+	stranger := queue.Worker{Actor: queue.Actor(f.SignIn(t, f.AddMember(t, "helper", "contributor")))}
+	claimed := func(worker queue.Worker) string {
+		t.Helper()
+		entry, model, err := f.queue.Claimed(t.Context(), worker, batch.Claim)
+		f.must(err)
+		return entry + " " + model
+	}
+	f.same("a claim", claimed(f.worker("")), entry+" flash")
+	f.same("a claim of somebody else", claimed(stranger), " ")
+	f.handIn(f.worker(""), batch.Claim, says(1, "A cat"), says(2, "A cat"))
+	f.same("a claim that is over", claimed(f.worker("")), entry+" flash")
+}

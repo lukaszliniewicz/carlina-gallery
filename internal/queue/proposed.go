@@ -7,17 +7,29 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/descriptions"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 )
 
-// Decide says what becomes of a name that models have proposed as a tag, for the
-// photos that have it already and for all later results. tag is the ID of a tag, or
-// nothing for the one with this name, which is made if it does not exist. With
-// ignore, the name is no tag.
-func (service *Service) Decide(ctx context.Context, actor Actor, name, tag string, ignore bool) error {
+// Decision is what becomes of a name that models have proposed as a tag.
+type Decision struct {
+	Name string
+	// Tag is the ID of a tag, or nothing for the one with this name, which is made if it
+	// does not exist.
+	Tag string
+	// Ignore says that the name is no tag.
+	Ignore bool
+	// KnownOnly leaves out libraries in which there would have to be a new tag.
+	KnownOnly bool
+}
+
+// Decide applies a decision to the photos that have the name already, and to all later
+// results.
+func (service *Service) Decide(ctx context.Context, actor Actor, decision Decision) error {
+	name, tag := decision.Name, decision.Tag
 	photos, err := service.lists.ProposedIn(ctx, actor.UserID, name)
 	if err != nil {
 		return err
@@ -27,7 +39,7 @@ func (service *Service) Decide(ctx context.Context, actor Actor, name, tag strin
 	}
 	// tags has the tag for each library, or nothing where the name is no tag.
 	tags := map[string]string{}
-	if ignore {
+	if decision.Ignore {
 		roles, err := service.lists.Libraries(ctx, actor.UserID, photos)
 		if err != nil {
 			return err
@@ -41,19 +53,26 @@ func (service *Service) Decide(ctx context.Context, actor Actor, name, tag strin
 		if tag == "" {
 			tag = name
 		}
-		if tags, err = service.changes.Tag(ctx, actor, photos, tag); err != nil {
+		if tags, err = service.changes.Tag(ctx, actor, photos, tag, decision.KnownOnly); err != nil {
 			return err
 		}
 		if len(tags) == 0 {
-			return photolist.InputError("this account cannot make new tags")
+			return photolist.InputError("there is no such tag yet, and you may not make new ones")
 		}
 	}
 	libraries, ids := []string{}, []string{}
 	for library, tag := range tags {
 		libraries, ids = append(libraries, library), append(ids, tag)
 	}
+	what := "changed"
+	if tag == name && !decision.KnownOnly {
+		what = "created"
+	}
 	// First for later results, so that none slips through in between.
 	if err := service.write(ctx, actor, func(transaction pgx.Tx) error {
+		if err := changelog.Note(ctx, transaction, actor.UserID, actor.SessionID, changelog.Tag, what, name); err != nil {
+			return err
+		}
 		_, err := transaction.Exec(ctx, `
 			INSERT INTO carlina.tag_decisions (library_id, called, tag_id)
 			SELECT library_id, lower(normalize($2, NFC)), NULLIF(given.tag, '')::uuid

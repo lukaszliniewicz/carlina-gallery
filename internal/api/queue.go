@@ -17,6 +17,7 @@ import (
 
 // Queue is what AI models are to describe.
 type Queue interface {
+	Work
 	Entries(ctx context.Context, userID string) ([]queue.Entry, error)
 	Entry(ctx context.Context, userID, id string) (queue.Entry, error)
 	Forecast(ctx context.Context, userID string, order queue.Order) (queue.Forecast, error)
@@ -25,7 +26,7 @@ type Queue interface {
 	Retry(ctx context.Context, actor queue.Actor, id string) (photos int, err error)
 	Remove(ctx context.Context, actor queue.Actor, id string, discard bool) error
 	Results(ctx context.Context, userID, id, state, after string) (queue.Results, error)
-	Decide(ctx context.Context, actor queue.Actor, name, tag string, ignore bool) error
+	Decide(ctx context.Context, actor queue.Actor, decision queue.Decision) error
 	TryAgain(ctx context.Context, provider string) error
 }
 
@@ -37,16 +38,27 @@ func registerQueueRoutes(mux *routes, dependencies Dependencies) {
 			if err != nil {
 				return nil, err
 			}
+			if !isFor(person.Session, identity.ScopeQueue) {
+				return map[string]any{"entries": openWork(known, person.User.ID)}, nil
+			}
 			writers, err := writersFor(request.Context(), dependencies, person)
 			return map[string]any{"entries": known, "writers": writers}, err
 		}))
 	mux.HandleFunc("GET /api/v1/queue/{entryID}/photos", showQueue(dependencies, []string{"state", "after"},
 		func(request *http.Request, person describer, values url.Values) (any, error) {
+			if !isFor(person.Session, identity.ScopeView) {
+				return nil, missingScopes{identity.ScopeView}
+			}
 			return entries.Results(request.Context(), person.User.ID, request.PathValue("entryID"), values.Get("state"), values.Get("after"))
 		}))
 	mux.HandleFunc("GET /api/v1/queue/tags", showQueue(dependencies, nil,
 		func(request *http.Request, person describer, _ url.Values) (any, error) {
 			proposed, err := dependencies.Photos.Proposed(request.Context(), person.User.ID)
+			if !isFor(person.Session, identity.ScopeView) {
+				for index := range proposed {
+					proposed[index].Samples = []photolist.Photo{}
+				}
+			}
 			return map[string]any{"tags": proposed}, err
 		}))
 
@@ -58,7 +70,11 @@ func registerQueueRoutes(mux *routes, dependencies Dependencies) {
 			Expected *int `json:"expected"`
 		}) (any, error) {
 			if body.Expected == nil {
-				return entries.Forecast(request.Context(), person.User.ID, body.Order)
+				forecast, err := entries.Forecast(request.Context(), person.User.ID, body.Order)
+				if !isFor(person.Session, identity.ScopeView) {
+					forecast.Samples = []photolist.Photo{}
+				}
+				return forecast, err
 			}
 			if err := checkWriter(ctx, dependencies, body.Writer); err != nil {
 				return nil, err
@@ -109,6 +125,9 @@ func registerQueueRoutes(mux *routes, dependencies Dependencies) {
 			if results != "keep" && results != "discard" {
 				return nil, photolist.InputError(`say what becomes of the results, with "keep" or "discard"`)
 			}
+			if results == "discard" && person.Program != nil {
+				return nil, errOnlyPeople // nobody could take it back
+			}
 			return nil, entries.Remove(ctx, person.actor, request.PathValue("entryID"), results == "discard")
 		}))
 	mux.HandleFunc("POST /api/v1/queue/{entryID}/retry", changeQueue(dependencies,
@@ -127,14 +146,42 @@ func registerQueueRoutes(mux *routes, dependencies Dependencies) {
 			var known struct {
 				Tag string `json:"tag"`
 			}
+			decision := queue.Decision{Name: body.Name, KnownOnly: !isFor(person.Session, identity.ScopeTagList)}
 			switch as := string(body.As); {
-			case as == `"new"`, as == `"ignore"`:
-				return nil, entries.Decide(ctx, person.actor, body.Name, "", as == `"ignore"`)
+			case as == `"new"`:
+			case as == `"ignore"`:
+				decision.Ignore = true
 			case json.Unmarshal(body.As, &known) == nil && known.Tag != "":
-				return nil, entries.Decide(ctx, person.actor, body.Name, known.Tag, false)
+				decision.Tag = known.Tag
+			default:
+				return nil, photolist.InputError(`a name becomes "new", "ignore", or a tag with its ID`)
 			}
-			return nil, photolist.InputError(`a name becomes "new", "ignore", or a tag with its ID`)
+			return nil, entries.Decide(ctx, person.actor, decision)
 		}))
+}
+
+// openEntry is what a program sees of an entry that it only works for.
+type openEntry struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	State       string `json:"state"`
+	Photos      int    `json:"photos"`
+	Done        int    `json:"done"`
+	Skipped     int    `json:"skipped"`
+	Failed      int    `json:"failed"`
+	Trial       *int   `json:"trial,omitempty"`
+	MinutesLeft *int   `json:"minutes_left,omitempty"`
+}
+
+// openWork are the entries that the programs of a person can work for.
+func openWork(entries []queue.Entry, userID string) []openEntry {
+	open := []openEntry{}
+	for _, entry := range entries {
+		if entry.By.ID == userID && entry.Writer == (queue.Writer{}) {
+			open = append(open, openEntry{entry.ID, entry.Name, entry.State, entry.Photos, entry.Done, entry.Skipped, entry.Failed, entry.Trial, entry.MinutesLeft})
+		}
+	}
+	return open
 }
 
 // describer is somebody who may have photos described.

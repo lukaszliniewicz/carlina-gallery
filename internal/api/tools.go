@@ -32,6 +32,12 @@ var tools = map[string]func(*visit, *mcp.Server, string){
 	"change_photos":   offerTool(changes, "Changes up to 10,000 photos in the same way. It goes on if you stop waiting. undo_change takes it back.", applyChange),
 	"undo_change":     offerTool(changes, "Takes back one of your own changes, or lists them. What somebody has changed again since then stays.", undoChange),
 	"change_album":    offerTool(changes, "Makes, changes, arranges or deletes an album. change_photos puts photos into one. undo_change takes each change back.", editAlbum),
+	"next_photos":     offerTool(works, "Gives you photos to describe, and says how. You hand in the results with submit_results.", nextPhotos),
+	"submit_results":  offerTool(worksAgain, "Stores what you have seen in the photos of a claim, and gives you the next ones.", submitResults),
+	"keep_photos":     offerTool(worksAgain, "Keeps the photos of a claim for longer, or gives them back.", keepPhotos),
+	"queue_status":    offerTool(looks, "Shows the queue of photos that wait for descriptions, and how far each entry is.", queueStatus),
+	"queue_photos":    offerTool(changes, "Has photos described by an AI model. Without expected, it only counts them and shows some.", queuePhotos),
+	"change_queue":    offerTool(changes, "Changes, pauses or removes an entry of the queue, shows its results, and decides about tags that models have proposed.", changeEntry),
 }
 
 const (

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
@@ -124,6 +125,9 @@ func (service *Service) Add(ctx context.Context, actor Actor, order Order, expec
 			FROM carlina.queue_entries WHERE user_id = @person AND removed_at IS NULL
 			RETURNING entry_id::text`, arguments).Scan(&id); err != nil {
 			return fmt.Errorf("add an entry to the queue: %w", err)
+		}
+		if err := changelog.Note(ctx, transaction, actor.UserID, actor.SessionID, changelog.Description, "created", order.Name); err != nil {
+			return err
 		}
 		arguments["entry"] = id
 		var found, waiting int

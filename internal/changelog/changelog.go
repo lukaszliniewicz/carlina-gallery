@@ -46,8 +46,10 @@ type Actor struct {
 
 // Kinds of things that an entry is about.
 const (
-	Photos = "photos"
-	Album  = "album"
+	Photos      = "photos"
+	Album       = "album"
+	Tag         = "tag"
+	Description = "description"
 )
 
 // Entry is a change with its way back.
@@ -110,6 +112,18 @@ func Write(ctx context.Context, transaction pgx.Tx, actor Actor, entry Entry) er
 			return []any{entry.ID, step.Photos, step.LeftAs, step.Change}, nil
 		})); err != nil {
 		return fmt.Errorf("log how to take a change back: %w", err)
+	}
+	return nil
+}
+
+// Note writes down what a program has "created", "changed" or "deleted" where there is
+// no way back. For the session of a browser it does nothing.
+func Note(ctx context.Context, transaction pgx.Tx, userID, sessionID, about, what, name string) error {
+	if _, err := transaction.Exec(ctx, `
+		INSERT INTO carlina.change_log (session_id, user_id, about, change, photos, sample)
+		SELECT session_id, $2::uuid, $3, jsonb_build_object('what', $4::text, 'name', $5::text), 0, '{}' FROM carlina.programs WHERE session_id = $1::uuid`,
+		sessionID, userID, about, what, name); err != nil {
+		return fmt.Errorf("log a change: %w", err)
 	}
 	return nil
 }

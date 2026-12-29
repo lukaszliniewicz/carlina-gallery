@@ -49,6 +49,9 @@ func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
 	if album == nil {
 		t.Fatalf("an album: %d %s", answer.Code, answer.Body)
 	}
+	testsupport.Exec(t, gallery.pool, `
+		INSERT INTO carlina.photo_descriptions (asset_id, revision_id, detail, text, tag_ids, proposed, model, shown)
+		SELECT asset_id, current_revision_id, 'tags', '', '{}', '{kite,ship}', 'flash', TRUE FROM carlina.assets WHERE asset_id = $1::uuid`, photo)
 	bodies := map[string][2]string{
 		"POST /api/v1/photos/changes":          {`{"photos":["` + photo + `"],"change":{"rating":4}}`, `{"photos":["` + photo + `"],"change":{"rating":3}}`},
 		"POST /api/v1/albums":                  {`{"name":"New"}`, `{"name":"Another"}`},
@@ -56,17 +59,29 @@ func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
 		"POST /api/v1/albums/{albumID}/order":  {`{"photos":["` + photo + `"]}`, `{"photos":["` + gallery.inFolder.AssetID + `"]}`},
 		"DELETE /api/v1/albums/{albumID}":      {},
 		"POST /api/v1/changes/{changeID}/undo": {}, // it is noted beside the change
+		"POST /api/v1/queue":                   {orderOf("Mine", nil, 2), orderOf("Its", nil, 2)},
+		"PATCH /api/v1/queue/{entryID}":        {`{"state":"paused"}`, `{"state":"running"}`},
+		"POST /api/v1/queue/{entryID}/retry":   {`{}`, `{}`},
+		"DELETE /api/v1/queue/{entryID}":       {},
+		"POST /api/v1/queue/tags":              {`{"name":"kite","as":"ignore"}`, `{"name":"ship","as":"new"}`},
 	}
-	changesNothing := []string{"/mcp", "POST /api/v1/photos/summary", "POST /api/v1/photos/archive", "POST /api/v1/previews/requests"}
+	changesNothing := []string{"/mcp", "POST /api/v1/photos/summary", "POST /api/v1/photos/archive", "POST /api/v1/previews/requests",
+		// What a model has seen says itself where it comes from, and the queue counts it.
+		"POST /api/v1/queue/claims", "PATCH /api/v1/queue/claims/{claimID}", "POST /api/v1/queue/claims/{claimID}/results"}
 	for pattern, right := range rights {
 		if _, known := bodies[pattern]; right.closed == "" && !strings.HasPrefix(pattern, "GET ") && !known && !slices.Contains(changesNothing, pattern) {
 			t.Errorf("%s: does it change something, and does the log know?", pattern)
 		}
 	}
 	gallery.send("", http.MethodPost, "/api/v1/photos/changes", `{"photos":["`+photo+`","`+gallery.inFolder.AssetID+`"],"change":{"add_to_album":"`+album[1]+`"}}`)
-	for _, pattern := range []string{"POST /api/v1/photos/changes", "POST /api/v1/albums", "PATCH /api/v1/albums/{albumID}", "POST /api/v1/albums/{albumID}/order", "DELETE /api/v1/albums/{albumID}"} {
+	queued := gallery.describe(t, "Hel", nil, 2)
+	for _, pattern := range []string{"POST /api/v1/photos/changes", "POST /api/v1/albums", "PATCH /api/v1/albums/{albumID}", "POST /api/v1/albums/{albumID}/order", "DELETE /api/v1/albums/{albumID}",
+		"POST /api/v1/queue", "PATCH /api/v1/queue/{entryID}", "POST /api/v1/queue/{entryID}/retry", "DELETE /api/v1/queue/{entryID}", "POST /api/v1/queue/tags"} {
 		method, address, _ := strings.Cut(pattern, " ")
 		address = strings.Replace(address, "{albumID}", album[1], 1)
+		if address = strings.Replace(address, "{entryID}", queued, 1); pattern == "DELETE /api/v1/queue/{entryID}" {
+			address += "?results=keep"
+		}
 		before := len(gallery.changes(t, ""))
 		if method != http.MethodDelete {
 			if response := gallery.send("", method, address, bodies[pattern][0]); response.Code/100 != 2 || len(gallery.changes(t, "")) != before {
@@ -77,21 +92,24 @@ func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
 			t.Errorf("%s by a program: %d %s, %d entries more", pattern, response.Code, response.Body, len(gallery.changes(t, ""))-before)
 		}
 	}
+	var said []string
+	for _, change := range gallery.changes(t, "")[:5] {
+		said = append(said, change.About+" "+string(change.Change)+" "+change.Undo)
+	}
+	if want := []string{
+		`tag {"name":"ship","what":"created"} impossible`, `description {"name":"Hel","what":"deleted"} impossible`,
+		`description {"name":"Hel","what":"changed"} impossible`, `description {"name":"Hel","what":"changed"} impossible`,
+		`description {"name":"Its","what":"created"} impossible`,
+	}; !slices.Equal(said, want) {
+		t.Errorf("the log says %q, want %q", said, want)
+	}
 }
 
 func TestALogBelongsToOnePerson(t *testing.T) {
 	gallery := newRealGallery(t, identity.ScopeView, identity.ScopeOrganise)
 	photo := gallery.own.AssetID
-	connected := func(scopes string) string {
-		t.Helper()
-		var program struct{ Key string }
-		response := gallery.send("", http.MethodPost, "/api/v1/account/programs", `{"name":"Another","scopes":[`+scopes+`],"days":30}`)
-		if err := json.Unmarshal(response.Body.Bytes(), &program); err != nil || program.Key == "" {
-			t.Fatalf("connect: %d %s", response.Code, response.Body)
-		}
-		return program.Key
-	}
-	other, looker := connected(`"organise","correct","files"`), connected(`"view"`)
+	_, other := gallery.connect(t, "Another", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles)
+	_, looker := gallery.connect(t, "Another", identity.ScopeView)
 	change := func(key, change string) string {
 		t.Helper()
 		var result struct{ ID string }
