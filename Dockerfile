@@ -61,9 +61,11 @@ RUN tar --extract --no-same-owner --strip-components=1 --file libvips.tar.xz \
     && ninja -C build \
     && meson install -C build --no-rebuild \
     && ldconfig
-COPY scripts/vipsheader-fields.c scripts/libraw-capabilities.cpp ./helpers/
+COPY scripts/vipsheader-fields.c scripts/pictures.c scripts/libraw-capabilities.cpp ./helpers/
 RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic helpers/vipsheader-fields.c \
       -o /usr/local/bin/carlina-vipsheader-fields $(pkg-config --cflags --libs vips) \
+    && gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic helpers/pictures.c \
+      -o /usr/local/bin/carlina-pictures $(pkg-config --cflags --libs vips) \
     && g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic helpers/libraw-capabilities.cpp \
       -o /usr/local/bin/carlina-libraw-capabilities $(pkg-config --cflags --libs libraw_r) \
     && mkdir -p /out/lib /out/bin /out/share \
@@ -72,6 +74,26 @@ RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic helpers/vipsheader-fields.c
     && cp --no-dereference /usr/local/lib/lib*.so.* /out/lib/ \
     && cp /usr/local/bin/vips /usr/local/bin/vipsheader /usr/local/bin/carlina-* /out/bin/ \
     && strip --strip-unneeded /out/lib/*.so.* /out/bin/*
+
+# Finds the faces in photos with YuNet, a model from the collection of OpenCV.
+# Microsoft's current builds of ONNX Runtime send reports to Microsoft unless they
+# are told not to. That of Debian has no code for a network.
+FROM debian:${DEBIAN}-slim AS faces
+RUN apt-get update && apt-get install --no-install-recommends --yes gcc libc6-dev libonnxruntime-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+ARG OPENCV_ZOO=26cc381e4d2594bb9f47a26eb8fd96c94a13660d
+ADD --checksum=sha256:ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0 \
+  https://media.githubusercontent.com/media/opencv/opencv_zoo/${OPENCV_ZOO}/models/face_detection_yunet/face_detection_yunet_2026may.onnx yunet.onnx
+ADD --checksum=sha256:c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958 \
+  https://raw.githubusercontent.com/opencv/opencv_zoo/${OPENCV_ZOO}/models/face_detection_yunet/LICENSE yunet-licence
+COPY scripts/faces.c ./
+RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic faces.c -o carlina-faces \
+      -I/usr/include/onnxruntime -lonnxruntime -lm \
+    && install -D --strip --target-directory=/out/bin carlina-faces \
+    && install -D --mode=0644 yunet.onnx /out/share/carlina-gallery/yunet.onnx \
+    && install -D --mode=0644 yunet-licence /out/share/licences/yunet/LICENSE \
+    && install -D --mode=0644 /usr/share/doc/libonnxruntime1.21/copyright /out/share/licences/onnxruntime/LICENSE
 
 FROM --platform=$BUILDPLATFORM node:24.24.0-${DEBIAN}-slim AS web
 ARG REVISION=development
@@ -114,14 +136,16 @@ RUN apt-get update && apt-get install --no-install-recommends --yes \
       ca-certificates icc-profiles-free \
       libarchive13t64 libbrotli1 libexif12 libexpat1 libglib2.0-0t64 libgomp1 \
       libheif1 libheif-plugin-aomenc libheif-plugin-dav1d libheif-plugin-libde265 \
-      libhwy1t64 libjpeg62-turbo liblcms2-2 libpng16-16t64 libtiff6 \
+      libhwy1t64 libjpeg62-turbo liblcms2-2 libonnxruntime1.21 libpng16-16t64 libtiff6 \
       libwebp7 libwebpdemux2 libwebpmux3 rsync zlib1g \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=libvips /out/ /usr/local/
+COPY --from=faces /out/ /usr/local/
 RUN ldconfig \
     && vips --vips-version \
     && carlina-libraw-capabilities > /dev/null \
     && carlina-vipsheader-fields --inspection-contract > /dev/null \
+    && carlina-faces find /usr/local/share/carlina-gallery/yunet.onnx 0.6 < /dev/null 2> /dev/null \
     && useradd --uid 1000 --user-group --no-create-home --home-dir /data gallery \
     && install --directory --owner=gallery --group=gallery --mode=0750 /data
 

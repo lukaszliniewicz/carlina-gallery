@@ -42,6 +42,10 @@ type InspectionOptions struct {
 	MaximumDimension          int
 	MaximumBands              int
 	TemporaryRoot             string
+	// PicturesCommand and ICCProfile are those of the Renderer, for photos with
+	// KeepPixels.
+	PicturesCommand string
+	ICCProfile      string
 }
 
 // InspectionSource is one immutable object stream and the catalog facts it
@@ -51,6 +55,9 @@ type InspectionSource struct {
 	Bytes  int64
 	SHA256 string
 	Format imageformat.Format
+	// KeepPixels saves work if Then looks for faces: these and the previews are then
+	// made from the pixels that were decoded for the check of the file.
+	KeepPixels bool
 	// Then, if it is set, gets the original of a photo that can be read. Its copy
 	// on this machine is gone afterwards, so whatever else needs the original has
 	// to be made now, or it is fetched again.
@@ -147,6 +154,13 @@ func newVIPSInspector(options InspectionOptions, runner commandRunner) (*VIPSIns
 	if options.MaximumBands < 1 || options.MaximumBands > 64 {
 		return nil, fmt.Errorf("inspection band limit must be between 1 and 64")
 	}
+	if options.PicturesCommand != "" {
+		profile, report := resolveICCProfile(options.ICCProfile)
+		if report.Status != "ok" {
+			return nil, fmt.Errorf("sRGB profile is unavailable or invalid")
+		}
+		options.ICCProfile = profile
+	}
 	if runner == nil {
 		return nil, fmt.Errorf("inspection command runner is required")
 	}
@@ -225,7 +239,13 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 		return Inspection{}, inspectFailure("media.multiframe_unsupported", "multi-frame media is not supported yet", false)
 	}
 
-	if err := inspector.forceDecode(ctx, inputSpec); err != nil {
+	var decoded *decodedOriginal
+	command, arguments := inspector.options.VIPSCommand, []string{"avg", inputSpec}
+	if source.KeepPixels {
+		decoded = decodeInto(directory)
+		command, arguments = inspector.options.PicturesCommand, decoded.arguments(inspector.options.ICCProfile, inputSpec)
+	}
+	if err := inspector.decode(ctx, command, arguments...); err != nil {
 		return Inspection{}, err
 	}
 
@@ -285,7 +305,7 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 		defer copied.Close()
 		source.Then(Original{
 			Reader: copied, Bytes: source.Bytes, SHA256: source.SHA256, Width: displayWidth, Height: displayHeight,
-			Format: source.Format, verified: inputPath,
+			Format: source.Format, verified: inputPath, decoded: decoded,
 		})
 	}
 	return inspection, nil
@@ -348,9 +368,9 @@ func copyVerifiedSource(ctx context.Context, path string, source InspectionSourc
 	return nil
 }
 
-func (inspector *VIPSInspector) forceDecode(ctx context.Context, path string) error {
-	output, err := inspector.runner.Run(ctx, inspector.options.VIPSCommand,
-		"avg", path)
+// decode runs something that needs every pixel, so that a damaged photo is found.
+func (inspector *VIPSInspector) decode(ctx context.Context, command string, arguments ...string) error {
+	output, err := inspector.runner.Run(ctx, command, arguments...)
 	if err == nil {
 		return nil
 	}

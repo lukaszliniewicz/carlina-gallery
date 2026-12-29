@@ -82,7 +82,7 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 	}
 	root := t.TempDir()
 	renderer, err := NewRenderer(RendererOptions{
-		VIPSCommand: vips, ICCProfile: os.Getenv("CARLINA_PREVIEW_TEST_ICC_PROFILE"), TemporaryRoot: root,
+		VIPSCommand: vips, PicturesCommand: "carlina-pictures", ICCProfile: os.Getenv("CARLINA_PREVIEW_TEST_ICC_PROFILE"), TemporaryRoot: root,
 	})
 	if err != nil {
 		t.Fatal(err)

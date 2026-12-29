@@ -21,6 +21,11 @@ type RendererOptions struct {
 	MaximumSourceBytes int64
 	MaximumOutputBytes int64
 	TemporaryRoot      string
+	// PicturesCommand is scripts/pictures.c, and FacesCommand scripts/faces.c with the
+	// model in the file FaceModel.
+	PicturesCommand string
+	FacesCommand    string
+	FaceModel       string
 }
 
 // Original is the file of a photo that has been inspected. Width and Height are
@@ -35,6 +40,8 @@ type Original struct {
 	// verified is the path of the file in Reader if this package has checked it
 	// already. It then needs no further copy.
 	verified string
+	// decoded has the pixels of the file in Reader, if they were kept.
+	decoded *decodedOriginal
 }
 
 // RenderError is safe to persist in a durable job. It never contains a
@@ -69,6 +76,7 @@ type Renderer struct {
 	runner         commandRunner
 	deepZoomRunner deepZoomCommandRunner
 	profile        []byte
+	detector       faceDetector
 }
 
 func NewRenderer(options RendererOptions) (*Renderer, error) {
@@ -121,6 +129,7 @@ func newRenderer(options RendererOptions, runner commandRunner) (*Renderer, erro
 	}
 	return &Renderer{
 		options: options, runner: runner, deepZoomRunner: deepZoomRunner, profile: profile,
+		detector: newFaceProgram(options.FacesCommand, options.FaceModel),
 	}, nil
 }
 

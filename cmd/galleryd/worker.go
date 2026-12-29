@@ -153,7 +153,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	maximumJobs := flags.Int("max-jobs", 1, "maximum currently queued jobs to consume")
 	workerID := flags.String("worker-id", defaultWorkerID(), "durable lease owner identity")
 	jobTimeout := flags.Duration("job-timeout", 15*time.Minute, "maximum time for one inspection or preview operation")
-	var tools media.Tools
+	tools := media.Tools{Pictures: "carlina-pictures", Faces: "carlina-faces", FaceModel: "/usr/local/share/carlina-gallery/yunet.onnx"}
 	flags.StringVar(&tools.VIPS, "vips-command", "vips", "name or path of libvips")
 	flags.StringVar(&tools.VIPSHeader, "vipsheader-command", "carlina-vipsheader-fields", "name or path of the helper that describes images")
 	flags.StringVar(&tools.LibRaw, "libraw-capabilities-command", "carlina-libraw-capabilities", "name or path of the helper that describes RAW photos")
@@ -235,6 +235,8 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		VIPSCommand:               tools.VIPS,
 		RawCaptureMetadataCommand: tools.LibRaw,
 		VIPSHeaderCommand:         tools.VIPSHeader,
+		PicturesCommand:           tools.Pictures,
+		ICCProfile:                tools.ICCProfile,
 		VIPSConcurrency:           imageToolThreads,
 		MaximumBytes:              maximumImageBytes,
 		MaximumPixels:             maximumImagePixels,
@@ -247,6 +249,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		VIPSCommand: tools.VIPS, ICCProfile: tools.ICCProfile,
 		VIPSConcurrency:    imageToolThreads,
 		MaximumSourceBytes: maximumImageBytes, MaximumOutputBytes: maximumPreviewBytes,
+		PicturesCommand: tools.Pictures, FacesCommand: tools.Faces, FaceModel: tools.FaceModel,
 	})
 	if err != nil {
 		return err
