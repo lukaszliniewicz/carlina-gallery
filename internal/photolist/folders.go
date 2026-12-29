@@ -134,8 +134,16 @@ func (repository *Repository) Folder(ctx context.Context, userID, id string) (Fo
 			SELECT folder_id::text, path, source.library_id::text, CASE WHEN EXISTS (
 				SELECT FROM carlina.library_memberships AS membership JOIN carlina.users AS person USING (user_id)
 				WHERE membership.library_id = source.library_id AND membership.user_id = $3::uuid AND membership.state = 'active'
-				  AND membership.role IN ('owner', 'manager')
-				  AND CASE source.kind WHEN 'nextcloud_dav' THEN source.created_by = person.user_id ELSE person.system_role = 'admin' END
+				  AND membership.role IN ('owner', 'manager') AND source.state = 'active'
+				  -- as in Repository.authorizeSelection
+				  AND CASE source.kind WHEN 'nextcloud_dav' THEN EXISTS (
+					SELECT FROM carlina.source_grants AS source_grant
+					JOIN carlina.connector_accounts AS account USING (connector_account_id)
+					JOIN carlina.connector_credentials AS credential USING (connector_account_id)
+					WHERE source_grant.source_grant_id = source.nextcloud_source_grant_id AND source_grant.state = 'active'
+					  AND account.user_id = person.user_id AND account.state = 'active'
+					  AND credential.secret_kind = 'app_password' AND credential.state = 'active'
+				  ) ELSE person.system_role = 'admin' END
 			) THEN source.source_binding_id::text ELSE '' END, source.source_binding_id::text
 			FROM above JOIN carlina.source_bindings AS source USING (source_binding_id)
 			ORDER BY length(path)`, id, search.sources(), userID)
