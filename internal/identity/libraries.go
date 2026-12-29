@@ -73,6 +73,9 @@ func (repository *Repository) RenameLibrary(ctx context.Context, session Session
 		return ErrInvalidInput
 	}
 	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		if err := repository.holdSession(ctx, transaction, session); err != nil {
+			return err
+		}
 		if err := freeLibraryName(ctx, transaction, libraryID, name); err != nil {
 			return err
 		}
