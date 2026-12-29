@@ -1,5 +1,5 @@
 import type { Text } from './en';
-import { many, number, photos as count } from './pl-count';
+import { faces, many, number, photos as count } from './pl-count';
 import { polishSettingsTexts } from './pl-settings';
 
 /**
@@ -38,6 +38,7 @@ export const pl: Text = {
     photos: 'Zdjęcia',
     favourites: 'Ulubione',
     albums: 'Albumy',
+    people: 'Osoby',
     folders: 'Foldery',
     places: 'Miejsca',
     trash: 'Kosz'
@@ -157,7 +158,7 @@ export const pl: Text = {
     createLibrary: 'Utwórz bibliotekę',
     creatingLibrary: 'Tworzenie biblioteki…',
     libraryProblem: 'Nie udało się utworzyć biblioteki. Spróbuj ponownie.',
-    libraryTaken: 'Istnieje już biblioteka. Przyznaj sobie do niej dostęp w ustawieniach, na stronie „Osoby”.',
+    libraryTaken: 'Istnieje już biblioteka. Przyznaj sobie do niej dostęp w ustawieniach, na stronie „Konta”.',
     noLibrary: 'Nie masz jeszcze żadnej biblioteki',
     noLibraryHelp: 'Poproś o dostęp osobę, która prowadzi tę galerię.'
   },
@@ -186,7 +187,7 @@ export const pl: Text = {
     library: 'Biblioteka',
     tags: 'Tagi',
     descriptions: 'Opisy',
-    people: 'Osoby',
+    accounts: 'Konta',
     ai: 'Dostawcy AI',
     nextcloud: 'Nextcloud',
     map: 'Mapa',
@@ -415,7 +416,7 @@ export const pl: Text = {
     ignoreOf: (tag) => `Pomiń: ${tag}`
   },
 
-  people: {
+  accounts: {
     saved: (person) => `Zapisano. ${person} ma odtąd takie uprawnienia.`,
     add: 'Dodaj osobę',
     name: 'Imię',
@@ -566,6 +567,57 @@ export const pl: Text = {
       signed_out: 'Zaloguj się ponownie, aby go przesłać.',
       unknown: 'Coś poszło nie tak po drodze.'
     }
+  },
+
+  people: {
+    none: 'Nikogo jeszcze nie znaleziono',
+    noneHelp: 'Galeria szuka twarzy, gdy przyjmuje zdjęcia. Osoby pojawią się tutaj, gdy znajdzie tę samą twarz kilka razy.',
+    unnamed: 'Bez imienia',
+    who: 'Kto to jest?',
+    nameThem: 'Nadaj imiona',
+    nameThis: (photos) => `Ktoś bez imienia, ${photos}. Kto to jest?`,
+    name: 'Imię',
+    face: (number) => `Twarz ${number}`,
+    takeOut: 'Jeśli któraś z nich to ktoś inny, kliknij ją.',
+    skip: 'Pomiń',
+    hide: 'Ukryj',
+    hideLong: 'Nie pokazuj na stronie ze wszystkimi osobami',
+    isHidden: 'Nie ma na stronie ze wszystkimi osobami',
+    hiddenOnes: 'Ukryte',
+    showHidden: (people) => `Pokaż ukryte osoby (${number(people)})`,
+    small: (groups) => `Pokaż jeszcze te, które mają tylko jedną lub dwie twarze (${number(groups)})`,
+    more: 'Pokaż więcej',
+    same: 'Czy to ta sama osoba?',
+    yes: 'Tak',
+    no: 'Nie',
+    later: 'Później',
+    edit: 'Zmień imię',
+    sameName: (name) => `Takie imię już jest: ${name}. Jeśli to ta sama osoba, wszystkie zdjęcia będą razem.`,
+    join: 'Ta sama osoba',
+    back: 'Wszystkie osoby',
+    backTo: (name) => `Wróć: ${name}`,
+    gone: 'Nikogo już tu nie ma',
+    goneHelp: 'Ktoś mógł połączyć te zdjęcia z innymi albo nie masz do nich dostępu.',
+    noPhotos: 'Brak zdjęć',
+    noPhotosHelp: 'Wszystkie są w koszu albo ktoś zaznaczył, że jest na nich inna osoba.',
+    check: (some) => `Sprawdź ${faces(some)}`,
+    isThis: (name) => `Czy to ${name}?`,
+    clickWrong: 'Kliknij te, na których jest ktoś inny. Najmniej pewne są na początku.',
+    verdict: (right, wrong, name) => (!wrong ? (right === 1 ? `To ${name}` : `Wszystkie ${right} to ${name}`) : !right ? `To nie ${name}` : `${wrong} to nie ${name}, ${right} tak`),
+    left: (some) => `Potem jeszcze ${faces(some)}`,
+    allChecked: 'Wszystkie twarze są sprawdzone',
+    toPhotos: (name) => `Zobacz zdjęcia: ${name}`,
+    not: (name) => `To nie ${name}`,
+    useFace: 'Pokazuj tę twarz dla tej osoby',
+
+    named: (name) => `Nadano imię: ${name}`,
+    joined: (name) => `Wszystkie zdjęcia są teraz razem: ${name}`,
+    apart: 'Pozostają osobno.',
+    hid: 'Nie widać już tutaj tej osoby.',
+    notIn: (photos, name) => `To nie ${name}: ${photos}`,
+    newCover: 'Ta twarz oznacza teraz tę osobę.',
+    checked: (some, name) => `${name}: sprawdzono ${faces(some)}`,
+    changedSince: 'Od tego czasu zmieniło się coś jeszcze, więc nie można tego cofnąć.'
   },
 
   search: {

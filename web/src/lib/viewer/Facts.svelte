@@ -1,5 +1,9 @@
 <!-- What is known about a photo. The list already knows some of it, so that is there at once. -->
 <script lang="ts">
+  import { personOf, sort, type Group } from '../people/api';
+  import { make } from '../people/doing';
+  import FacePicture from '../people/FacePicture.svelte';
+  import Naming from '../people/Naming.svelte';
   import { detailsOf, type Details, type Photo } from '../photos/api';
   import type { Question } from '../photos/Asking.svelte';
   import type { Change } from '../photos/changes';
@@ -9,6 +13,7 @@
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
+  import { message } from '../ui/message.svelte';
   import Seen from './Seen.svelte';
 
   let { photo, changes, readonly, onask, onchange }: {
@@ -31,6 +36,12 @@
   const library = $derived(memberships.length > 1 ? memberships.find(({ library_id }) => library_id === photo.library) : undefined);
   const settings = $derived(details?.camera ? cameraSettings(details.camera) : '');
 
+  /** Another number means that somebody here has got a name or lost one. */
+  let names = $state(0);
+  let naming = $state.raw<Group>();
+  const mayName = $derived(!readonly && session.mayChange(photo.library));
+  const ask = (id: string) => personOf(id).then((group) => (naming = group), () => message.say(t.common.loadProblem));
+
   /** A caption while somebody writes it. It belongs to one photo, so it does not move on to the next. */
   let draft = $state<{ id: string; text: string }>();
 
@@ -44,6 +55,7 @@
   $effect(() => {
     const { id } = photo;
     void changes;
+    void names;
     const under = new AbortController();
     problem = false;
     // Nobody reads the details of photos that only pass by.
@@ -119,6 +131,29 @@
         <dd><a href={alike('library', library.library_id)}>{library.library_name}</a></dd>
       </div>
     {/if}
+    {#if details?.faces?.length}
+      <div>
+        <dt><Icon name="people" /><span class="sr-only">{t.pages.people}</span></dt>
+        <dd>
+          <ul>
+            {#each details.faces as { face, person } (face.id)}
+              <li>
+                <span class="face"><FacePicture {face} /></span>
+                {#if person.name}
+                  <a href="/people/{person.id}">{person.name}</a>
+                  {#if mayName}
+                    <button
+                      class="not" type="button" aria-label={t.people.not(person.name)} title={t.people.not(person.name)}
+                      onclick={() => make(() => sort(person.id, { are_not: [face.id] }), t.people.notIn(t.photos.count(1), person.name), () => names++)}
+                    ><Icon name="close" /></button>
+                  {/if}
+                {:else if mayName}<button type="button" onclick={() => ask(person.id)}>{t.people.who}</button>{/if}
+              </li>
+            {/each}
+          </ul>
+        </dd>
+      </div>
+    {/if}
     {#if details?.albums.length}
       <div>
         <dt><Icon name="album" /><span class="sr-only">{t.photo.albums}</span></dt>
@@ -170,6 +205,7 @@
   {#if details?.description}<Seen {photo} description={details.description.text} {readonly} />{/if}
   {#if problem}<p class="form-message error" role="alert">{t.common.loadProblem}</p>{/if}
 </aside>
+{#if naming}<Naming groups={[naming]} onchange={() => names++} onclose={() => (naming = undefined)} />{/if}
 
 <style>
   aside {
@@ -242,6 +278,46 @@
   dd.fix {
     grid-row: 1;
     grid-column: 3;
+  }
+
+  ul {
+    display: grid;
+    margin: -8px 0;
+    padding: 0;
+    gap: 4px;
+    list-style: none;
+  }
+
+  li {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    gap: 10px;
+  }
+
+  li a {
+    overflow-wrap: anywhere;
+  }
+
+  li button {
+    min-height: 44px;
+    color: var(--thistle);
+  }
+
+  .face {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    overflow: hidden;
+    border-radius: 50%;
+  }
+
+  li .not {
+    display: grid;
+    width: 44px;
+    margin-left: auto;
+    color: var(--quiet);
+    place-items: center;
   }
 
   .stars {

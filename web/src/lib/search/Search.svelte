@@ -23,7 +23,9 @@
   const wanted = $derived(text.trim());
   // Labels are added to the photos that are on the page. From any other page, the search is in all photos.
   const here = $derived(['/', '/favourites'].includes(page.url.pathname) ? page.url.pathname : '/');
-  const present = $derived(here === page.url.pathname ? conditionsIn(page.url.search) : []);
+  // The page of a person has only their photos, so the search goes on with these.
+  const about = $derived(/^\/people\/([^/]+)$/.exec(page.url.pathname)?.[1]);
+  const present = $derived<Condition[]>(about ? [['person', about]] : here === page.url.pathname ? conditionsIn(page.url.search) : []);
   const collecting = $derived(page.url.searchParams.get('for'));
   const more = (condition: Condition) => () => addressOf(here, [...present.filter((other) => String(other) !== String(condition)), condition], collecting);
 
@@ -39,7 +41,7 @@
       const { kind, label, photos, condition } = suggestion;
       if (kind === 'album') return collecting ? [] : [{ key: `album ${condition.album}`, icon: 'album', label, photos, go: () => `/albums/${condition.album}` }];
       const found = conditionOf(condition);
-      return found ? [{ key: String(found), icon: icons[found[0]], label: nameOf(found) ?? (kind === 'person' ? t.search.addedBy(label) : label), photos, go: () => { remember(suggestion); return more(found)(); } }] : [];
+      return found ? [{ key: String(found), icon: icons[found[0]], label: nameOf(found) ?? (found[0] === 'uploader' ? t.search.addedBy(label) : label), photos, go: () => { remember(suggestion); return more(found)(); } }] : [];
     }),
     ...libraries.filter(({ library_name }) => (wanted ? folded(library_name).includes(folded(wanted)) : !present.length))
       .map(({ library_id, library_name }): Choice => ({ key: `library ${library_id}`, icon: icons.library, label: t.search.allIn(library_name), go: more(['library', library_id]) })),
@@ -52,7 +54,7 @@
   $effect(() => {
     if (!open) return;
     const words = wanted;
-    const { selection } = present.length ? questionIn(page.url.search) : {};
+    const { selection } = !present.length ? {} : questionIn(about ? addressOf('', present) : page.url.search);
     const under = new AbortController();
     const soon = setTimeout(async () => {
       try {

@@ -3,9 +3,9 @@
   import { listLibraryDirectory, listUsers, type AuthenticatedSession, type LibraryDirectory, type User } from '../auth';
   import { session } from '../session.svelte';
   import { t } from '../text';
-  import AddPerson from './AddPerson.svelte';
+  import Account from './Account.svelte';
+  import AddAccount from './AddAccount.svelte';
   import Libraries from './Libraries.svelte';
-  import Person from './Person.svelte';
 
   let { auth }: { auth: AuthenticatedSession } = $props();
 
@@ -46,17 +46,17 @@
 
 <div class="settings-view">
   {#if adding}
-    <AddPerson {auth} {libraries} onadded={added} oncancel={() => (adding = false)} />
+    <AddAccount {auth} {libraries} onadded={added} oncancel={() => (adding = false)} />
   {:else}
     <div class="actions">
-      <button class="primary-action" type="button" disabled={!people} onclick={() => { adding = true; message = ''; }}>{t.people.add}</button>
+      <button class="primary-action" type="button" disabled={!people} onclick={() => { adding = true; message = ''; }}>{t.accounts.add}</button>
     </div>
   {/if}
   {#if message}<p class="form-message success" role="status">{message}</p>{/if}
   {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
   {#if people}
     <ul>
-      {#each people as person (person.id)}<Person {auth} {person} {libraries} onchanged={changed} />{/each}
+      {#each people as person (person.id)}<Account {auth} {person} {libraries} onchanged={changed} />{/each}
     </ul>
     <Libraries {people} {libraries} onchanged={changed} />
   {:else if !problem}

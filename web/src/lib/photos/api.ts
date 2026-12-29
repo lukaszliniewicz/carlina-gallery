@@ -1,4 +1,5 @@
 import type { Previews } from '../previews.svelte';
+import type { Face } from '../people/api';
 import { ask } from '../request';
 
 /** What every list says about a photo. */
@@ -113,6 +114,8 @@ export type Details = {
   description?: { text: string };
   tags: { id: string; name: string; from: 'person' | 'ai' }[];
   albums: { id: string; name: string }[];
+  /** From left to right. Only those who may give names see faces without one. */
+  faces?: { face: Face; person: { id: string; name: string } }[];
   added_by?: string;
   may: { change: boolean; /** Date and place */ correct: boolean; trash: boolean; download: boolean; no_download?: 'place_withheld'; /** There are others that look like it. */ like?: boolean };
 };

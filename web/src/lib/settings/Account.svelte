@@ -33,7 +33,7 @@
   /** Where everybody has a library of their own, most of them have nothing to do with this person. */
   const others = $derived(libraries.filter((library) => !access.some((one) => one.library === library)));
 
-  async function change(act: () => Promise<unknown>, failure = t.people.accessProblem, done = '') {
+  async function change(act: () => Promise<unknown>, failure = t.accounts.accessProblem, done = '') {
     if (busy) return;
     busy = true;
     problem = message = '';
@@ -42,7 +42,7 @@
       question = undefined;
       if (done) message = done;
     } catch (error) {
-      problem = error instanceof APIError && error.code === 'identity_conflict' ? t.people.lastOwner : failure;
+      problem = error instanceof APIError && error.code === 'identity_conflict' ? t.accounts.lastOwner : failure;
       refused += 1;
     } finally {
       await onchanged();
@@ -51,13 +51,13 @@
   }
 
   function choose(library: LibraryDirectory, role: Membership['role'] | 'none', precision: Membership['location_precision']) {
-    if (role !== 'none') return change(() => setMembership(library.library_id, person.id, role, precision, auth.csrf_token), undefined, t.people.saved(person.display_name));
+    if (role !== 'none') return change(() => setMembership(library.library_id, person.id, role, precision, auth.csrf_token), undefined, t.accounts.saved(person.display_name));
     question = {
-      title: t.people.removeQuestion(person.display_name, library.name),
-      help: t.people.removeHelp,
-      answer: t.people.remove,
+      title: t.accounts.removeQuestion(person.display_name, library.name),
+      help: t.accounts.removeHelp,
+      answer: t.accounts.remove,
       act: () => revokeMembership(library.library_id, person.id, auth.csrf_token),
-      problem: t.people.accessProblem
+      problem: t.accounts.accessProblem
     };
   }
 
@@ -66,17 +66,17 @@
     return change(async () => {
       await setPassword(person.id, password ?? '');
       password = undefined;
-      message = t.people.passwordSet(person.display_name);
-    }, t.people.passwordProblem);
+      message = t.accounts.passwordSet(person.display_name);
+    }, t.accounts.passwordProblem);
   }
 
   function askToDisable() {
     question = {
-      title: t.people.disableQuestion(person.display_name),
-      help: t.people.disableHelp,
-      answer: t.people.disable,
+      title: t.accounts.disableQuestion(person.display_name),
+      help: t.accounts.disableHelp,
+      answer: t.accounts.disable,
       act: () => disableUser(person.id, auth.csrf_token),
-      problem: t.people.disableProblem
+      problem: t.accounts.disableProblem
     };
   }
 
@@ -91,9 +91,9 @@
   <p>
     {[
       person.username,
-      person.system_role === 'admin' ? t.people.isAdministrator : '',
-      person.id === auth.user.id ? t.people.you : '',
-      active ? '' : t.people.disabled
+      person.system_role === 'admin' ? t.accounts.isAdministrator : '',
+      person.id === auth.user.id ? t.accounts.you : '',
+      active ? '' : t.accounts.disabled
     ].filter(Boolean).join(', ')}
   </p>
   {#if question}
@@ -108,7 +108,7 @@
     {#each access as { library, member } (`${library.library_id} ${refused}`)}
       <div class="access">
         <div class="field">
-          <label for="{id}-{library.library_id}">{t.people.access(library.name)}</label>
+          <label for="{id}-{library.library_id}">{t.accounts.access(library.name)}</label>
           <select
             id="{id}-{library.library_id}" disabled={busy} value={member?.role ?? 'none'}
             onchange={(event) => choose(library, event.currentTarget.value as Membership['role'], member?.location_precision ?? 'exact')}
@@ -119,7 +119,7 @@
         </div>
         {#if member}
           <div class="field">
-            <label for="{id}-{library.library_id}-places">{t.people.places(library.name)}</label>
+            <label for="{id}-{library.library_id}-places">{t.accounts.places(library.name)}</label>
             <select
               id="{id}-{library.library_id}-places" disabled={busy} value={member.location_precision}
               onchange={(event) => choose(library, member.role, event.currentTarget.value as Membership['location_precision'])}
@@ -132,13 +132,13 @@
     {/each}
     {#if others.length}
       <div class="field">
-        <label for="{id}-more">{t.people.moreAccess}</label>
+        <label for="{id}-more">{t.accounts.moreAccess}</label>
         {#key [refused, others]}
           <select
             id="{id}-more" disabled={busy}
             onchange={({ currentTarget }) => { const library = others.find(({ library_id }) => library_id === currentTarget.value); if (library) void choose(library, 'viewer', 'exact'); }}
           >
-            <option value="">{t.people.chooseLibrary}</option>
+            <option value="">{t.accounts.chooseLibrary}</option>
             {#each others as { library_id, name } (library_id)}<option value={library_id}>{name}</option>{/each}
           </select>
         {/key}
@@ -148,36 +148,36 @@
       {#key refused}
         <label class="choice">
           <input type="checkbox" checked={person.programs} disabled={busy} onchange={(event) => change(() => allowPrograms(person.id, event.currentTarget.checked))} />
-          <span><strong>{t.people.programs}</strong><small>{t.people.programsHelp}</small></span>
+          <span><strong>{t.accounts.programs}</strong><small>{t.accounts.programsHelp}</small></span>
         </label>
       {/key}
     {/if}
     {#if password !== undefined}
       <form class="question" onsubmit={givePassword}>
         <div class="field">
-          <label for="{id}-password">{t.people.newPassword(person.display_name)}</label>
+          <label for="{id}-password">{t.accounts.newPassword(person.display_name)}</label>
           <!-- svelte-ignore a11y_autofocus (somebody has just asked for this field) -->
           <input
             id="{id}-password" type="password" bind:value={password} required minlength="12" maxlength="1024" autocomplete="new-password"
             autofocus aria-describedby="{id}-password-help"
           />
-          <small id="{id}-password-help">{t.people.newPasswordHelp}</small>
+          <small id="{id}-password-help">{t.accounts.newPasswordHelp}</small>
         </div>
         <div class="actions">
-          <button class="primary-action" disabled={busy}>{t.people.setPassword}</button>
+          <button class="primary-action" disabled={busy}>{t.accounts.setPassword}</button>
           <button class="secondary-action" type="button" disabled={busy} onclick={() => (password = undefined)}>{t.common.cancel}</button>
         </div>
       </form>
     {:else if person.id !== auth.user.id}
       <div class="actions">
-        <button class="secondary-action" type="button" disabled={busy} onclick={() => { password = ''; message = ''; }}>{t.people.setPassword}</button>
-        <button class="secondary-action" type="button" disabled={busy} onclick={askToDisable}>{t.people.disable}</button>
+        <button class="secondary-action" type="button" disabled={busy} onclick={() => { password = ''; message = ''; }}>{t.accounts.setPassword}</button>
+        <button class="secondary-action" type="button" disabled={busy} onclick={askToDisable}>{t.accounts.disable}</button>
       </div>
     {/if}
   {:else}
-    <p>{t.people.enableHelp}</p>
+    <p>{t.accounts.enableHelp}</p>
     <div class="actions">
-      <button class="secondary-action" type="button" disabled={busy} onclick={() => change(() => switchOn(person.id), t.people.enableProblem)}>{t.people.enable}</button>
+      <button class="secondary-action" type="button" disabled={busy} onclick={() => change(() => switchOn(person.id), t.accounts.enableProblem)}>{t.accounts.enable}</button>
     </div>
   {/if}
   {#if message}<p class="form-message success" role="status">{message}</p>{/if}

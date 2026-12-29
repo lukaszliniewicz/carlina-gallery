@@ -6,3 +6,6 @@ export const many = (one: string, few: string, others: string) => (count: number
 
 /** 1 zdjęcie, 2 zdjęcia, 5 zdjęć */
 export const photos = many('zdjęcie', 'zdjęcia', 'zdjęć');
+
+/** 1 twarz, 2 twarze, 5 twarzy */
+export const faces = many('twarz', 'twarze', 'twarzy');

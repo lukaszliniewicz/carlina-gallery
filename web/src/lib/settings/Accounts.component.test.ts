@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
 import { library, session, user as person, uuid } from '../../test/fixtures';
 import { session as current } from '../session.svelte';
-import People from './People.svelte';
+import Accounts from './Accounts.svelte';
 
 const bea = person(11, 'Bea');
 const cyril = person(12, 'Cyril');
@@ -26,13 +26,13 @@ function show(routes: Record<string, unknown> = {}) {
     ...routes
   });
   current.signedIn(session());
-  render(People, { auth: session() });
+  render(Accounts, { auth: session() });
   return { server, user: userEvent.setup() };
 }
 
 const entry = async (name: string) => within(await screen.findByRole('listitem', { name }));
 
-describe('people', () => {
+describe('accounts', () => {
   it('shows who is there, with switched off accounts last', async () => {
     show();
     await entry('Bea');
