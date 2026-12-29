@@ -104,7 +104,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var photoChanges api.PhotoChanges
 	var retentionService retention.Service
 	var managedPurgeService managedpurge.Service
-	var sourceMutationService sourcemutation.Service
 	var managedUploadIngestor *catalog.Ingestor
 	var importSettings api.ImportSettings
 	if cfg.DatabaseURL != "" {
@@ -141,7 +140,6 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if sourceMutationErr != nil {
 			return fmt.Errorf("prepare source mutation repository: %w", sourceMutationErr)
 		}
-		sourceMutationService = sourceMutationRepository
 		tagsRepository, tagsErr := tags.NewRepository(pool)
 		if tagsErr != nil {
 			return fmt.Errorf("prepare taxonomy and user tags repository: %w", tagsErr)
@@ -361,9 +359,8 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			Albums:       albumChanges,
 			PhotoChanges: photoChanges,
 
-			Retention:      retentionService,
-			ManagedPurge:   managedPurgeService,
-			SourceMutation: sourceMutationService,
+			Retention:    retentionService,
+			ManagedPurge: managedPurgeService,
 		}),
 		BaseContext: func(net.Listener) context.Context {
 			// Keep HTTP shutdown semantics while carrying only the process registry.

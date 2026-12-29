@@ -57,12 +57,12 @@ func TestALostPasswordDoesNotHoldAPhotoForEver(t *testing.T) {
 					photo := insertNextcloudMutationFixture(t, ctx, pool, "lost-password")
 					accounts := openAccounts(t, pool)
 					operations := photoOperations{t: t, ctx: ctx, pool: pool, repository: repository, jobs: jobRepository, photo: photo}
-					generation, before, after := int64(0), Active, Trashed
+					before, after := Active, Trashed
 					if operation == Restore {
-						operations.run(operations.request(Trash, 0), holdTerminalAdapter{})
-						generation, before, after = 2, Trashed, Active
+						operations.run(operations.request(Trash), holdTerminalAdapter{})
+						before, after = Trashed, Active
 					}
-					mutation := operations.request(operation, generation)
+					mutation := operations.request(operation)
 					operations.run(mutation, &acceptanceNextcloudAdapter{executeErr: ErrRemoteTruthUncertain})
 					assertNextcloudRemoteState(t, ctx, pool, mutation, "reconcile_required")
 
@@ -103,12 +103,11 @@ func TestALostPasswordDoesNotHoldAPhotoForEver(t *testing.T) {
 						return
 					}
 					// The photo can be used as before, and so can the account.
-					if status, err := repository.Status(ctx, photo.Actor, photo.AssetID); err != nil || status.LifecycleState != want {
-						t.Fatalf("Status() = %+v, %v, want %s", status, err, want)
+					if now := directLifecycleState(t, ctx, pool, photo.AssetID); now.state != string(want) {
+						t.Fatalf("the photo is %s, want %s", now.state, want)
 					}
 					if want == Trashed {
-						current := directLifecycleState(t, ctx, pool, photo.AssetID)
-						operations.run(operations.request(Restore, current.generation), holdTerminalAdapter{})
+						operations.run(operations.request(Restore), holdTerminalAdapter{})
 					}
 					if err := accounts.RevokeNextcloudConnector(ctx, session, photo.ConnectorID, "lost-password"); err != nil {
 						t.Fatalf("disconnect afterwards: %v", err)
@@ -126,7 +125,7 @@ func TestALostPasswordCancelsARequestThatWasNotSent(t *testing.T) {
 	photo := insertNextcloudMutationFixture(t, ctx, pool, "not-sent")
 	accounts := openAccounts(t, pool)
 	operations := photoOperations{t: t, ctx: ctx, pool: pool, repository: repository, jobs: jobRepository, photo: photo}
-	mutation := operations.request(Trash, 0)
+	mutation := operations.request(Trash)
 	if _, err := encryptionkey.Forget(ctx, pool, func(context.Context, pgx.Tx) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +242,7 @@ func reconnect(t *testing.T, ctx context.Context, pool *pgxpool.Pool, accounts *
 func lookedUp(t *testing.T, label string) (operations photoOperations, accounts *identity.Repository, mutation string) {
 	t.Helper()
 	operations = openPhotoOperations(t, label)
-	mutation = operations.request(Trash, 0)
+	mutation = operations.request(Trash)
 	operations.run(mutation, &acceptanceNextcloudAdapter{executeErr: ErrRemoteTruthUncertain})
 	return operations, openAccounts(t, operations.pool), mutation
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
@@ -60,10 +61,7 @@ func TestBrowserCatalogManagedSourceMutationVisibilityPostgreSQL(t *testing.T) {
 	mutationActor := fixture.signIn(t, pool)
 
 	assertMayOpen(t, browser, fixture.UserID, fixture.ManagedAssetID, true)
-	trashStatus, err := mutationRepository.Apply(ctx, mutationActor, sourcemutation.Input{AssetID: fixture.ManagedAssetID, ExpectedRevisionID: fixture.ManagedRevisionID, ExpectedGeneration: 0, Operation: sourcemutation.Trash, IdempotencyKey: "catalog-trash-" + suffix})
-	if err != nil {
-		t.Fatal(err)
-	}
+	trashJobID := beginMove(t, pool, mutationRepository, mutationActor, fixture.ManagedAssetID, sourcemutation.Trash)
 	assertMayOpen(t, browser, fixture.UserID, fixture.ManagedAssetID, false)
 	if _, err = browser.DeepZoomInfo(ctx, fixture.UserID, fixture.ManagedAssetID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("pending DeepZoomInfo = %v, want ErrNotFound", err)
@@ -72,10 +70,6 @@ func TestBrowserCatalogManagedSourceMutationVisibilityPostgreSQL(t *testing.T) {
 		t.Fatalf("pending RequestPreviews = %+v, %v, want nothing", photos, err)
 	}
 
-	trashJobID, err := sourceMutationJobID(ctx, pool, trashStatus.ActiveMutation.MutationID)
-	if err != nil {
-		t.Fatal(err)
-	}
 	claimed, err := claimCatalogJobByID(ctx, pool, jobRepository, trashJobID,
 		"source", "source.mutation", "catalog-source-mutation-worker", time.Minute)
 	if err != nil {
@@ -89,14 +83,7 @@ func TestBrowserCatalogManagedSourceMutationVisibilityPostgreSQL(t *testing.T) {
 		t.Fatalf("trashed PrepareDeepZoom = %v, want ErrNotFound", err)
 	}
 
-	status, err := mutationRepository.Apply(ctx, mutationActor, sourcemutation.Input{AssetID: fixture.ManagedAssetID, ExpectedRevisionID: fixture.ManagedRevisionID, ExpectedGeneration: 2, Operation: sourcemutation.Restore, IdempotencyKey: "catalog-restore-" + suffix})
-	if err != nil || status.LifecycleState != sourcemutation.RestorePending {
-		t.Fatalf("restore pending = %+v, %v", status, err)
-	}
-	restoreJobID, err := sourceMutationJobID(ctx, pool, status.ActiveMutation.MutationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	restoreJobID := beginMove(t, pool, mutationRepository, mutationActor, fixture.ManagedAssetID, sourcemutation.Restore)
 	claimed, err = claimCatalogJobByID(ctx, pool, jobRepository, restoreJobID,
 		"source", "source.mutation", "catalog-source-mutation-restore-worker", time.Minute)
 	if err != nil {
@@ -179,14 +166,7 @@ func TestManagedSourceMutationStalesPreclaimedInspectionPostgreSQL(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	trashStatus, err := mutationRepository.Apply(ctx, mutationActor, sourcemutation.Input{
-		AssetID: fixture.ManagedAssetID, ExpectedRevisionID: fixture.ManagedRevisionID,
-		ExpectedGeneration: 0, Operation: sourcemutation.Trash,
-		IdempotencyKey: "inspection-preclaim-trash-" + suffix,
-	})
-	if err != nil {
-		t.Fatalf("trash after inspection preclaim = %v", err)
-	}
+	mutationJobID := beginMove(t, pool, mutationRepository, mutationActor, fixture.ManagedAssetID, sourcemutation.Trash)
 	if _, err = catalogRepository.CompleteInspection(ctx, claimedInspection.CurrentLease(), target, media.Inspection{
 		Version: media.InspectionVersion, SourceWidth: 32, SourceHeight: 24,
 		Width: 32, Height: 24, Orientation: 1,
@@ -197,10 +177,6 @@ func TestManagedSourceMutationStalesPreclaimedInspectionPostgreSQL(t *testing.T)
 		Code: "media.inspect_stale", Message: "stale lifecycle acceptance target", Retryable: false,
 	}); err != nil {
 		t.Fatalf("finish stale inspection job = %v", err)
-	}
-	mutationJobID, err := sourceMutationJobID(ctx, pool, trashStatus.ActiveMutation.MutationID)
-	if err != nil {
-		t.Fatal(err)
 	}
 	claimedMutation, err := claimCatalogJobByID(ctx, pool, jobRepository, mutationJobID,
 		"source", "source.mutation", "inspection-preclaim-mutation-worker", time.Minute)
@@ -226,6 +202,23 @@ func TestManagedSourceMutationStalesPreclaimedInspectionPostgreSQL(t *testing.T)
 	if revisionState != "pending_metadata" {
 		t.Fatalf("stale inspection revision state = %q, want pending_metadata", revisionState)
 	}
+}
+
+// beginMove returns the job that a worker has to finish.
+func beginMove(t *testing.T, pool *pgxpool.Pool, moves *sourcemutation.Repository, actor sourcemutation.Actor, assetID string, operation sourcemutation.Operation) (jobID string) {
+	t.Helper()
+	if err := pgx.BeginTxFunc(t.Context(), pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
+		if err := moves.Begin(t.Context(), tx, actor, assetID, operation); err != nil {
+			return err
+		}
+		return tx.QueryRow(t.Context(), `
+			SELECT job.job_id::text FROM carlina.assets AS asset
+			JOIN carlina.jobs AS job ON job.idempotency_key = 'source.mutation.' || asset.lifecycle_mutation_id
+			WHERE asset.asset_id = $1::uuid`, assetID).Scan(&jobID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return jobID
 }
 
 func (fixture catalogSourceVisibilityFixture) signIn(t *testing.T, pool *pgxpool.Pool) sourcemutation.Actor {

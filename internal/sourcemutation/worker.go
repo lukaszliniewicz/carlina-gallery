@@ -87,6 +87,16 @@ type executionIntent struct {
 	generation                                                               int64
 }
 
+// actor is the person who began the move. Their session may have ended.
+func (i executionIntent) actor() Actor {
+	return Actor{UserID: i.userID, SessionID: i.sessionID, RequestID: i.requestID}
+}
+
+func (p executionPayload) json() json.RawMessage {
+	document, _ := json.Marshal(p)
+	return document
+}
+
 func decodePayload(raw json.RawMessage) (executionPayload, error) {
 	var p executionPayload
 	if err := json.Unmarshal(raw, &p); err != nil || !uuid.MatchString(p.MutationID) || p.ExecutionGeneration < 1 {
@@ -175,30 +185,7 @@ func (r *Repository) finishLifecycle(ctx context.Context, tx pgx.Tx, i execution
 			to = Active
 		}
 	}
-	if err := insertEvent(ctx, tx, i.mutationID, a, i.operation, transition, a.state, to, failure); err != nil {
-		return err
-	}
-	actor := Actor{UserID: i.userID, SessionID: i.sessionID, RequestID: i.requestID}
-	if err := insertAudit(ctx, tx, actor, a.libraryID, i.mutationID, i.operation, transition, a.generation+1); err != nil {
-		return err
-	}
-	result, err := tx.Exec(ctx, `
-		UPDATE carlina.assets
-		SET state=$4,lifecycle_generation=$3,lifecycle_mutation_id=$5::uuid,
-		    trashed_at=CASE WHEN $4='active' THEN NULL ELSE COALESCE(trashed_at,clock_timestamp()) END,
-		    updated_at=clock_timestamp()
-		WHERE asset_id=$1::uuid AND library_id=$2::uuid AND lifecycle_generation=$6 AND state=$7
-	`, a.assetID, a.libraryID, a.generation+1, string(to), i.mutationID, a.generation, string(a.state))
-	if err != nil {
-		return err
-	}
-	if result.RowsAffected() != 1 {
-		return ErrGeneration
-	}
-	if err = showLifecycle(ctx, tx, a); err != nil {
-		return err
-	}
-	return nil
+	return setState(ctx, tx, i.actor(), i.mutationID, i.operation, a, transition, to, failure)
 }
 
 func pendingFor(operation Operation, state LifecycleState) bool {

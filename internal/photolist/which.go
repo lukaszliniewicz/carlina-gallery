@@ -240,9 +240,8 @@ func (repository *Repository) Libraries(ctx context.Context, userID string, ids 
 type Seen struct {
 	ID, Library, Version string
 	// State is "active", or that of a photo in the trash or on its way.
-	State      string
-	Generation int64
-	Role       string
+	State string
+	Role  string
 	// Own says that this person has added it.
 	Own bool
 	// Fixed is why this person cannot move the photo to the trash or back.
@@ -252,7 +251,7 @@ type Seen struct {
 // See returns the photos that a person sees at this moment, in the given order.
 func See(ctx context.Context, transaction pgx.Tx, userID string, ids []string) ([]Seen, error) {
 	rows, _ := transaction.Query(ctx, `
-		SELECT asset.asset_id::text, asset.library_id::text, revision.revision_id::text, asset.state, asset.lifecycle_generation, membership.role,
+		SELECT asset.asset_id::text, asset.library_id::text, revision.revision_id::text, asset.state, membership.role,
 			`+ownSQL+`, `+fixedSQL+`
 		FROM unnest($2::uuid[]) WITH ORDINALITY AS wanted (asset_id, position)
 		JOIN carlina.listed_photos AS photo ON photo.asset_id = wanted.asset_id

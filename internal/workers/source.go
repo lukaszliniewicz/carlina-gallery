@@ -48,9 +48,6 @@ type sourceMutationProcessor interface {
 	ProcessSourceMutation(context.Context, jobs.Job) error
 	FailSourceMutation(context.Context, jobs.Job, jobs.Failure) (jobs.Job, error)
 	ReapExpiredSourceMutations(context.Context, int) (sourcemutation.ReapSummary, error)
-	ProcessSourceMutationBatch(context.Context, jobs.Job) error
-	FailSourceMutationBatch(context.Context, jobs.Job, jobs.Failure) (jobs.Job, error)
-	ReapExpiredSourceMutationBatches(context.Context, int) (sourcemutation.BatchReapSummary, error)
 }
 
 // managedPurgeProcessor remains a separate authority from reversible source
@@ -139,13 +136,6 @@ func (worker *SourceWorker) RunOnce(ctx context.Context, maximumJobs int) (Sourc
 		summary.Retried += recovered.Retried
 		summary.Dead += recovered.Dead
 		summary.Cancelled += recovered.Cancelled
-		batchRecovered, err := worker.mutations.ReapExpiredSourceMutationBatches(ctx, maximumJobs)
-		if err != nil {
-			return summary, fmt.Errorf("reap source mutation batch jobs: %w", err)
-		}
-		summary.Retried += batchRecovered.Retried
-		summary.Dead += batchRecovered.Dead
-		summary.Cancelled += batchRecovered.Cancelled
 	}
 	if worker.purges != nil {
 		recovered, err := worker.purges.ReapExpiredManagedPurges(ctx, maximumJobs)
@@ -204,8 +194,6 @@ func (worker *SourceWorker) process(ctx context.Context, job jobs.Job, summary *
 		return worker.processSelectionActivation(jobContext, job, summary)
 	case "source.mutation":
 		return worker.processMutation(jobContext, job, summary)
-	case sourcemutation.BatchJobKind:
-		return worker.processMutationBatch(jobContext, job, summary)
 	case "source.purge":
 		return worker.processManagedPurge(jobContext, job, summary)
 	default:
@@ -227,29 +215,6 @@ func (worker *SourceWorker) processManagedPurge(ctx context.Context, job jobs.Jo
 		failed, failureErr := worker.purges.FailManagedPurge(ctx, job, jobs.Failure{Code: "source.purge_failed", Message: "managed purge execution failed", Retryable: true})
 		if failureErr != nil {
 			return fmt.Errorf("record managed purge failure: %w", failureErr)
-		}
-		return recordSourceJobState(failed, summary)
-	}
-	summary.Succeeded++
-	return nil
-}
-
-func (worker *SourceWorker) processMutationBatch(ctx context.Context, job jobs.Job, summary *SourceSummary) error {
-	if worker.mutations == nil {
-		return worker.recordJobFailure(ctx, job.CurrentLease(), jobs.Failure{Code: "source.mutation_batch_unavailable", Message: "source mutation batch processor is unavailable", Retryable: true}, summary)
-	}
-	if err := worker.mutations.ProcessSourceMutationBatch(ctx, job); err != nil {
-		failure := jobs.Failure{Code: "source.mutation_batch_failed", Message: "source mutation batch execution failed", Retryable: true}
-		if errors.Is(err, sourcemutation.ErrInvalidPayload) {
-			failure = jobs.Failure{Code: "source.mutation_batch_invalid", Message: "source mutation batch payload is invalid", Retryable: false}
-		}
-		failed, failErr := worker.mutations.FailSourceMutationBatch(ctx, job, failure)
-		if failErr != nil {
-			return fmt.Errorf("record source mutation batch failure: %w", failErr)
-		}
-		if failed.State == jobs.StateSucceeded {
-			summary.Succeeded++
-			return nil
 		}
 		return recordSourceJobState(failed, summary)
 	}

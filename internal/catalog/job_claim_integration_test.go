@@ -53,14 +53,3 @@ func claimCatalogJobByID(ctx context.Context, pool *pgxpool.Pool, repository *jo
 	}
 	return repository.Get(ctx, claimedID)
 }
-
-func sourceMutationJobID(ctx context.Context, pool *pgxpool.Pool, mutationID string) (string, error) {
-	var jobID string
-	err := pool.QueryRow(ctx, `
-		SELECT job_id::text FROM carlina.jobs
-		WHERE idempotency_key='source.mutation.'||$1`, mutationID).Scan(&jobID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", jobs.ErrNotFound
-	}
-	return jobID, err
-}

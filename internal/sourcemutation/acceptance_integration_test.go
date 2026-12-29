@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,81 +66,37 @@ func openMutationAcceptance(t *testing.T) (context.Context, *pgxpool.Pool, *Repo
 	return ctx, pool, repository, jobRepository
 }
 
-func TestManagedSourceMutationLifecycleReplayAndWorkerAuthorityPostgreSQL(t *testing.T) {
+func TestManagedSourceMutationLifecycleAndWorkerAuthorityPostgreSQL(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	fixture := insertMutationFixture(t, ctx, pool, "lifecycle")
-
 	beforeBlob := blobFacts(t, ctx, pool, fixture)
-	initial, err := repository.Status(ctx, fixture.Actor, fixture.AssetID)
-	if err != nil || initial.LifecycleState != Active || initial.Generation != 0 || !initial.Editable || len(initial.History) != 0 {
-		t.Fatalf("initial status = %+v, %v", initial, err)
-	}
-	trash := Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "lifecycle-trash"}
-	pending, err := repository.Apply(ctx, fixture.Actor, trash)
-	if err != nil || pending.LifecycleState != TrashPending || pending.Generation != 1 || pending.ActiveMutation == nil {
-		t.Fatalf("trash pending = %+v, %v", pending, err)
-	}
-	replayed, err := repository.Apply(ctx, fixture.Actor, trash)
-	if err != nil || !replayed.Replayed || replayed.ActiveMutation == nil || replayed.ActiveMutation.MutationID != pending.ActiveMutation.MutationID {
-		t.Fatalf("same replay = %+v, %v", replayed, err)
-	}
-	divergent := trash
-	divergent.Operation = Restore
-	if _, err = repository.Apply(ctx, fixture.Actor, divergent); !errors.Is(err, ErrReplayConflict) {
-		t.Fatalf("divergent replay = %v, want ErrReplayConflict", err)
-	}
-	staleRevision := trash
-	staleRevision.IdempotencyKey = "stale-revision"
-	staleRevision.ExpectedRevisionID = "00000000-0000-4000-8000-000000000001"
-	if _, err = repository.Apply(ctx, fixture.Actor, staleRevision); !errors.Is(err, ErrRevision) {
-		t.Fatalf("stale revision = %v, want ErrRevision", err)
-	}
-	staleGeneration := trash
-	staleGeneration.IdempotencyKey = "stale-generation"
-	staleGeneration.ExpectedGeneration = 0
-	if _, err = repository.Apply(ctx, fixture.Actor, staleGeneration); !errors.Is(err, ErrGeneration) {
-		t.Fatalf("stale generation = %v, want ErrGeneration", err)
-	}
 
-	claimed := claimMutationJob(t, ctx, jobRepository, "lifecycle-worker")
-	if err = repository.ProcessSourceMutation(ctx, claimed); err != nil {
-		t.Fatalf("trash worker = %v", err)
+	for index, step := range []struct {
+		operation     Operation
+		pending, then LifecycleState
+	}{{Trash, TrashPending, Trashed}, {Restore, RestorePending, Active}} {
+		// The session of the person may end before the worker comes to the photo.
+		actor := newMutationActor(t, ctx, pool, fixture.UserID, fixture.LibraryID, string(step.operation))
+		generation := int64(2 * index)
+		move, err := begin(ctx, repository, actor, fixture.AssetID, step.operation)
+		if err != nil || move.state != step.pending || move.generation != generation+1 {
+			t.Fatalf("begin %s = %+v, %v", step.operation, move, err)
+		}
+		for _, operation := range []Operation{Trash, Restore} {
+			if _, err := begin(ctx, repository, actor, fixture.AssetID, operation); !errors.Is(err, ErrGeneration) {
+				t.Fatalf("%s during %s = %v, want ErrGeneration", operation, step.operation, err)
+			}
+		}
+		testsupport.Exec(t, pool, `UPDATE carlina.sessions SET revoked_at=clock_timestamp(),revocation_reason='acceptance' WHERE session_id=$1::uuid`, actor.SessionID)
+		if err := repository.ProcessSourceMutation(ctx, claimMutationJob(t, ctx, jobRepository, string(step.operation))); err != nil {
+			t.Fatalf("%s worker = %v", step.operation, err)
+		}
+		if got := directLifecycleState(t, ctx, pool, fixture.AssetID); got.state != string(step.then) || got.generation != generation+2 {
+			t.Fatalf("after %s = %+v", step.operation, got)
+		}
+		assertBlobFactsUnchanged(t, ctx, pool, fixture, beforeBlob)
+		assertMutationLedger(t, ctx, pool, fixture.AssetID, generation+1, generation+2, "completed", string(step.operation))
 	}
-	trashed := directLifecycleState(t, ctx, pool, fixture.AssetID)
-	if trashed.state != string(Trashed) || trashed.generation != 2 {
-		t.Fatalf("trashed state = %+v, want generation 2", trashed)
-	}
-	assertBlobFactsUnchanged(t, ctx, pool, fixture, beforeBlob)
-	assertMutationLedger(t, ctx, pool, fixture.AssetID, 1, 2, "completed", "trash")
-
-	// The browser command is fenced by its current session. The durable worker
-	// intentionally is not: it revalidates current user/membership authority,
-	// allowing an in-flight job to finish after ordinary browser expiry.
-	if _, err = pool.Exec(ctx, `UPDATE carlina.sessions SET revoked_at=clock_timestamp(),revocation_reason='acceptance' WHERE session_id=$1::uuid`, fixture.Actor.SessionID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 2, Operation: Restore, IdempotencyKey: "expired-restore"}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("expired session restore = %v, want ErrNotFound", err)
-	}
-	workerActor := newMutationActor(t, ctx, pool, fixture.UserID, fixture.LibraryID, "restore-worker")
-	restore := Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 2, Operation: Restore, IdempotencyKey: "lifecycle-restore"}
-	pending, err = repository.Apply(ctx, workerActor, restore)
-	if err != nil || pending.LifecycleState != RestorePending || pending.Generation != 3 {
-		t.Fatalf("restore pending = %+v, %v", pending, err)
-	}
-	if _, err = pool.Exec(ctx, `UPDATE carlina.sessions SET revoked_at=clock_timestamp(),revocation_reason='worker-survives-session-expiry' WHERE session_id=$1::uuid`, workerActor.SessionID); err != nil {
-		t.Fatal(err)
-	}
-	claimed = claimMutationJob(t, ctx, jobRepository, "restore-worker")
-	if err = repository.ProcessSourceMutation(ctx, claimed); err != nil {
-		t.Fatalf("restore worker after session expiry = %v", err)
-	}
-	active := directLifecycleState(t, ctx, pool, fixture.AssetID)
-	if active.state != string(Active) || active.generation != 4 {
-		t.Fatalf("restored state = %+v, want active generation 4", active)
-	}
-	assertBlobFactsUnchanged(t, ctx, pool, fixture, beforeBlob)
-	assertMutationLedger(t, ctx, pool, fixture.AssetID, 3, 4, "completed", "restore")
 }
 
 func TestSourceMutationConcurrentWritersAndMembershipRollbackPostgreSQL(t *testing.T) {
@@ -150,40 +107,20 @@ func TestSourceMutationConcurrentWritersAndMembershipRollbackPostgreSQL(t *testi
 	for i := 1; i < 8; i++ {
 		actors = append(actors, newMutationActor(t, ctx, pool, fixture.UserID, fixture.LibraryID, "race-"+strconv.Itoa(i)))
 	}
-	// A contributor membership is sufficient for all eight distinct browser
-	// principals; the exact asset/revision generation remains the single CAS.
 	var group sync.WaitGroup
-	results := make(chan Status, len(actors))
-	errorsFound := make(chan error, len(actors))
-	for i, actor := range actors {
-		group.Add(1)
-		go func(index int, principal Actor) {
-			defer group.Done()
-			status, err := repository.Apply(ctx, principal, Input{
-				AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0,
-				Operation: Trash, IdempotencyKey: fmt.Sprintf("race-%d", index),
-			})
-			if err != nil {
-				errorsFound <- err
-				return
+	var begun atomic.Int64
+	for _, actor := range actors {
+		group.Go(func() {
+			if _, err := begin(ctx, repository, actor, fixture.AssetID, Trash); err == nil {
+				begun.Add(1)
+			} else if !errors.Is(err, ErrGeneration) {
+				t.Errorf("concurrent writer error = %v, want ErrGeneration", err)
 			}
-			results <- status
-		}(i, actor)
+		})
 	}
 	group.Wait()
-	close(results)
-	close(errorsFound)
-	var successes []Status
-	for status := range results {
-		successes = append(successes, status)
-	}
-	for err := range errorsFound {
-		if !errors.Is(err, ErrGeneration) {
-			t.Errorf("concurrent writer error = %v, want ErrGeneration", err)
-		}
-	}
-	if len(successes) != 1 {
-		t.Fatalf("concurrent writers succeeded=%d, want exactly one", len(successes))
+	if begun.Load() != 1 {
+		t.Fatalf("%d of %d people have begun the same move, want one", begun.Load(), len(actors))
 	}
 	if state := directLifecycleState(t, ctx, pool, fixture.AssetID); state.state != string(TrashPending) || state.generation != 1 {
 		t.Fatalf("post-race asset state = %+v, want pending generation 1", state)
@@ -204,8 +141,8 @@ func TestSourceMutationConcurrentWritersAndMembershipRollbackPostgreSQL(t *testi
 	// A worker blocked behind a membership revocation must not publish a
 	// successful trash. It records a bounded rollback and leaves the asset live.
 	second := insertMutationFixture(t, ctx, pool, "rollback")
-	pending, err := repository.Apply(ctx, second.Actor, Input{AssetID: second.AssetID, ExpectedRevisionID: second.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "rollback-trash"})
-	if err != nil || pending.LifecycleState != TrashPending {
+	pending, err := begin(ctx, repository, second.Actor, second.AssetID, Trash)
+	if err != nil || pending.state != TrashPending {
 		t.Fatalf("rollback pending = %+v, %v", pending, err)
 	}
 	claimed = claimMutationJob(t, ctx, jobRepository, "rollback-worker")
@@ -250,11 +187,11 @@ func TestSourceMutationConcurrentWritersAndMembershipRollbackPostgreSQL(t *testi
 func TestSourceMutationRejectsDirectSQLAndSourceBackedAdapterEffectsPostgreSQL(t *testing.T) {
 	ctx, pool, repository, _ := openMutationAcceptance(t)
 	fixture := insertMutationFixture(t, ctx, pool, "guards")
-	pending, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "guards-trash"})
-	if err != nil || pending.ActiveMutation == nil {
+	pending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
 		t.Fatalf("guard pending = %+v, %v", pending, err)
 	}
-	mutationID := pending.ActiveMutation.MutationID
+	mutationID := pending.mutationID
 	if _, err = pool.Exec(ctx, `UPDATE carlina.source_mutation_intents SET request_id='forged' WHERE mutation_id=$1::uuid`, mutationID); err == nil || !strings.Contains(err.Error(), "immutable") {
 		t.Fatalf("direct intent update = %v, want immutable rejection", err)
 	}
@@ -300,7 +237,7 @@ func TestSourceMutationRejectsDirectSQLAndSourceBackedAdapterEffectsPostgreSQL(t
 		})
 	}
 	before := directLifecycleState(t, ctx, pool, sourceAsset.AssetID)
-	if _, err = repository.Apply(ctx, sourceAsset.Actor, Input{AssetID: sourceAsset.AssetID, ExpectedRevisionID: sourceAsset.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "local-unsupported"}); !errors.Is(err, ErrUnsupported) {
+	if _, err = begin(ctx, repository, sourceAsset.Actor, sourceAsset.AssetID, Trash); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("local source trash = %v, want ErrUnsupported", err)
 	}
 	after := directLifecycleState(t, ctx, pool, sourceAsset.AssetID)
@@ -319,12 +256,12 @@ func TestSourceMutationRejectsDirectSQLAndSourceBackedAdapterEffectsPostgreSQL(t
 func TestSourceMutationMalformedPayloadDeadLetterRollsBackPostgreSQL(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	fixture := insertMutationFixture(t, ctx, pool, "malformed-payload")
-	status, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "malformed-payload-trash"})
-	if err != nil || status.ActiveMutation == nil {
+	status, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
 		t.Fatalf("malformed payload pending = %+v, %v", status, err)
 	}
 	claimed := claimMutationJob(t, ctx, jobRepository, "malformed-payload-worker")
-	claimed.Payload = json.RawMessage(fmt.Sprintf(`{"mutation_id":%q,"execution_generation":999}`, status.ActiveMutation.MutationID))
+	claimed.Payload = json.RawMessage(fmt.Sprintf(`{"mutation_id":%q,"execution_generation":999}`, status.mutationID))
 	if err = repository.ProcessSourceMutation(ctx, claimed); err == nil || (!errors.Is(err, ErrNotFound) && !errors.Is(err, ErrGeneration) && !errors.Is(err, ErrInvalidPayload)) {
 		t.Fatalf("malformed payload ProcessSourceMutation = %v, want a fenced payload rejection", err)
 	}
@@ -340,8 +277,8 @@ func TestSourceMutationMalformedPayloadDeadLetterRollsBackPostgreSQL(t *testing.
 func TestSourceMutationDomainLeaseRecoveryAndCancellationPostgreSQL(t *testing.T) {
 	ctx, pool, repository, jobRepository := openMutationAcceptance(t)
 	fixture := insertMutationFixture(t, ctx, pool, "domain-reaper")
-	pending, err := repository.Apply(ctx, fixture.Actor, Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "domain-reaper-trash"})
-	if err != nil || pending.ActiveMutation == nil {
+	pending, err := begin(ctx, repository, fixture.Actor, fixture.AssetID, Trash)
+	if err != nil {
 		t.Fatalf("domain reaper pending = %+v, %v", pending, err)
 	}
 	claimed := claimMutationJob(t, ctx, jobRepository, "domain-reaper-first")
@@ -379,14 +316,14 @@ func TestSourceMutationDomainLeaseRecoveryAndCancellationPostgreSQL(t *testing.T
 	assertMutationLedger(t, ctx, pool, fixture.AssetID, 1, 2, "rolled_back", "trash")
 
 	cancelFixture := insertMutationFixture(t, ctx, pool, "domain-reaper-cancel")
-	cancelPending, err := repository.Apply(ctx, cancelFixture.Actor, Input{AssetID: cancelFixture.AssetID, ExpectedRevisionID: cancelFixture.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "domain-reaper-cancel-trash"})
-	if err != nil || cancelPending.ActiveMutation == nil {
+	cancelPending, err := begin(ctx, repository, cancelFixture.Actor, cancelFixture.AssetID, Trash)
+	if err != nil {
 		t.Fatalf("cancellation pending = %+v, %v", cancelPending, err)
 	}
 	// A generic queued cancellation is intentionally rejected at commit: the
 	// asset remains pending until the source-mutation owner finalizes it.
 	var cancelJobID string
-	if err = pool.QueryRow(ctx, `SELECT job_id::text FROM carlina.jobs WHERE idempotency_key='source.mutation.'||$1`, cancelPending.ActiveMutation.MutationID).Scan(&cancelJobID); err != nil {
+	if err = pool.QueryRow(ctx, `SELECT job_id::text FROM carlina.jobs WHERE idempotency_key='source.mutation.'||$1`, cancelPending.mutationID).Scan(&cancelJobID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = jobRepository.RequestCancellation(ctx, cancelJobID); err == nil || !strings.Contains(err.Error(), "terminal lifecycle publication") {
@@ -431,8 +368,7 @@ func TestSourceMutationIntentRequiresCompositeSessionUserProvenancePostgreSQL(t 
 	ctx, pool, _, _ := openMutationAcceptance(t)
 	fixture := insertMutationFixture(t, ctx, pool, "intent-provenance")
 	other := insertMutationFixture(t, ctx, pool, "intent-provenance-other")
-	digest := digestInput(Input{AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID, ExpectedGeneration: 1, Operation: Trash, IdempotencyKey: "forged-session-user"})
-	_, err := pool.Exec(ctx, `INSERT INTO carlina.source_mutation_intents(asset_id,library_id,observed_revision_id,execution_generation,operation,target_kind,created_by_user_id,created_by_session_id,request_id,idempotency_key,command_sha256) VALUES($1::uuid,$2::uuid,$3::uuid,2,'trash','managed_original',$4::uuid,$5::uuid,'forged-session-user','forged-session-user',$6)`, fixture.AssetID, fixture.LibraryID, fixture.RevisionID, fixture.UserID, other.Actor.SessionID, digest)
+	_, err := pool.Exec(ctx, `INSERT INTO carlina.source_mutation_intents(asset_id,library_id,observed_revision_id,execution_generation,operation,target_kind,created_by_user_id,created_by_session_id,request_id) VALUES($1::uuid,$2::uuid,$3::uuid,2,'trash','managed_original',$4::uuid,$5::uuid,'forged-session-user')`, fixture.AssetID, fixture.LibraryID, fixture.RevisionID, fixture.UserID, other.Actor.SessionID)
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "session") {
 		t.Fatalf("forged intent session/user provenance = %v, want composite-authority rejection", err)
 	}
@@ -455,8 +391,8 @@ func TestSourceMutationIntentRequiresSameTransactionQueuedJobPostgreSQL(t *testi
 		INSERT INTO carlina.source_mutation_intents(
 			mutation_id,asset_id,library_id,observed_revision_id,execution_generation,
 			operation,target_kind,created_by_user_id,created_by_session_id,
-			request_id,idempotency_key,command_sha256
-		) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,1,'trash','managed_original',$5::uuid,$6::uuid,$7,$7,repeat('a',64))
+			request_id
+		) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,1,'trash','managed_original',$5::uuid,$6::uuid,$7)
 	`, mutationID, fixture.AssetID, fixture.LibraryID, fixture.RevisionID, fixture.UserID, fixture.Actor.SessionID, requestID); err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +451,7 @@ func TestSourceAttachmentGenerationReassignmentPostgreSQL(t *testing.T) {
 	}
 
 	pending := insertMutationAssetInLibrary(t, ctx, pool, source, "attachment-reassign-pending")
-	if _, err := repository.Apply(ctx, pending.Actor, Input{AssetID: pending.AssetID, ExpectedRevisionID: pending.RevisionID, ExpectedGeneration: 0, Operation: Trash, IdempotencyKey: "attachment-reassign-pending"}); err != nil {
+	if _, err := begin(ctx, repository, pending.Actor, pending.AssetID, Trash); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE carlina.source_assets SET asset_id=$2::uuid WHERE asset_id=$1::uuid`, targetID, pending.AssetID); err == nil || !strings.Contains(err.Error(), "pristine active asset") {
@@ -559,11 +495,7 @@ func TestSourceAttachmentGenerationRepeatableReadLifecycleRacePostgreSQL(t *test
 
 		applyDone := make(chan error, 1)
 		go func() {
-			_, applyErr := mutationRepository.Apply(ctx, fixture.Actor, Input{
-				AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID,
-				ExpectedGeneration: 0, Operation: Trash,
-				IdempotencyKey: "attachment-race-source-first",
-			})
+			_, applyErr := begin(ctx, mutationRepository, fixture.Actor, fixture.AssetID, Trash)
 			applyDone <- applyErr
 		}()
 		select {
@@ -592,16 +524,9 @@ func TestSourceAttachmentGenerationRepeatableReadLifecycleRacePostgreSQL(t *test
 		if _, err = sourceTx.Exec(ctx, `SELECT asset_id FROM carlina.assets WHERE asset_id=$1::uuid`, fixture.AssetID); err != nil {
 			t.Fatal(err)
 		}
-		status, err := mutationRepository.Apply(ctx, fixture.Actor, Input{
-			AssetID: fixture.AssetID, ExpectedRevisionID: fixture.RevisionID,
-			ExpectedGeneration: 0, Operation: Trash,
-			IdempotencyKey: "attachment-race-lifecycle-first",
-		})
-		if err != nil || status.LifecycleState != TrashPending {
+		status, err := begin(ctx, mutationRepository, fixture.Actor, fixture.AssetID, Trash)
+		if err != nil || status.state != TrashPending {
 			t.Fatalf("valid lifecycle request before source attachment = %+v, %v", status, err)
-		}
-		if status.ActiveMutation == nil || status.ActiveMutation.MutationID == "" {
-			t.Fatalf("valid lifecycle request did not expose active mutation: %+v", status)
 		}
 		// The acceptance database may contain unrelated queued jobs from other
 		// cases. Make this exact mutation the worker's next candidate without
@@ -612,7 +537,7 @@ func TestSourceAttachmentGenerationRepeatableReadLifecycleRacePostgreSQL(t *test
 			SET priority=32767
 			WHERE queue='source' AND kind='source.mutation'
 			  AND idempotency_key='source.mutation.'||$1
-		`, status.ActiveMutation.MutationID); err != nil {
+		`, status.mutationID); err != nil {
 			t.Fatalf("prioritize exact lifecycle race job: %v", err)
 		}
 		if _, err = sourceTx.Exec(ctx, `
@@ -625,7 +550,7 @@ func TestSourceAttachmentGenerationRepeatableReadLifecycleRacePostgreSQL(t *test
 		_ = sourceTx.Rollback(ctx)
 		assertSourceAttachmentRaceState(t, ctx, pool, fixture, "trash_pending", 1, 0)
 		claimed := claimMutationJob(t, ctx, jobRepository, "attachment-race-lifecycle-worker")
-		if want := "source.mutation." + status.ActiveMutation.MutationID; claimed.IdempotencyKey != want {
+		if want := "source.mutation." + status.mutationID; claimed.IdempotencyKey != want {
 			t.Fatalf("claimed lifecycle race job key = %q, want exact %q", claimed.IdempotencyKey, want)
 		}
 		if err = mutationRepository.ProcessSourceMutation(ctx, claimed); err != nil {

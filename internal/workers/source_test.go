@@ -39,47 +39,16 @@ func sourceWorkerTestJob(kind string) jobs.Job {
 	}
 }
 
-func TestSourceWorkerRoutesBatchIssuanceAndClassifiesInvalidPayload(t *testing.T) {
+func TestSourceWorkerCountsWorkOfStoppedWorkers(t *testing.T) {
 	t.Parallel()
 
-	success := &sourceMutationProcessorTestDouble{}
-	worker := &SourceWorker{mutations: success, options: SourceOptions{WorkerID: "source-test", JobTimeout: time.Second}}
-	summary := SourceSummary{Claimed: 1}
-	if err := worker.process(context.Background(), sourceWorkerTestJob(sourcemutation.BatchJobKind), &summary); err != nil {
-		t.Fatal(err)
-	}
-	if success.processBatchCalls != 1 || success.failBatchCalls != 0 || summary.Succeeded != 1 {
-		t.Fatalf("successful batch routing calls=(%d,%d) summary=%+v", success.processBatchCalls, success.failBatchCalls, summary)
-	}
-
-	invalid := &sourceMutationProcessorTestDouble{processBatchErr: sourcemutation.ErrInvalidPayload, failedBatchState: jobs.StateDead}
-	worker.mutations = invalid
-	summary = SourceSummary{Claimed: 1}
-	if err := worker.process(context.Background(), sourceWorkerTestJob(sourcemutation.BatchJobKind), &summary); err != nil {
-		t.Fatal(err)
-	}
-	if invalid.failBatchCalls != 1 || invalid.batchFailure.Code != "source.mutation_batch_invalid" || invalid.batchFailure.Retryable || summary.Dead != 1 {
-		t.Fatalf("invalid batch routing calls=%d failure=%+v summary=%+v", invalid.failBatchCalls, invalid.batchFailure, summary)
-	}
-}
-
-func TestSourceWorkerRunsBothMutationDomainReapers(t *testing.T) {
-	t.Parallel()
-
-	mutations := &sourceMutationProcessorTestDouble{
-		reapSummary:      sourcemutation.ReapSummary{Retried: 1},
-		batchReapSummary: sourcemutation.BatchReapSummary{Dead: 1, Cancelled: 1},
-	}
+	mutations := &sourceMutationProcessorTestDouble{reapSummary: sourcemutation.ReapSummary{Retried: 3, Dead: 2, Cancelled: 1}}
 	worker := &SourceWorker{
 		jobs: &sourceJobRepositoryTestDouble{}, selections: &selectionActivationDouble{}, mutations: mutations,
 		options: SourceOptions{WorkerID: "source-test", JobTimeout: time.Second},
 	}
-	summary, err := worker.RunOnce(context.Background(), 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mutations.reapCalls != 1 || mutations.batchReapCalls != 1 || summary.Retried != 1 || summary.Dead != 1 || summary.Cancelled != 1 {
-		t.Fatalf("domain reapers calls=(%d,%d) summary=%+v", mutations.reapCalls, mutations.batchReapCalls, summary)
+	if summary, err := worker.RunOnce(t.Context(), 1); err != nil || summary != (SourceSummary{Retried: 3, Dead: 2, Cancelled: 1}) {
+		t.Fatalf("RunOnce() = %+v, %v", summary, err)
 	}
 }
 
@@ -94,14 +63,9 @@ type sourceJobRepositoryTestDouble struct {
 }
 
 type sourceMutationProcessorTestDouble struct {
-	processErr                                                   error
-	failCalls                                                    int
-	processBatchErr                                              error
-	failedBatchState                                             jobs.State
-	batchFailure                                                 jobs.Failure
-	reapSummary                                                  sourcemutation.ReapSummary
-	batchReapSummary                                             sourcemutation.BatchReapSummary
-	processBatchCalls, failBatchCalls, reapCalls, batchReapCalls int
+	processErr  error
+	failCalls   int
+	reapSummary sourcemutation.ReapSummary
 }
 
 func (double *sourceMutationProcessorTestDouble) ProcessSourceMutation(context.Context, jobs.Job) error {
@@ -114,28 +78,7 @@ func (double *sourceMutationProcessorTestDouble) FailSourceMutation(_ context.Co
 }
 
 func (double *sourceMutationProcessorTestDouble) ReapExpiredSourceMutations(context.Context, int) (sourcemutation.ReapSummary, error) {
-	double.reapCalls++
 	return double.reapSummary, nil
-}
-
-func (double *sourceMutationProcessorTestDouble) ProcessSourceMutationBatch(context.Context, jobs.Job) error {
-	double.processBatchCalls++
-	return double.processBatchErr
-}
-
-func (double *sourceMutationProcessorTestDouble) FailSourceMutationBatch(_ context.Context, job jobs.Job, failure jobs.Failure) (jobs.Job, error) {
-	double.failBatchCalls++
-	double.batchFailure = failure
-	state := double.failedBatchState
-	if state == "" {
-		state = jobs.StateDead
-	}
-	return jobs.Job{ID: job.ID, State: state}, nil
-}
-
-func (double *sourceMutationProcessorTestDouble) ReapExpiredSourceMutationBatches(context.Context, int) (sourcemutation.BatchReapSummary, error) {
-	double.batchReapCalls++
-	return double.batchReapSummary, nil
 }
 
 func (double *sourceJobRepositoryTestDouble) ClaimChoice(context.Context, string, jobs.Choice, string) (jobs.Job, bool, error) {

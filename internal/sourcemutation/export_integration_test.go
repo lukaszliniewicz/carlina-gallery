@@ -21,7 +21,7 @@ type TrashedPhoto struct {
 func OpenTrashedPhoto(t *testing.T) TrashedPhoto {
 	t.Helper()
 	operations := openPhotoOperations(t, "scanned-again")
-	operations.run(operations.request(Trash, 0), holdTerminalAdapter{})
+	operations.run(operations.request(Trash), holdTerminalAdapter{})
 	photo := operations.photo
 	return TrashedPhoto{Pool: operations.pool, AssetID: photo.AssetID, ObjectID: photo.ObjectID, GrantID: photo.GrantID,
 		ConnectorID: photo.ConnectorID, UserID: photo.UserID, Session: photo.Actor.SessionID, operations: operations}
@@ -30,7 +30,7 @@ func OpenTrashedPhoto(t *testing.T) TrashedPhoto {
 // GiveUpRestore asks Nextcloud for the photo and finds it nowhere.
 func (photo TrashedPhoto) GiveUpRestore(ctx context.Context, t *testing.T) {
 	t.Helper()
-	mutation := photo.operations.request(Restore, 2)
+	mutation := photo.operations.request(Restore)
 	nowhere := &answeringNextcloud{answers: []error{ErrRemoteTruthUncertain}, publication: testNextcloudMutationPublication{}, lookErr: ErrNoRemoteTrace}
 	photo.operations.run(mutation, nowhere)
 	letTheRequestAge(t, ctx, photo.Pool, mutation)
@@ -54,5 +54,5 @@ func (adapter restoringNextcloud) PlanRestoredMaterialization(ctx context.Contex
 
 // Restore brings the file back to the place where it was.
 func (photo TrashedPhoto) Restore(recorder Recorder) {
-	photo.operations.run(photo.operations.request(Restore, 2), restoringNextcloud{recorder: recorder})
+	photo.operations.run(photo.operations.request(Restore), restoringNextcloud{recorder: recorder})
 }

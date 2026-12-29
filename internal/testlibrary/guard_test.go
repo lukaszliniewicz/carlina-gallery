@@ -17,7 +17,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testlibrary"
 )
@@ -31,7 +30,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 	library.AddVectors(t)
 	library.AddPlaces(t)
 	// Ben sees the first two libraries, with 130,000 photos.
-	user, session := testlibrary.ID("person", 2), testlibrary.ID("session", 2)
+	user := testlibrary.ID("person", 2)
 	page := make([]string, 60)
 	for index := range page {
 		page[index] = testlibrary.ID("photo", 1+index*2000)
@@ -131,15 +130,6 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			return summary.Photos, err
 		}, 10_000},
 		{"trash as a list", 13000, list(photolist.Query{Limit: 200, Sort: "trashed", Selection: choose(t, `{"trashed":true}`)}), 200},
-		{"trash, first page", 2000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
-			repository, err := sourcemutation.NewRepository(pool, queue(t, pool))
-			if err != nil {
-				return 0, err
-			}
-			page, err := repository.Trash(ctx, sourcemutation.Actor{UserID: user, SessionID: session, CSRFHash: testlibrary.CSRFHash, RequestID: "guard"},
-				sourcemutation.TrashOptions{})
-			return len(page.Items), err
-		}, 60},
 		{"list of albums", 55000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			albums, err := photolist.New(pool).Albums(ctx, user)
 			return len(albums), err

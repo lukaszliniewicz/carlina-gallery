@@ -517,7 +517,7 @@ func TestRightsThatEndMeanwhile(t *testing.T) {
 			if _, err := ending.Exec(t.Context(), end, manager.UserID); err != nil {
 				t.Fatal(err)
 			}
-			changes := []string{`{"library_favourite":true}`, `{"remove_tags":["Sea"]}`, `{"taken":{"at":"2001-02-03"}}`, `{"location":{"none":true}}`}
+			changes := []string{`{"library_favourite":true}`, `{"remove_tags":["Sea"]}`, `{"taken":{"at":"2001-02-03"}}`, `{"location":{"none":true}}`, `{"trash":true}`}
 			var group sync.WaitGroup
 			for _, change := range changes {
 				group.Go(func() {

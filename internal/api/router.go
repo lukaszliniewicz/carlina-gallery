@@ -25,7 +25,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/readiness"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/retention"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
 )
@@ -58,7 +57,6 @@ type Dependencies struct {
 	PhotoChanges       PhotoChanges
 	Retention          retention.Service
 	ManagedPurge       managedpurge.Service
-	SourceMutation     sourcemutation.Service
 	Logger             *slog.Logger
 	Now                func() time.Time
 }
@@ -98,20 +96,17 @@ func New(dependencies Dependencies) http.Handler {
 	})
 	mux.HandleFunc("GET /api/v1/config/public", func(writer http.ResponseWriter, request *http.Request) {
 		writeJSON(writer, http.StatusOK, map[string]any{
-			"product_name":                    config.ProductName,
-			"environment":                     dependencies.Config.Environment,
-			"authentication_enabled":          dependencies.Identity != nil,
-			"nextcloud_linking_enabled":       nextcloudEnabled(request, dependencies),
-			"source_management_enabled":       dependencies.Identity != nil && dependencies.Sources != nil,
-			"gallery_enabled":                 dependencies.Identity != nil && dependencies.Gallery != nil,
-			"search_results_enabled":          dependencies.Identity != nil && dependencies.LibrarySearch != nil,
-			"browser_upload_enabled":          dependencies.Identity != nil && dependencies.Uploads != nil,
-			"taxonomy_tags_enabled":           dependencies.Identity != nil && dependencies.Tags != nil,
-			"retention_policy_enabled":        dependencies.Identity != nil && dependencies.Retention != nil,
-			"managed_purge_enabled":           dependencies.Identity != nil && dependencies.ManagedPurge != nil,
-			"source_mutation_enabled":         dependencies.Identity != nil && dependencies.SourceMutation != nil,
-			"source_mutation_batches_enabled": dependencies.Identity != nil && dependencies.SourceMutation != nil,
-			"trash_view_enabled":              dependencies.Identity != nil && dependencies.SourceMutation != nil,
+			"product_name":              config.ProductName,
+			"environment":               dependencies.Config.Environment,
+			"authentication_enabled":    dependencies.Identity != nil,
+			"nextcloud_linking_enabled": nextcloudEnabled(request, dependencies),
+			"source_management_enabled": dependencies.Identity != nil && dependencies.Sources != nil,
+			"gallery_enabled":           dependencies.Identity != nil && dependencies.Gallery != nil,
+			"search_results_enabled":    dependencies.Identity != nil && dependencies.LibrarySearch != nil,
+			"browser_upload_enabled":    dependencies.Identity != nil && dependencies.Uploads != nil,
+			"taxonomy_tags_enabled":     dependencies.Identity != nil && dependencies.Tags != nil,
+			"retention_policy_enabled":  dependencies.Identity != nil && dependencies.Retention != nil,
+			"managed_purge_enabled":     dependencies.Identity != nil && dependencies.ManagedPurge != nil,
 		})
 	})
 	registerIdentityRoutes(mux, dependencies)
@@ -140,7 +135,6 @@ func New(dependencies Dependencies) http.Handler {
 	registerAlbumRoutes(mux, dependencies)
 	registerRetentionRoutes(mux, dependencies)
 	registerManagedPurgeRoutes(mux, dependencies)
-	registerSourceMutationRoutes(mux, dependencies)
 	registerMapRoutes(mux, dependencies)
 	mux.Handle("/", webHandler(dependencies))
 

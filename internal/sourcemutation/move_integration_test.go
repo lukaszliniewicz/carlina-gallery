@@ -10,8 +10,47 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
+
+// begun is what a photo is like after somebody has asked to move it.
+type begun struct {
+	mutationID string
+	state      LifecycleState
+	generation int64
+}
+
+// begin does what photochanges does once it knows that the person may move the photo.
+func begin(ctx context.Context, repository *Repository, actor Actor, assetID string, operation Operation) (begun, error) {
+	return database.Retry(ctx, func() (move begun, err error) {
+		err = pgx.BeginTxFunc(ctx, repository.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SELECT FROM carlina.assets WHERE asset_id = $1::uuid FOR UPDATE`, assetID); err != nil {
+				return err
+			}
+			if err := repository.Begin(ctx, tx, actor, assetID, operation); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `
+				SELECT lifecycle_mutation_id::text, state, lifecycle_generation FROM carlina.assets WHERE asset_id = $1::uuid`, assetID).
+				Scan(&move.mutationID, &move.state, &move.generation)
+		})
+		return move, err
+	})
+}
+
+// seen returns the photo as its person sees it, or nothing.
+func seen(t *testing.T, ctx context.Context, pool *pgxpool.Pool, photo mutationFixture) (photos []photolist.Seen) {
+	t.Helper()
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) (err error) {
+		photos, err = photolist.See(ctx, tx, photo.UserID, []string{photo.AssetID})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return photos
+}
 
 // moved is a photo of the gallery, or of Nextcloud, that a test moves around.
 type moved struct {
@@ -25,18 +64,9 @@ func (photo moved) in(change func(pgx.Tx) error) error {
 	return pgx.BeginTxFunc(photo.Context(), photo.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, change)
 }
 
-func (photo moved) begin(operation Operation, key string) (mutationID string, err error) {
-	photo.Helper()
-	generation := directLifecycleState(photo.T, photo.Context(), photo.pool, photo.AssetID).generation
-	if err := photo.in(func(tx pgx.Tx) error {
-		return photo.repository.ApplyTx(photo.Context(), tx, photo.Actor, Input{
-			AssetID: photo.AssetID, ExpectedRevisionID: photo.RevisionID, ExpectedGeneration: generation, Operation: operation, IdempotencyKey: key,
-		})
-	}); err != nil {
-		return "", err
-	}
-	err = photo.pool.QueryRow(photo.Context(), `SELECT lifecycle_mutation_id::text FROM carlina.assets WHERE asset_id = $1::uuid`, photo.AssetID).Scan(&mutationID)
-	return mutationID, err
+func (photo moved) begin(operation Operation) (mutationID string, err error) {
+	move, err := begin(photo.Context(), photo.repository, photo.Actor, photo.AssetID, operation)
+	return move.mutationID, err
 }
 
 func (photo moved) takeBack() (back bool) {
@@ -84,7 +114,7 @@ func TestAMoveThatHasNotBegunIsTakenBack(t *testing.T) {
 				before, then LifecycleState
 			}{{Trash, Active, Trashed}, {Restore, Trashed, Active}} {
 				operation := string(test.operation)
-				mutationID, err := photo.begin(test.operation, operation+"-1")
+				mutationID, err := photo.begin(test.operation)
 				if err != nil || !photo.takeBack() {
 					t.Fatalf("%s is not taken back, %v", operation, err)
 				}
@@ -97,7 +127,7 @@ func TestAMoveThatHasNotBegunIsTakenBack(t *testing.T) {
 					t.Fatalf("%s is taken back twice", operation)
 				}
 
-				if mutationID, err = photo.begin(test.operation, operation+"-2"); err != nil {
+				if mutationID, err = photo.begin(test.operation); err != nil {
 					t.Fatal(err)
 				}
 				job := claimExactMutationJob(t, ctx, pool, jobRepository, mutationID, operation)
@@ -111,7 +141,7 @@ func TestAMoveThatHasNotBegunIsTakenBack(t *testing.T) {
 			}
 
 			// Nobody has looked at the file since it came back from the trash.
-			if _, err := photo.begin(Trash, "trash-3"); name == "in Nextcloud" && !errors.Is(err, ErrUnsupported) {
+			if _, err := photo.begin(Trash); name == "in Nextcloud" && !errors.Is(err, ErrUnsupported) {
 				t.Errorf("move a file that has just come back: %v", err)
 			}
 		})
@@ -123,7 +153,7 @@ func TestAMoveThatHasNotBegunIsTakenBack(t *testing.T) {
 func TestAMoveThatNextcloudMayKnowIsNotTakenBack(t *testing.T) {
 	ctx, pool, repository, _ := openMutationAcceptance(t)
 	photo := moved{t, insertNextcloudMutationFixture(t, ctx, pool, "sent").mutationFixture, pool, repository}
-	mutationID, err := photo.begin(Trash, "trash")
+	mutationID, err := photo.begin(Trash)
 	if err != nil {
 		t.Fatal(err)
 	}
