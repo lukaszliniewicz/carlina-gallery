@@ -387,7 +387,9 @@ func (cloud *changingCloud) Move(ctx context.Context, from, to, mark string) err
 	case goes:
 		err = cloud.toTrash(ctx, from, mark)
 	case comes:
-		err = cloud.outOfTrash(ctx, to, mark, func() (nextcloud.DAVTrashEntry, error) { return cloud.trashed(ctx, id) })
+		if err = cloud.takes(ctx, to, mark); err == nil {
+			err = cloud.outOfTrash(ctx, to, mark, func() (nextcloud.DAVTrashEntry, error) { return cloud.trashed(ctx, id) })
+		}
 	default:
 		err = cloud.place(ctx, from, to, mark)
 	}
@@ -449,6 +451,19 @@ func (cloud *changingCloud) toTrash(ctx context.Context, folder, mark string) er
 	}
 	err = cloud.client.DeleteDAVDirectory(ctx, cloud.tree.user, cloud.tree.login, cloud.tree.password, folder)
 	return cloud.changing(ctx, err, func() bool { return cloud.stays(ctx, folder, mark) == nil })
+}
+
+// takes says whether something can go from the trash to a place. Nextcloud takes it out
+// first, so it could not stay in the trash if the name is taken.
+func (cloud *changingCloud) takes(ctx context.Context, place, mark string) error {
+	there, err := cloud.look(ctx, place)
+	switch {
+	case errors.Is(err, ErrNotFound), err == nil && !isAnother(there.mark(), mark):
+		return nil
+	case err == nil, errors.Is(err, ErrChanged):
+		return sourcemutation.ErrTaken
+	}
+	return err
 }
 
 // outOfTrash brings something back in two steps. Nextcloud alone decides where it goes at

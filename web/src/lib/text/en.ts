@@ -636,6 +636,7 @@ export const en = {
       busy: 'Files in it are being moved at the moment. Try again when that is done.',
       too_many_photos: 'There are too many photos in it. Move the folders in it to the trash one by one.',
       other_drive: 'The gallery only moves files within one chosen folder.',
+      in_trash: 'Something in the folder changed at the last moment, and it could not go back. So it is in the trash now. You can undo this under “What has been changed”.',
       changed_since: 'Something has changed since then, so this cannot be undone.',
       not_allowed: 'Only owners and managers of the library can do this, and in Nextcloud only the person whose account it is.',
       folder_refused: 'Nextcloud did not allow this. Either you may not change this folder there, or it does not take such a name.',

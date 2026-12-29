@@ -12,7 +12,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
-// folderRefusals say why a folder stays as it is.
+// folderRefusals say why a folder stays as it is, or why it does not although it should.
 var folderRefusals = map[string]string{
 	source.FolderNameTaken:     "something with this name is there already",
 	source.FolderChosen:        "this is the folder that has been chosen for the library, so it stays where it is",
@@ -23,6 +23,7 @@ var folderRefusals = map[string]string{
 	source.FolderTooLarge:      "there are too many files in this folder to delete it at once. Please begin with the folders in it",
 	source.FolderOtherDrive:    "the gallery cannot move folders from one drive or one chosen folder to another",
 	source.FolderNotConfirmed:  "please confirm how many photos and other files go to the trash",
+	source.FolderInTrash:       "something in the folder changed at the last moment, and it could not go back, so it is in the trash",
 }
 
 func registerFolderRoutes(mux *routes, dependencies Dependencies) {

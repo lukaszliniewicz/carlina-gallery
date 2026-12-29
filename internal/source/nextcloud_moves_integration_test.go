@@ -680,3 +680,51 @@ func TestManyPhotosMoveInNextcloud(t *testing.T) {
 		t.Errorf("it goes on asking: %v", asked)
 	}
 }
+
+// Somebody saves something in a folder while it goes to the trash. So it comes back, unless
+// its place is taken by then or Nextcloud has stopped answering.
+func TestAFileComesIntoAFolderOnItsWayToTheTrash(t *testing.T) {
+	for _, when := range []string{"and it goes back", "and its place is taken", "and the answer is lost"} {
+		t.Run(when, func(t *testing.T) {
+			g := inNextcloud(t, map[string]string{"in/a.jpg": "a", "c.jpg": "c"})
+			photos := g.filesOf(g.source)
+			want := map[string]string{trash + "in/a.jpg": "a", trash + "in/late.txt": "late", "c.jpg": "c"}
+			g.cloud.Answer = func(request, _ string, do func() error) error {
+				if request != "delete" {
+					return do()
+				}
+				g.write("in/late.txt", "late")
+				err := do()
+				switch when {
+				case "and its place is taken":
+					g.write("in/other.txt", "of another folder")
+					want["in/other.txt"] = "of another folder"
+				case "and the answer is lost":
+					err = errLost
+				}
+				return err
+			}
+			_, err := g.trashFolder(g.at("in"), 1, 0)
+			g.cloud.Answer = nil
+			g.wantOpenMoves("afterwards", 0)
+			if when == "and it goes back" {
+				var refused *source.FolderRefused
+				if !errors.As(err, &refused) || refused.Reason != source.FolderNotConfirmed || refused.Contents != (source.FolderContents{Photos: 1, OtherFiles: 1}) {
+					t.Errorf("a folder with one more file: %v, %+v", err, refused)
+				}
+				g.wantFiles(map[string]string{"in/a.jpg": "a", "in/late.txt": "late", "c.jpg": "c"})
+				g.samePhotos("back", photos, same("in/a.jpg", "c.jpg"))
+				return
+			}
+			g.wantReason("a folder that cannot go back", err, "in_trash")
+			g.wantFiles(want)
+			g.samePhotos("in the trash", photos, same("c.jpg"))
+
+			// The log has it, so there is a way back.
+			g.cloud.Remove(g.path("in/other.txt"))
+			g.cloud.Remove(g.path("in"))
+			g.wantReason("take back", g.undo(g.text(`SELECT change_id::text FROM carlina.change_log`)), "done")
+			g.samePhotos("taken back", photos, same("in/a.jpg", "c.jpg"))
+		})
+	}
+}
