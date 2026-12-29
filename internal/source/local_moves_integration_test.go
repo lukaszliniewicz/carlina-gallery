@@ -689,6 +689,35 @@ func TestAFolderWhosePhotosAreAllInTheTrash(t *testing.T) {
 	g.wantFiles(map[string]string{"a.jpg": "a"})
 }
 
+// While the account of its owner is switched off, a source is left alone, also if a scan had
+// begun before. The look into the trash comes when the account is on again.
+func TestTheTrashOfASwitchedOffAccount(t *testing.T) {
+	g := newChanging(t)
+	g.save(t, "a.jpg", "a", 0)
+	g.work(t)
+	g.trashed(g.photo("a.jpg"))
+	for moment, reached := 1, true; reached; moment++ {
+		g.exec(t, `UPDATE carlina.source_bindings SET trash_checked_at = NULL`)
+		reached = false
+		g.duringScan(g.source, moment, func() {
+			reached = true
+			g.exec(t, `UPDATE carlina.users SET state = 'disabled', disabled_at = clock_timestamp() WHERE user_id = $1::uuid`, g.session.User.ID)
+		})
+		g.scan(t)
+		g.before("", nil)
+		if late := g.text(`
+			SELECT (count(*) FILTER (WHERE source.trash_checked_at > owner.disabled_at))::text
+			FROM carlina.source_bindings AS source JOIN carlina.users AS owner ON owner.user_id = source.created_by
+			WHERE source.source_binding_id = $1::uuid`, g.source); late != "0" {
+			t.Errorf("at moment %d, the gallery looked into the trash of an account that is off", moment)
+		}
+		g.exec(t, `UPDATE carlina.users SET state = 'active', disabled_at = NULL WHERE user_id = $1::uuid`, g.session.User.ID)
+		if moment == 1 && !reached {
+			t.Fatal("the scan has done nothing")
+		}
+	}
+}
+
 // On a drive that cannot tell its files apart, a photo that somebody takes out of the
 // trash by hand is a new one. If that goes to the trash too, the record of the old one
 // must not stand for its file. Such drives often take a and A for the same name.
