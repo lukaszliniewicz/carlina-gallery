@@ -20,6 +20,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
@@ -542,6 +543,30 @@ func TestASearchThatEndsAfterTheDeletionKeepsNothing(t *testing.T) {
 		t.Fatalf("publish = %v, want ErrGone", err)
 	}
 	f.expect(t, faces.Status{})
+}
+
+// A search that fails for good after that does not keep its photo from the next one.
+func TestASearchThatFailsAfterTheDeletionIsForgotten(t *testing.T) {
+	f := newFaceFixture(t)
+	f.unseenPhoto(t)
+	f.switchOn(t, true)
+	f.maintain(t)
+	job, found, err := f.queue.ClaimKind(t.Context(), "media", faces.JobKind, "test")
+	if err != nil || !found {
+		t.Fatalf("claim = %t, %v", found, err)
+	}
+	if err := f.faces.DeleteAll(t.Context(), f.admin); err != nil {
+		t.Fatal(err)
+	}
+	ended, err := f.queue.Fail(t.Context(), job.CurrentLease(), jobs.Failure{Code: "media.faces_failed", Message: "the search for faces failed"})
+	if err != nil || ended.State != jobs.StateCancelled {
+		t.Fatalf("the search ended as %s, %v", ended.State, err)
+	}
+	f.switchOn(t, true)
+	f.expect(t, faces.Status{Enabled: true, Waiting: 1})
+	f.maintain(t)
+	f.runAll(t)
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Faces: 2})
 }
 
 // The faces of a new photo and of one from before get their vectors from the same
