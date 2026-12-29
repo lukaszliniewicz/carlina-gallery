@@ -129,6 +129,23 @@ jobs:
           cd dev
           npx playwright test --config playwright.installation.config.mjs --grep "new containers"
 
+      # With the example of the instructions, apart from the certificate.
+      - name: Use it through Caddy with HTTPS
+        env:
+          GALLERY_PASSWORD: another one for this gallery
+          GALLERY_URL: https://photos.localhost
+        run: |
+          # Something of GitHub's listens on port 443 of another local address.
+          sed --quiet '/^photos.example.com {/,/^}/p' docs/installation.md |
+            sed 's/photos.example.com/photos.localhost/; s/^}/    tls internal\n    bind 127.0.0.1\n}/' | tee "$RUNNER_TEMP/Caddyfile"
+          grep --quiet reverse_proxy "$RUNNER_TEMP/Caddyfile"
+          printf '%s\n' "GALLERY_ADDRESS=$GALLERY_URL" GALLERY_PORT=127.0.0.1:8088 > .env
+          docker compose up --detach --no-build --wait --wait-timeout 180
+          docker run --detach --name proxy --network host --volume "$RUNNER_TEMP/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2
+          curl --silent --insecure --retry 20 --retry-all-errors --retry-delay 1 --output /dev/null "$GALLERY_URL"
+          cd dev
+          npx playwright test --config playwright.installation.config.mjs --grep "through a proxy"
+
       - name: Keep the pictures of a failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -142,6 +159,7 @@ jobs:
         run: |
           docker compose ps
           docker compose logs --no-color | tail -n 200
+          if docker inspect proxy > /dev/null 2>&1; then docker logs proxy 2>&1 | tail -n 50; sudo ss -tanp 'sport = :443'; fi
 
   everyday:
     name: Everyday tasks in a browser

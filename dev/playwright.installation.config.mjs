@@ -11,6 +11,8 @@ export default defineConfig({
   reporter: 'list',
   use: {
     baseURL: process.env.GALLERY_URL ?? 'http://localhost:8088',
+    // The test of the proxy has a certificate that no browser knows.
+    ignoreHTTPSErrors: Boolean(process.env.GALLERY_URL),
     viewport: { width: 1440, height: 900 },
     actionTimeout: 15_000,
     navigationTimeout: 30_000,
