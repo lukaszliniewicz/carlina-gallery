@@ -450,6 +450,12 @@ type Answer struct {
 	Failed string `json:"failed,omitempty"`
 }
 
+// Unanswered says whether an answer has no result. A model that skips a photo although
+// nobody has asked it to choose has not answered either.
+func (batch Batch) Unanswered(answer Answer) bool {
+	return answer.Failed != "" || answer.Skip != "" && !batch.choosy
+}
+
 // What has become of an answer.
 const (
 	Stored  = "stored"

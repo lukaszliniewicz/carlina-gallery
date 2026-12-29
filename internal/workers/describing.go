@@ -131,9 +131,7 @@ func (worker *DescribingWorker) begin(ctx context.Context) error {
 			worker: worker, registry: registry, provider: known[index], trying: job.Trying,
 			who: queue.Worker{Actor: queue.Actor{UserID: job.UserID}, Provider: job.Writer.Provider, Model: job.Writer.Model},
 		}
-		// There is time for the answer, for a check of the provider and for the rest.
-		minutes := min(int(2*one.provider.Timeout/time.Minute)+5, 120)
-		if one.batch, err = worker.queue.Next(ctx, one.who, queue.Wanted{Photos: 1, Minutes: minutes}); err != nil {
+		if one.batch, err = worker.queue.Next(ctx, one.who, queue.Wanted{Photos: 1, Minutes: one.minutes(1)}); err != nil {
 			return err
 		}
 		if len(one.batch.Photos) == 0 {
@@ -150,7 +148,9 @@ func (worker *DescribingWorker) begin(ctx context.Context) error {
 // described is how it went with a photo.
 type described struct {
 	writer queue.Writer
-	trying bool
+	// registry has the provider as it was asked.
+	registry *providers.Registry
+	trying   bool
 	// works means that the model has given an answer that can be used.
 	works bool
 	// problem is one of the queue, or empty if this photo says nothing about the model.
@@ -171,6 +171,11 @@ func (worker *DescribingWorker) settle(ctx context.Context, end described) {
 			err = worker.queue.Works(ctx, end.writer)
 		}
 	case end.problem != "":
+		if now, err := worker.providers.Registry(ctx); err == nil && now != end.registry {
+			// Somebody has changed the providers in the meantime, perhaps because of this
+			// problem. The next photo shows whether it is still there.
+			return
+		}
 		worker.failures[end.writer]++
 		if end.photo && !end.trying && worker.failures[end.writer] < describingFailuresInARow {
 			return
@@ -204,17 +209,20 @@ type describing struct {
 	trying   bool
 }
 
+// minutes is enough time for some answers of the provider and for what the gallery does
+// with them.
+func (one describing) minutes(answers int) int {
+	return min(answers*int(one.provider.Timeout/time.Minute)+5, 120)
+}
+
 func (one describing) run(ctx context.Context) described {
-	end := described{writer: queue.Writer{Provider: one.who.Provider, Model: one.who.Model}, trying: one.trying}
+	end := described{writer: queue.Writer{Provider: one.who.Provider, Model: one.who.Model}, registry: one.registry, trying: one.trying}
 	outcome, err := one.ask(ctx)
 	var refused *providers.ProviderError
 	switch {
 	case err == nil:
-		// Again and SetAside follow from what the model says about the picture.
-		end.works = outcome != queue.Again && outcome != queue.SetAside
-		if !end.works {
-			end.photo, end.problem, end.err = true, queue.ProblemRefused, errUnusable
-		}
+		// If the photo has another file by now, nobody has looked at what the model says.
+		end.works = outcome != queue.Again
 	case ctx.Err() != nil:
 		one.giveBack(ctx, 0)
 	case errors.Is(err, queue.ErrWithdrawn):
@@ -232,7 +240,11 @@ func (one describing) run(ctx context.Context) described {
 			one.giveBack(ctx, 0)
 			break
 		}
-		// The provider or the photo? A plain picture shows it.
+		// The provider or the photo? Two plain pictures show it. The photo stays with this
+		// worker until then.
+		if _, err := one.worker.queue.Keep(ctx, one.who, one.batch.Claim, one.minutes(2)); err != nil {
+			one.worker.logger.Error("keep a photo during the check of an AI service", "error", err)
+		}
 		if check := one.registry.CheckVision(ctx, one.provider.Key, one.provider.ConfigDigest, one.who.Model); check != nil {
 			end.err = check
 			if errors.As(check, &refused) {
@@ -278,7 +290,7 @@ func (one describing) ask(ctx context.Context) (outcome string, err error) {
 		return "", err
 	}
 	var answer queue.Answer
-	if json.Unmarshal(response.Components, &answer) != nil {
+	if json.Unmarshal(response.Components, &answer) != nil || one.batch.Unanswered(answer) {
 		return "", errUnusable
 	}
 	if outcome, err = one.handIn(ctx, answer); err == nil && outcome == queue.Refused {
