@@ -99,16 +99,22 @@ export type KnownPlace = { id: number; name: string; region?: string; country: s
 export const placesCalled = async (text: string, signal?: AbortSignal) =>
   (await ask<{ places: KnownPlace[] }>(`/api/v1/places?${new URLSearchParams({ text })}`, { signal })).places;
 
-/** The page of a folder has only the photos that are directly in it. */
-const leavesFolder = (change: Change, { selection }: Question) =>
-  'move' in change && typeof selection?.folder === 'string' && !selection.subfolders && selection.folder !== change.move.to;
+/** The page of a folder has only the photos that are directly in it. A list with subfolders has those in all folders below it. */
+function leavesFolder(change: Change, { selection }: Question, above?: string[]) {
+  if (!('move' in change) || typeof selection?.folder !== 'string' || selection.folder === change.move.to) return false;
+  return !selection.subfolders || (above !== undefined && !above.includes(selection.folder));
+}
 
-/** Whether the photos are somewhere else afterwards, so that a page with one of them goes on to the next. */
-export const leaves = (change: Change, question: Question) => 'trash' in change || 'restore' in change || leavesFolder(change, question);
+/**
+ * Whether the photos are somewhere else afterwards, so that a page with one of them goes on to the next. `above` has the
+ * folders above the one into which they move, if they are known.
+ */
+export const leaves = (change: Change, question: Question, above?: string[]) =>
+  'trash' in change || 'restore' in change || leavesFolder(change, question, above);
 
 /** What a list of these photos can show at once, without asking the server again. */
-export function applied(photo: Photo, change: Change, question: Question): Photo | undefined {
-  if (leaves(change, question)) return undefined;
+export function applied(photo: Photo, change: Change, question: Question, above?: string[]): Photo | undefined {
+  if (leaves(change, question, above)) return undefined;
   if ('remove_from_album' in change && question.selection?.album === change.remove_from_album) return undefined;
   if ('rename' in change) return { ...photo, name: change.rename.name + endingOf(photo.name) };
   if ('favourite' in change) return { ...photo, favourite: change.favourite };

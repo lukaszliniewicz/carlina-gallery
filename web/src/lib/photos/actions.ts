@@ -16,6 +16,8 @@ export type Target = {
   leave?: () => void;
   /** They are there again. */
   back?: () => void;
+  /** The folders above the one into which the photos move. */
+  above?: string[];
 };
 
 export const only = (photo: Photo): Target => ({ which: () => ({ photos: [photo.id] }), has: (id) => id === photo.id });
@@ -72,8 +74,8 @@ export async function act(
       along += outcome.along ?? 0;
       undo.unshift(...(outcome.undo ?? []));
       if (outcome.id && outcome.changed) undo.unshift({ entry: outcome.id, photos: outcome.changed });
-      if (outcome.changed && leaves(change, list.question)) target.leave?.();
-      for (const month of list.show(change, (id) => meant(id) && !refused.has(id))) months.add(month);
+      if (outcome.changed && leaves(change, list.question, target.above)) target.leave?.();
+      for (const month of list.show(change, (id) => meant(id) && !refused.has(id), target.above)) months.add(month);
     }
   } catch (error) {
     // The changes before this one stay, so there has to be a way back from them.

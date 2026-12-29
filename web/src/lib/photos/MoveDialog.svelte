@@ -5,7 +5,7 @@
   import Where from '../folders/Where.svelte';
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
-  import { act } from './actions';
+  import { act, type Target } from './actions';
   import { detailsOf } from './api';
   import type { Asked } from './Asking.svelte';
 
@@ -38,8 +38,12 @@
   async function move() {
     if (busy || !to) return;
     busy = true;
-    const { id, name } = to;
-    if (await act(list, target, [{ move: { to: id, number } }], (moved, along) => t.done.move(moved, name, along))) onclose(true);
+    const { id, name, path } = to;
+    const photos: Target = {
+      which: () => target.which(), has: (photo) => target.has(photo), leave: () => target.leave?.(), back: () => target.back?.(),
+      above: path.map((folder) => folder.id)
+    };
+    if (await act(list, photos, [{ move: { to: id, number } }], (moved, along) => t.done.move(moved, name, along))) onclose(true);
     busy = false;
   }
 </script>
