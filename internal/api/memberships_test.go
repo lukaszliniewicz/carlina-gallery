@@ -71,6 +71,7 @@ func TestLibrariesAreMadeAndRenamed(t *testing.T) {
 		last              string
 	}{
 		"made":                      {identity.SystemRoleAdmin, create, `{"name":"Anna","owner_id":"u"}`, true, nil, 201, "create Anna for u"},
+		"made in a language":        {identity.SystemRoleAdmin, create, `{"name":"Anna","owner_id":"u","language":"pl"}`, true, nil, 201, "create Anna for u pl"},
 		"made by somebody else":     {identity.SystemRoleUser, create, `{"name":"Anna","owner_id":"u"}`, true, nil, 403, ""},
 		"made from another site":    {identity.SystemRoleAdmin, create, `{"name":"Anna","owner_id":"u"}`, false, nil, 403, ""},
 		"a name that is taken":      {identity.SystemRoleAdmin, create, `{"name":"Anna","owner_id":"u"}`, true, identity.ErrConflict, 409, "create Anna for u"},
@@ -113,8 +114,8 @@ func (administration *stubAdministration) RevokeMembership(context.Context, iden
 	return nil
 }
 
-func (administration *stubAdministration) CreateLibrary(_ context.Context, _ identity.Session, name, ownerID, _ string) (string, error) {
-	administration.last = "create " + name + " for " + ownerID
+func (administration *stubAdministration) CreateLibrary(_ context.Context, _ identity.Session, library identity.NewLibrary, ownerID, _ string) (string, error) {
+	administration.last = strings.TrimSpace("create " + library.Name + " for " + ownerID + " " + library.Language)
 	return "new", administration.err
 }
 

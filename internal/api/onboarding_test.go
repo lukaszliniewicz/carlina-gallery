@@ -14,7 +14,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
 
-const onboardingLibraryBody = `{"name":"Photos"}`
+const onboardingLibraryBody = `{"name":"Photos","language":"pl"}`
 
 func TestInitialLibraryOnboardingRouteCreatesAndReplaysWithoutStoreDetails(t *testing.T) {
 	t.Parallel()
@@ -29,7 +29,7 @@ func TestInitialLibraryOnboardingRouteCreatesAndReplaysWithoutStoreDetails(t *te
 
 	created := httptest.NewRecorder()
 	handler.ServeHTTP(created, authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", onboardingLibraryBody, true))
-	if created.Code != http.StatusCreated || service.calls != 1 || service.input.Name != "Photos" {
+	if created.Code != http.StatusCreated || service.calls != 1 || service.input != (identity.NewLibrary{Name: "Photos", Language: "pl"}) {
 		t.Fatalf("create status=%d calls=%d input=%+v body=%s", created.Code, service.calls, service.input, created.Body.String())
 	}
 	if created.Header().Get("Cache-Control") != "no-store" || !strings.Contains(created.Body.String(), `"created":true`) ||
@@ -108,17 +108,15 @@ func TestInitialLibraryOnboardingRouteRequiresCurrentAdminAndUnsafeAuthorization
 	}
 }
 
-func TestInitialLibraryOnboardingRouteAcceptsOnlyAName(t *testing.T) {
+func TestInitialLibraryOnboardingRouteRefusesAnythingElse(t *testing.T) {
 	t.Parallel()
 	bodies := []string{
-		`{}`,
+		`[]`,
 		`{"title":"Photos"}`,
-		`{"name":null}`,
 		`{"name":42}`,
 		`{"name":"Photos","unknown":true}`,
-		`{"name":"Photos","name":"Other"}`,
 		onboardingLibraryBody + ` trailing`,
-		`{"name":"` + strings.Repeat("x", maxOnboardingLibraryBodyBytes) + `"}`,
+		`{"name":"` + strings.Repeat("x", maxIdentityBodyBytes) + `"}`,
 	}
 	for _, body := range bodies {
 		body := body
@@ -127,7 +125,7 @@ func TestInitialLibraryOnboardingRouteAcceptsOnlyAName(t *testing.T) {
 			handler := onboardingTestHandler(authenticatedStub(identity.SystemRoleAdmin), service)
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/v1/onboarding/library", body, true))
-			if response.Code != http.StatusBadRequest || service.calls != 0 || !strings.Contains(response.Body.String(), `"invalid_onboarding_input"`) {
+			if response.Code != http.StatusBadRequest || service.calls != 0 || !strings.Contains(response.Body.String(), `"invalid_json"`) {
 				t.Fatalf("status=%d calls=%d body=%s", response.Code, service.calls, response.Body.String())
 			}
 		})
@@ -177,12 +175,12 @@ type stubOnboardingService struct {
 	err       error
 	calls     int
 	session   identity.Session
-	input     identity.CreateInitialLibraryInput
+	input     identity.NewLibrary
 	requestID string
 }
 
 func (service *stubOnboardingService) CreateInitialLibrary(_ context.Context, session identity.Session,
-	input identity.CreateInitialLibraryInput, requestID string,
+	input identity.NewLibrary, requestID string,
 ) (identity.OnboardingLibraryResult, error) {
 	service.calls++
 	service.session = session

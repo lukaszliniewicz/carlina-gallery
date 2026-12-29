@@ -5,6 +5,7 @@ package identity_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,7 +47,7 @@ func TestEverybodyCanHaveALibraryOfTheirOwn(t *testing.T) {
 	testsupport.Exec(t, pool, `UPDATE carlina.users SET system_role = 'admin' WHERE user_id = $1::uuid`, administratorID)
 	administrator, anna, ben := signIn(administratorID), signIn(annaID), signIn(benID)
 
-	id, err := repository.CreateLibrary(t.Context(), administrator, " Anna’s photos ", annaID, "test")
+	id, err := repository.CreateLibrary(t.Context(), administrator, identity.NewLibrary{Name: " Anna’s photos ", Language: "pl"}, annaID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +68,19 @@ func TestEverybodyCanHaveALibraryOfTheirOwn(t *testing.T) {
 	}
 	if got := libraries(administratorID); len(got) != 1 {
 		t.Fatalf("the administrator has %q, want nothing of Anna’s", got)
+	}
+	first := func(libraryID string) (tags string) {
+		t.Helper()
+		if err := pool.QueryRow(t.Context(), `
+			SELECT string_agg(tag.label, ', ' ORDER BY tag.ancestors, tag.label) FILTER (WHERE tag.facet = 'scene' AND above.label IN ('Season', 'Pora roku')) || ' of ' || count(*)
+			FROM carlina.active_tags AS tag JOIN carlina.active_tags AS above ON above.node_id = tag.ancestors[cardinality(tag.ancestors)]
+			WHERE tag.library_id = $1::uuid`, libraryID).Scan(&tags); err != nil {
+			t.Fatal(err)
+		}
+		return tags
+	}
+	if english, polish := first(gallery.LibraryID), first(id); english != "Autumn, Spring, Summer, Winter of 43" || polish != "Jesień, Lato, Wiosna, Zima of 43" {
+		t.Errorf("the libraries begin with %q and %q", english, polish)
 	}
 	// Photos in it are for nobody else, not even for the administrator.
 	private, err := testsupport.InsertPhoto(t.Context(), pool, id, testsupport.Original{})
@@ -101,6 +115,7 @@ func TestEverybodyCanHaveALibraryOfTheirOwn(t *testing.T) {
 		"no name":                       {repository.RenameLibrary(t.Context(), anna, id, " ", "test"), identity.ErrInvalidInput},
 		"made without being allowed to": {create(t, repository, anna, "Other", annaID), identity.ErrForbidden},
 		"made for nobody":               {create(t, repository, administrator, "Other", missing), identity.ErrInvalidInput},
+		"made in an unknown language":   {create(t, repository, administrator, "Other", benID, "xx"), identity.ErrInvalidInput},
 		"made with a name that exists":  {create(t, repository, administrator, "Mine", benID), identity.ErrConflict},
 	} {
 		if !errors.Is(test.got, test.want) {
@@ -112,7 +127,7 @@ func TestEverybodyCanHaveALibraryOfTheirOwn(t *testing.T) {
 	}
 }
 
-func create(t *testing.T, repository *identity.Repository, session identity.Session, name, ownerID string) error {
-	_, err := repository.CreateLibrary(t.Context(), session, name, ownerID, "test")
+func create(t *testing.T, repository *identity.Repository, session identity.Session, name, ownerID string, language ...string) error {
+	_, err := repository.CreateLibrary(t.Context(), session, identity.NewLibrary{Name: name, Language: strings.Join(language, "")}, ownerID, "test")
 	return err
 }

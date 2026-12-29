@@ -91,13 +91,13 @@ func registerLibraryRoutes(mux *routes, dependencies Dependencies) {
 			return
 		}
 		var body struct {
-			Name    string `json:"name"`
+			identity.NewLibrary
 			OwnerID string `json:"owner_id"`
 		}
 		if !decodeIdentityJSON(writer, request, &body) {
 			return
 		}
-		id, err := dependencies.Admin.CreateLibrary(request.Context(), session, body.Name, body.OwnerID, requestID(request))
+		id, err := dependencies.Admin.CreateLibrary(request.Context(), session, body.NewLibrary, body.OwnerID, requestID(request))
 		if err != nil {
 			writeIdentityServiceError(writer, request, dependencies, "create a library", err)
 			return

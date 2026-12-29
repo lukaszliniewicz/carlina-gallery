@@ -167,7 +167,7 @@ func TestAModelTagsAPhotoThatSomebodyIsChanging(t *testing.T) {
 	}
 	// The person has given the photo one of them already, so the other one makes sure
 	// that the table of tags is written.
-	seen := []descriptions.Result{{PhotoID: photo.AssetID, Version: photo.RevisionID, Model: "example", Detail: descriptions.Tags, Tags: []string{tag("Sea"), tag("animal")}}}
+	seen := []descriptions.Result{{PhotoID: photo.AssetID, Version: photo.RevisionID, Model: "example", Detail: descriptions.Tags, Tags: []string{tag("Sea"), tag("Animals")}}}
 	holder, err := f.pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -207,7 +207,7 @@ func TestAModelTagsAPhotoThatSomebodyIsChanging(t *testing.T) {
 	if err := errors.Join(<-described, <-changed); err != nil {
 		t.Fatal(err)
 	}
-	if left := f.query(`SELECT string_agg(label || ' ' || origin, ', ') FROM carlina.photo_tags JOIN carlina.active_tags ON node_id = tag_id`); left != "animal ai" {
+	if left := f.query(`SELECT string_agg(label || ' ' || origin, ', ') FROM carlina.photo_tags JOIN carlina.active_tags ON node_id = tag_id`); left != "Animals ai" {
 		t.Errorf("the photo has %s", left)
 	}
 	testsupport.CheckPhotoTags(t, f.pool)

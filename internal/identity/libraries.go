@@ -11,8 +11,8 @@ import (
 
 // CreateLibrary makes a library that belongs to one person, often to somebody else than
 // the administrator who makes it. Nobody but the owner sees it until others get access.
-func (repository *Repository) CreateLibrary(ctx context.Context, session Session, name, ownerID, requestID string) (id string, err error) {
-	if name, err = normalizeInitialLibraryName(name); err != nil {
+func (repository *Repository) CreateLibrary(ctx context.Context, session Session, library NewLibrary, ownerID, requestID string) (id string, err error) {
+	if library, err = library.checked(); err != nil {
 		return "", err
 	}
 	if !uuidPattern.MatchString(ownerID) {
@@ -25,7 +25,7 @@ func (repository *Repository) CreateLibrary(ctx context.Context, session Session
 		if err := repository.requireCurrentAdminSessionLocked(ctx, transaction, session); err != nil {
 			return err
 		}
-		if err := freeLibraryName(ctx, transaction, "", name); err != nil {
+		if err := freeLibraryName(ctx, transaction, "", library.Name); err != nil {
 			return err
 		}
 		if _, err := loadActiveUser(ctx, transaction, ownerID); err != nil {
@@ -44,16 +44,16 @@ func (repository *Repository) CreateLibrary(ctx context.Context, session Session
 		}
 		if err := transaction.QueryRow(ctx, `
 			WITH library AS (
-				INSERT INTO carlina.libraries (library_key, name, original_store_id, preview_store_id)
-				VALUES ('library-' || gen_random_uuid(), $1, $2::uuid, $3::uuid) RETURNING library_id
+				INSERT INTO carlina.libraries (library_key, name, original_store_id, preview_store_id, language)
+				VALUES ('library-' || gen_random_uuid(), $1, $2::uuid, $3::uuid, $6) RETURNING library_id
 			)
 			INSERT INTO carlina.library_memberships (library_id, user_id, role, state, location_precision, membership_revision, created_by)
 			SELECT library_id, $4::uuid, 'owner', 'active', 'exact', 1, $5::uuid FROM library
-			RETURNING library_id::text`, name, originals, previews, ownerID, session.User.ID).Scan(&id); err != nil {
+			RETURNING library_id::text`, library.Name, originals, previews, ownerID, session.User.ID, library.Language).Scan(&id); err != nil {
 			return fmt.Errorf("create a library: %w", err)
 		}
 		if err := changelog.LogSetting(ctx, transaction, session.User.ID, session.ID, changelog.SettingChange{
-			Of: changelog.Library, Name: name, After: name, ForGood: true,
+			Of: changelog.Library, Name: library.Name, After: library.Name, ForGood: true,
 		}); err != nil {
 			return err
 		}

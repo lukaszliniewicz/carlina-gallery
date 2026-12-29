@@ -140,7 +140,7 @@ describe('accounts', () => {
     await user.click(screen.getByRole('checkbox', { name: /With a library of their own/ }));
     await user.click(screen.getByRole('button', { name: 'Add a person' }));
     expect(await screen.findByText('Eve can sign in now.')).toBeTruthy();
-    expect(server.calls('POST /api/v1/admin/libraries').map(({ body }) => body)).toEqual([{ name: 'Eve 2', owner_id: eve.id }]);
+    expect(server.calls('POST /api/v1/admin/libraries').map(({ body }) => body)).toEqual([{ name: 'Eve 2', owner_id: eve.id, language: 'en' }]);
   });
 
   it('says when a new person did not get everything', async () => {
@@ -168,7 +168,7 @@ describe('accounts', () => {
     taken = false;
     await user.click(screen.getByRole('button', { name: 'Add a library' }));
     expect(await screen.findByText('Only mine is there now.')).toBeTruthy();
-    expect(server.calls('POST /api/v1/admin/libraries')[1].body).toEqual({ name: 'Only mine', owner_id: cyril.id });
+    expect(server.calls('POST /api/v1/admin/libraries')[1].body).toEqual({ name: 'Only mine', owner_id: cyril.id, language: 'en' });
   });
 
   it('shows only the libraries that somebody has access to, and can give more', async () => {

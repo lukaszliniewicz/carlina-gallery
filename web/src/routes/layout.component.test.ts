@@ -114,7 +114,7 @@ describe('opening the gallery', () => {
     await user.type(name, 'Family photos');
     await user.click(screen.getByRole('button', { name: 'Create library' }));
     expect(await photos()).toBeTruthy();
-    expect(server.calls('POST /api/v1/onboarding/library')[0].body).toEqual({ name: 'Family photos' });
+    expect(server.calls('POST /api/v1/onboarding/library')[0].body).toEqual({ name: 'Family photos', language: 'en' });
   });
 
   it('tells a person without a library whom to ask', async () => {

@@ -107,12 +107,12 @@ func TestModelsUseTheTagsOfTheLibrary(t *testing.T) {
 	f.apply(repository, tags.TaxonomyInput{Operation: tags.TaxonomyRename, NodeID: dog, Label: "Dog"})
 	f.apply(repository, tags.TaxonomyInput{Operation: tags.TaxonomyDeprecate, NodeID: sea})
 	answer := queue.Answer{Number: number(1), Landmarks: []string{" Old  lighthouse", "old lighthouse", ""},
-		Tags: []string{"dog ", "Hound", "SEA", "Kite", "kite", "orange (" + strings.ToLower(groups["scene"]) + ")", "Photograph", "Painting"}}
+		Tags: []string{"dog ", "Hound", "SEA", "Kite", "kite", "orange (" + strings.ToLower(groups["scene"]) + ")", "Photo", "Painting"}}
 	f.same("too many landmarks", f.handIn(worker, batch.Claim, queue.Answer{Number: number(1), Tags: []string{}, Landmarks: make([]string, 9)}),
 		"[refused: these are 9 landmarks, and there can be 8]")
 	f.same("no tags", f.handIn(worker, batch.Claim, queue.Answer{Number: number(1), Landmarks: []string{}}), `[refused: "tags" is missing]`)
 	f.same("the answer", f.handIn(worker, batch.Claim, answer), "[stored]")
-	f.same("tags", f.shown(photos[1]), "Dog ai, Orange ai, photograph ai")
+	f.same("tags", f.shown(photos[1]), "Dog ai, Orange ai, Photo ai")
 	f.same("landmarks", f.query(`SELECT text FROM carlina.photo_descriptions WHERE detail = 'landmarks'`), "Old lighthouse")
 	answer.Number, answer.Tags = number(0), []string{"KITE", "Ship", "Nonsense"}
 	f.handIn(worker, batch.Claim, answer)
@@ -134,7 +134,7 @@ func TestModelsUseTheTagsOfTheLibrary(t *testing.T) {
 	}
 	f.same("proposed tags afterwards", f.proposed(f.UserID), "")
 	f.same("tags of the first photo", f.shown(photos[0]), "Dog ai, Sea person, kite ai")
-	f.same("tags of the second photo", f.shown(photos[1]), "Dog ai, Orange ai, kite ai, photograph ai")
+	f.same("tags of the second photo", f.shown(photos[1]), "Dog ai, Orange ai, Photo ai, kite ai")
 
 	// The decisions are also about what comes later.
 	answer.Number = number(2)

@@ -316,7 +316,7 @@ func TestAProgramTidiesUpTheTagsWithTools(t *testing.T) {
 		check("change_tag_list", map[string]any{"changes": changes}, want)
 	}
 	const done = "This is done."
-	change(done, map[string]any{"name": "Boat", "below": "subject", "description": "swims"}, map[string]any{"name": "Sail", "below": "boat"}, map[string]any{"name": "Ship", "below": "scene"})
+	change(done, map[string]any{"name": "Boat", "below": "What it shows", "description": "swims"}, map[string]any{"name": "Sail", "below": "boat"}, map[string]any{"name": "Ship", "below": "Place and time"})
 	for photo, tag := range map[string]string{gallery.own.AssetID: "Boat", gallery.inFolder.AssetID: "Ship"} {
 		if response := gallery.send("", http.MethodPost, "/api/v1/photos/changes", `{"photos":["`+photo+`"],"change":{"add_tags":["`+tag+`"]}}`); response.Code != http.StatusOK {
 			t.Fatalf("a tag: %d %s", response.Code, response.Body)

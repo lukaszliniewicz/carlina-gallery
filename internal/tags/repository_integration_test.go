@@ -50,14 +50,14 @@ func newFixture(t *testing.T) fixture {
 }
 
 // node returns the tag with this name that every library begins with.
-func (f fixture) node(t *testing.T, label string) string {
+func (f fixture) node(t *testing.T, slug string) string {
 	t.Helper()
 	for _, node := range f.seed.Nodes {
-		if node.Label == label {
+		if node.Slug == slug {
 			return node.ID
 		}
 	}
-	t.Fatalf("a library does not begin with %s", label)
+	t.Fatalf("a library does not begin with %s", slug)
 	return ""
 }
 
@@ -119,7 +119,7 @@ func TestTaxonomyCardinalityAndCurrentTagVersionFences(t *testing.T) {
 	f := newFixture(t)
 	ctx, pool, repository, actor, taxonomy := t.Context(), f.pool, f.repository, f.actor, f.seed
 	mediaID, sceneID, animalID := f.node(t, "media"), f.node(t, "scene"), f.node(t, "animal")
-	first := f.tag(t, animalID, f.node(t, "nature"))
+	first := f.tag(t, animalID, f.node(t, "city"))
 	if _, err := repository.ApplyTaxonomy(ctx, actor, TaxonomyInput{LibraryID: f.libraryID, ExpectedGeneration: taxonomy.Generation, Operation: TaxonomyMove, NodeID: animalID, ParentNodeID: mediaID, IdempotencyKey: "cardinality-move-to-media"}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("move multiple node into media = %v, want ErrInvalidInput", err)
 	}
@@ -173,12 +173,12 @@ func TestTaxonomySnapshotDirectSQLRejectsEmptyOrUnsafeCoverage(t *testing.T) {
 func TestALibraryNeverGetsAWrongListOfTags(t *testing.T) {
 	f := newFixture(t)
 	for _, test := range []struct{ change, want string }{
-		{`DELETE FROM next WHERE label = 'night'`, "each stable node exactly once"},
-		{`UPDATE next SET deprecated = TRUE WHERE label = 'scene'`, "root facets"},
-		{`UPDATE next SET cardinality = 'single' WHERE label = 'night'`, "cardinality is immutable"},
-		{`UPDATE next SET slug = 'macro' WHERE label = 'night'`, "sibling slugs must be unique"},
-		{`UPDATE next SET parent_node_id = (SELECT node_id FROM next WHERE label = 'page') WHERE label = 'document'`, "contains a cycle"},
-		{`UPDATE next SET label = 'dusk' WHERE label = 'night'`, ""},
+		{`DELETE FROM next WHERE slug = 'night'`, "each stable node exactly once"},
+		{`UPDATE next SET deprecated = TRUE WHERE slug = 'scene'`, "root facets"},
+		{`UPDATE next SET cardinality = 'single' WHERE slug = 'night'`, "cardinality is immutable"},
+		{`UPDATE next SET slug = 'sky' WHERE slug = 'night'`, "sibling slugs must be unique"},
+		{`UPDATE next SET parent_node_id = (SELECT node_id FROM next WHERE slug = 'receipt') WHERE slug = 'document'`, "contains a cycle"},
+		{`UPDATE next SET label = 'dusk' WHERE slug = 'night'`, ""},
 	} {
 		err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
 			version := nextDirectTaxonomyVersionID(t, t.Context(), tx)

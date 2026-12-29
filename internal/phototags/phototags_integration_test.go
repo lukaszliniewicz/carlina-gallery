@@ -101,21 +101,21 @@ func TestPhotoTagsFollowEveryChange(t *testing.T) {
 			Detail: descriptions.Tags, Tags: named([]string{"subject.food", "subject.animal", "media.photograph"})}})
 	})
 	has("the same tag from both", map[string]string{"subject.food": "person", "subject.animal": "ai", "media.photograph": "ai"})
-	gives("media.painting")
-	has("another medium of a person", map[string]string{"subject.food": "ai", "subject.animal": "ai", "media.painting": "person"})
+	gives("media.artwork")
+	has("another medium of a person", map[string]string{"subject.food": "ai", "subject.animal": "ai", "media.artwork": "person"})
 	for selection, want := range map[string]bool{
 		`{"tag":%q,"from":"ai"}`: true, `{"tag":%q,"from":"people"}`: false, `{"tag":%q}`: true,
 	} {
 		finds(fmt.Sprintf(selection, ids["subject.food"]), want)
-		finds(fmt.Sprintf(selection, ids["media.painting"]), want != (selection != `{"tag":%q}`))
+		finds(fmt.Sprintf(selection, ids["media.artwork"]), want != (selection != `{"tag":%q}`))
 	}
 	finds(fmt.Sprintf(`{"tag":%q,"from":"ai","below":true}`, ids["subject"]), true)
 	hides("subject.animal")
-	has("a hidden tag", map[string]string{"subject.food": "ai", "media.painting": "person"})
+	has("a hidden tag", map[string]string{"subject.food": "ai", "media.artwork": "person"})
 
 	// Whoever hides a tag hides what is below it, also after the tag has moved.
 	hides("subject")
-	has("a hidden branch", map[string]string{"media.painting": "person"})
+	has("a hidden branch", map[string]string{"media.artwork": "person"})
 	taxonomy, err := tags.NewRepository(pool)
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +125,7 @@ func TestPhotoTagsFollowEveryChange(t *testing.T) {
 		Operation: tags.TaxonomyMove, NodeID: ids["subject.animal"], ParentNodeID: ids["scene"], IdempotencyKey: "move"}); err != nil {
 		t.Fatal(err)
 	}
-	has("a tag that has left the branch", map[string]string{"media.painting": "person", "subject.animal": "ai"})
+	has("a tag that has left the branch", map[string]string{"media.artwork": "person", "subject.animal": "ai"})
 	hides()
 	gives("subject.plant")
 	has("nothing hidden", map[string]string{"subject.food": "ai", "subject.animal": "ai", "media.photograph": "ai", "subject.plant": "person"})

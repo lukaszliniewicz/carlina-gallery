@@ -569,7 +569,7 @@ func TestTheHistoryOfAPhotoStays(t *testing.T) {
 		`DELETE FROM carlina.user_tag_revisions`,
 		`DELETE FROM carlina.user_tag_revision_members`,
 		`INSERT INTO carlina.user_tag_revision_members (user_tag_revision_id, asset_id, library_id, node_id)
-		SELECT user_tag_revision_id, asset_id, library_id, (SELECT node_id FROM carlina.active_tags WHERE label = 'animal') FROM carlina.user_tag_revisions`,
+		SELECT user_tag_revision_id, asset_id, library_id, (SELECT node_id FROM carlina.active_tags WHERE label = 'Animals') FROM carlina.user_tag_revisions`,
 		`DELETE FROM carlina.user_tag_states`,
 	} {
 		if _, err := f.pool.Exec(t.Context(), statement); err == nil {

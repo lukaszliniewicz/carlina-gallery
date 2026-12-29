@@ -5,13 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
-
-const maxOnboardingLibraryBodyBytes = 1024
 
 func registerOnboardingRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("POST /api/v1/onboarding/library", func(writer http.ResponseWriter, request *http.Request) {
@@ -24,12 +21,11 @@ func registerOnboardingRoutes(mux *routes, dependencies Dependencies) {
 			writeError(writer, request, http.StatusServiceUnavailable, "onboarding_unavailable", "onboarding is not configured")
 			return
 		}
-		input, ok := decodeOnboardingLibraryInput(writer, request)
-		if !ok {
+		var library identity.NewLibrary
+		if !decodeIdentityJSON(writer, request, &library) {
 			return
 		}
-		result, err := dependencies.Onboarding.CreateInitialLibrary(request.Context(), session,
-			input, requestID(request))
+		result, err := dependencies.Onboarding.CreateInitialLibrary(request.Context(), session, library, requestID(request))
 		if err != nil {
 			writeOnboardingError(writer, request, dependencies, err)
 			return
@@ -40,36 +36,6 @@ func registerOnboardingRoutes(mux *routes, dependencies Dependencies) {
 		}
 		writeJSON(writer, status, result)
 	})
-}
-
-// decodeOnboardingLibraryInput accepts an object with exactly a name.
-func decodeOnboardingLibraryInput(writer http.ResponseWriter, request *http.Request) (identity.CreateInitialLibraryInput, bool) {
-	mediaType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		writeError(writer, request, http.StatusUnsupportedMediaType, "json_required", "Content-Type must be application/json")
-		return identity.CreateInitialLibraryInput{}, false
-	}
-	request.Body = http.MaxBytesReader(writer, request.Body, maxOnboardingLibraryBodyBytes)
-	body, err := io.ReadAll(request.Body)
-	if err != nil {
-		writeOnboardingInputError(writer, request)
-		return identity.CreateInitialLibraryInput{}, false
-	}
-	fields, ok := decodeExactJSONObject(body)
-	if !ok || len(fields) != 1 {
-		writeOnboardingInputError(writer, request)
-		return identity.CreateInitialLibraryInput{}, false
-	}
-	name, ok := decodeExactJSONString(fields["name"])
-	if !ok {
-		writeOnboardingInputError(writer, request)
-		return identity.CreateInitialLibraryInput{}, false
-	}
-	return identity.CreateInitialLibraryInput{Name: name}, true
-}
-
-func writeOnboardingInputError(writer http.ResponseWriter, request *http.Request) {
-	writeError(writer, request, http.StatusBadRequest, "invalid_onboarding_input", "the request body must contain exactly name")
 }
 
 // decodeExactJSONObject retains each field token so duplicate keys cannot be
