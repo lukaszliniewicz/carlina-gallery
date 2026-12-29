@@ -23,13 +23,13 @@ func (repository *Repository) LoadDeepZoomPyramidTarget(ctx context.Context, lea
 	}
 	var target DeepZoomPyramidTarget
 	var sourceFilename, sourceMediaType string
-	var memoryMiB, maximumScale int
+	var maximumScale int
 	err := repository.pool.QueryRow(ctx, `
 		SELECT pyramid.job_id::text, pyramid.pyramid_id::text, pyramid.revision_id::text,
 			pyramid.asset_id::text, pyramid.library_id::text, pyramid.source_blob_id::text,
 			source_store.backend_key, source_blob.object_key, pyramid.source_sha256,
 			revision.byte_length, pyramid.width, pyramid.height, revision.source_filename, revision.media_type,
-			destination_store.backend_key, pyramid.memory_mib, pyramid.generation, pyramid.maximum_scale_factor,
+			destination_store.backend_key, pyramid.generation, pyramid.maximum_scale_factor,
 			pyramid.tile_count,
 			(SELECT COUNT(*) FROM carlina.deep_zoom_tiles AS tile
 			 WHERE tile.pyramid_id = pyramid.pyramid_id AND tile.blob_id IS NOT NULL)
@@ -64,7 +64,7 @@ func (repository *Repository) LoadDeepZoomPyramidTarget(ctx context.Context, lea
 		&target.JobID, &target.PyramidID, &target.RevisionID, &target.AssetID, &target.LibraryID,
 		&target.SourceBlobID, &target.SourceBackendKey, &target.SourceObjectKey, &target.SourceSHA256,
 		&target.SourceBytes, &target.SourceWidth, &target.SourceHeight, &sourceFilename, &sourceMediaType,
-		&target.DestinationBackendKey, &memoryMiB, &target.Generation, &maximumScale, &target.TotalTiles, &target.CompletedTiles,
+		&target.DestinationBackendKey, &target.Generation, &maximumScale, &target.TotalTiles, &target.CompletedTiles,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DeepZoomPyramidTarget{}, ErrNotFound
@@ -84,10 +84,6 @@ func (repository *Repository) LoadDeepZoomPyramidTarget(ctx context.Context, lea
 		maximumScale != plan.MaximumScale || target.Generation < 1 || target.SourceBytes < 1 || !digestPattern.MatchString(target.SourceSHA256) {
 		return DeepZoomPyramidTarget{}, ErrConfigurationConflict
 	}
-	memoryBytes, computedMemoryMiB, err := deepZoomMemoryEstimate(target.SourceWidth, target.SourceHeight)
-	if err != nil || computedMemoryMiB != memoryMiB {
-		return DeepZoomPyramidTarget{}, ErrConfigurationConflict
-	}
 	sourceFormat, err := resolveTargetSourceFormat(sourceFilename, sourceMediaType)
 	if err != nil {
 		return DeepZoomPyramidTarget{}, ErrNotFound
@@ -105,7 +101,6 @@ func (repository *Repository) LoadDeepZoomPyramidTarget(ctx context.Context, lea
 	if len(tiles) != target.TotalTiles-target.CompletedTiles {
 		return DeepZoomPyramidTarget{}, ErrConfigurationConflict
 	}
-	target.MemoryEstimateBytes = memoryBytes
 	target.Plan = workerPlan
 	target.SourceFormat = sourceFormat
 	target.Tiles = tiles

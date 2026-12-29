@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -26,13 +27,14 @@ func (stub *stubImportSettings) Limits(context.Context) (importsettings.Limits, 
 	return stub.limits, nil
 }
 
-func (stub *stubImportSettings) SaveLimits(_ context.Context, _ settings.Actor, limits importsettings.Limits) error {
+func (stub *stubImportSettings) SaveLimits(_ context.Context, _ settings.Actor, limits importsettings.Limits) (importsettings.Limits, error) {
+	limits.Pace = cmp.Or(limits.Pace, stub.limits.Pace)
 	if err := limits.Validate(); err != nil {
-		return err
+		return limits, err
 	}
 	stub.saves++
 	stub.limits = limits
-	return nil
+	return limits, nil
 }
 
 func TestAnAdministratorChoosesTheLimitsForImporting(t *testing.T) {
@@ -63,7 +65,11 @@ func TestAnAdministratorChoosesTheLimitsForImporting(t *testing.T) {
 			http.StatusBadRequest, "invalid_import_limits"},
 		{"defaults", admin, authenticatedRequest(http.MethodGet, path, "", false), http.StatusOK,
 			`"largest_file_bytes":2147483648,"temporary_space_bytes":4294967296,"rescan_minutes":15`},
-		{"saved", admin, authenticatedRequest(http.MethodPut, path, body, true), http.StatusOK, `"rescan_minutes":60`},
+		{"unknown pace", admin, authenticatedRequest(http.MethodPut, path, strings.Replace(body, "}", `,"pace":"slow"}`, 1), true),
+			http.StatusBadRequest, "invalid_import_limits"},
+		{"the computer is not a setting", admin, authenticatedRequest(http.MethodPut, path, strings.Replace(body, "}", `,"computer":{}}`, 1), true),
+			http.StatusBadRequest, ""},
+		{"saved", admin, authenticatedRequest(http.MethodPut, path, body, true), http.StatusOK, `"rescan_minutes":60,"pace":"full","computer":{"processors":`},
 		{"read again", admin, authenticatedRequest(http.MethodGet, path, "", false), http.StatusOK, `"largest_file_bytes":1048576`},
 	} {
 		response := httptest.NewRecorder()

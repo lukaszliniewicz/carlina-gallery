@@ -29,8 +29,6 @@ func (runner *errorMediaBatchRunner) RunOnce(context.Context, int) (workers.Medi
 	return workers.MediaSummary{}, runner.err
 }
 
-func (runner *errorMediaBatchRunner) MaintainPreviews(context.Context) error { return nil }
-
 func TestRunArgsVersion(t *testing.T) {
 	t.Parallel()
 
@@ -242,7 +240,7 @@ func TestRunMediaWorkerBatchesPreservesMediaProcessingErrors(t *testing.T) {
 			}
 			runner := &errorMediaBatchRunner{err: errors.Join(workers.ErrMediaJobProcessing, test.cause)}
 			var stdout bytes.Buffer
-			err := runMediaWorkerBatches(ctx, runner, 1, true, 0, true, &stdout, io.Discard)
+			err := runMediaWorkerBatches(ctx, runner, 1, true, 0, true, &stdout)
 			if !errors.Is(err, workers.ErrMediaJobProcessing) || !errors.Is(err, test.cause) {
 				t.Fatalf("runMediaWorkerBatches() error = %v, want processing and underlying causes", err)
 			}
@@ -258,7 +256,7 @@ func TestRunMediaWorkerBatchesStopsCleanlyOnCancelledContext(t *testing.T) {
 	cancel()
 	runner := &errorMediaBatchRunner{err: context.Canceled}
 	var stdout bytes.Buffer
-	if err := runMediaWorkerBatches(ctx, runner, 1, true, 0, true, &stdout, io.Discard); err != nil {
+	if err := runMediaWorkerBatches(ctx, runner, 1, true, 0, true, &stdout); err != nil {
 		t.Fatalf("runMediaWorkerBatches() error = %v, want clean cancellation", err)
 	}
 	if runner.calls != 1 || stdout.Len() != 0 {
@@ -266,36 +264,28 @@ func TestRunMediaWorkerBatchesStopsCleanlyOnCancelledContext(t *testing.T) {
 	}
 }
 
-type idleMediaBatchRunner struct {
+type stoppingPreviewKeeper struct {
 	stop func()
-	jobs []int
 	kept int
 }
 
-func (runner *idleMediaBatchRunner) RunOnce(context.Context, int) (workers.MediaSummary, error) {
-	claimed := runner.jobs[0]
-	runner.jobs = runner.jobs[1:]
-	return workers.MediaSummary{Claimed: claimed}, nil
-}
-
-func (runner *idleMediaBatchRunner) MaintainPreviews(context.Context) error {
-	runner.kept++
-	if len(runner.jobs) == 0 {
-		runner.stop()
+func (keeper *stoppingPreviewKeeper) MaintainPreviews(context.Context) error {
+	if keeper.kept++; keeper.kept == 3 {
+		keeper.stop()
 		return nil
 	}
 	return errors.New("no database")
 }
 
-func TestMediaWorkerKeepsPreviewsUpWhenItHasNothingElseToDo(t *testing.T) {
+func TestTheUpkeepOfPreviewsGoesOnAfterAFailure(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
-	runner := &idleMediaBatchRunner{stop: stop, jobs: []int{5, 5, 2, 0}}
+	keeper := &stoppingPreviewKeeper{stop: stop}
 	var stderr bytes.Buffer
-	if err := runMediaWorkerBatches(ctx, runner, 5, true, time.Millisecond, false, io.Discard, &stderr); err != nil {
+	if err := keepPreviewsUp(ctx, keeper, time.Millisecond, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	if runner.kept != 2 || !strings.Contains(stderr.String(), "no database") {
-		t.Fatalf("upkeep ran %d times, want 2; stderr = %q", runner.kept, stderr.String())
+	if keeper.kept != 3 || strings.Count(stderr.String(), "no database") != 2 {
+		t.Fatalf("upkeep ran %d times, want 3; stderr = %q", keeper.kept, stderr.String())
 	}
 }
 

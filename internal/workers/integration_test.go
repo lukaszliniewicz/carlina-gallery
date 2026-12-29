@@ -325,6 +325,13 @@ func (inspector fixedInspector) Inspect(_ context.Context, source media.Inspecti
 			Code: "media.source_facts", Message: "media source facts are invalid", Retryable: false,
 		}
 	}
+	if source.Reserve != nil {
+		release, err := source.Reserve(1)
+		if err != nil {
+			return media.Inspection{}, err
+		}
+		defer release()
+	}
 	if inspector.err == nil && source.Then != nil {
 		source.Then(media.Original{Reader: source.Reader, Bytes: source.Bytes, SHA256: source.SHA256,
 			Width: inspector.result.Width, Height: inspector.result.Height, Format: source.Format})

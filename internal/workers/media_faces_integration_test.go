@@ -255,7 +255,7 @@ func TestAPhotoWithoutAFaceIsNotSearchedAgain(t *testing.T) {
 	}
 }
 
-// The photos that the gallery has already come after new photos and previews.
+// The photos that the gallery has already come after new photos, and faces after previews.
 func TestPhotosFromBeforeAreSearchedInTheBackground(t *testing.T) {
 	f := newFaceFixture(t)
 	original := f.original(t)
@@ -285,7 +285,8 @@ func TestPhotosFromBeforeAreSearchedInTheBackground(t *testing.T) {
 		}
 		order = append(order, kind)
 	}
-	want := []string{"media.preview", "media.preview", "media.preview", "media.inspect", "media.faces", "media.people", "media.faces", "media.people", "media.faces"}
+	// The first one is open on a screen. The others are for the photos from before.
+	want := []string{"media.preview", "media.inspect", "media.preview", "media.preview", "media.faces", "media.people", "media.faces", "media.people", "media.faces"}
 	if !slices.Equal(order, want) {
 		t.Errorf("order = %q, want %q", order, want)
 	}
@@ -749,10 +750,10 @@ func TestAnotherModelWorksWhileThePresentOneStaysInUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.worker.searchPhoto(t.Context(), job.CurrentLease(), work); err != nil {
+	if _, err := f.worker.searchPhoto(t.Context(), job, work); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.worker.describeFaces(t.Context(), job.CurrentLease(), work.Work, media.SFace); err != nil {
+	if _, err := f.worker.describeFaces(t.Context(), job, work.Work, media.SFace); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.vectors(t); got[media.SFace] != 0 {

@@ -57,6 +57,9 @@ type InspectionSource struct {
 	// KeepPixels saves work if Then looks for faces: these and the previews are then
 	// made from the pixels that were decoded for the check of the file.
 	KeepPixels bool
+	// Reserve, if it is set, waits for the memory that a photo of this size needs, also
+	// for what Then does. Before that, the file is copied and its header is read.
+	Reserve func(bytes int64) (release func(), err error)
 	// Then, if it is set, gets the original of a photo that can be read. Its copy
 	// on this machine is gone afterwards, so whatever else needs the original has
 	// to be made now, or it is fetched again.
@@ -238,6 +241,14 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 		return Inspection{}, inspectFailure("media.multiframe_unsupported", "multi-frame media is not supported yet", false)
 	}
 
+	if source.Reserve != nil {
+		plain := bands <= 3 && (interpretation == "srgb" || interpretation == "b-w")
+		release, err := source.Reserve(PhotoMemory(source.Format, width, height, plain))
+		if err != nil {
+			return Inspection{}, err
+		}
+		defer release()
+	}
 	var decoded *decodedOriginal
 	command, arguments := inspector.options.VIPSCommand, []string{"avg", inputSpec}
 	if source.KeepPixels {

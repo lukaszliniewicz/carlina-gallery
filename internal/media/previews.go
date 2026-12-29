@@ -118,21 +118,32 @@ func previewEdge(size PreviewSize, width, height int) int {
 	}
 }
 
-// PreviewMemory is the memory that has to be free before RenderPreviews starts.
-// Measured with 24 and 45 megapixels: a progressive JPEG and a JPEG XL need up to
-// 8 bytes for a pixel, AVIF and RAW up to 18. The previews are written after that, for
-// which JPEG XL needs up to 183 MiB and JPEG 53.
-func PreviewMemory(format imageformat.Format, width, height int, encoding PreviewEncoding) int64 {
+// PhotoMemory is the memory that has to be free while a photo is decoded and its previews
+// are written, or 0 if nobody knows its size. plain says that it has 8 bits for a colour
+// and nothing transparent.
+//
+// The bytes for a pixel are a little more than the hardest files of 24 to 96 megapixels
+// needed that each format allows, such as a progressive JPEG in CMYK, an interlaced PNG or
+// a progressive JPEG XL. That is on top of about 100 MiB. Writing previews takes up to
+// 183 MiB.
+func PhotoMemory(format imageformat.Format, width, height int, plain bool) int64 {
+	if width < 1 || height < 1 {
+		return 0
+	}
 	perPixel := int64(8)
 	descriptor, _ := sourceDescriptor(format)
-	if descriptor.Raw || format == imageformat.FormatAVIF || format == imageformat.FormatHEIC || format == imageformat.FormatHEIF {
-		perPixel = 18
+	switch {
+	case descriptor.Raw, format == imageformat.FormatJXL && plain:
+		perPixel = 20
+	case format == imageformat.FormatJXL:
+		perPixel = 44
+	case format == imageformat.FormatAVIF, format == imageformat.FormatHEIC, format == imageformat.FormatHEIF:
+		perPixel = 28
+		if plain {
+			perPixel = 10
+		}
 	}
-	reading, writing := 64<<20+min(int64(width)*int64(height)*perPixel, 2<<30), int64(0)
-	if encoding.Format == PreviewJXL {
-		writing = 192 << 20
-	}
-	return max(reading, writing)
+	return max(128<<20+int64(width)*int64(height)*perPixel, 192<<20)
 }
 
 // RenderPreviews makes the given previews of one original and hands each of

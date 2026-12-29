@@ -223,11 +223,10 @@ func (f *previewFixture) files(t *testing.T) []string {
 	return files
 }
 
-func TestPreviewsUseTheLaneForInspectionsWhileItIsFree(t *testing.T) {
+// The pace is one photo at a time, and both photos are open on a screen. The renderer
+// waits for the other one, so this ends only if both are made at the same time.
+func TestAnOpenedPhotoDoesNotWaitForAPlace(t *testing.T) {
 	f := newPreviewFixture(t)
-	f.worker.options.MaximumConcurrentJobs = 2
-	// Every renderer waits for the other one, so this ends only if both run at
-	// the same time.
 	var both sync.WaitGroup
 	both.Add(2)
 	f.before = func(ctx context.Context) error {
@@ -238,7 +237,7 @@ func TestPreviewsUseTheLaneForInspectionsWhileItIsFree(t *testing.T) {
 		case <-together:
 			return nil
 		case <-time.After(10 * time.Second):
-			return errors.New("the second lane stayed empty")
+			return errors.New("the other photo is not made")
 		}
 	}
 	f.photo(t)
@@ -246,6 +245,69 @@ func TestPreviewsUseTheLaneForInspectionsWhileItIsFree(t *testing.T) {
 	summary, err := f.worker.RunOnce(t.Context(), 2)
 	if want := (MediaSummary{Claimed: 2, Succeeded: 2}); err != nil || summary != want {
 		t.Fatalf("worker = %+v, %v, want %+v", summary, err, want)
+	}
+}
+
+// New photos appear before the previews of others are made again, and after what
+// somebody or an AI service waits for.
+func TestTheOrderOfTheJobsForPhotos(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.upload(t)
+	for _, priority := range []int16{previews.PriorityRest, previews.PriorityAI, previews.PriorityNext, previews.PriorityOpen} {
+		photo := f.unseenPhoto(t)
+		f.in(t, func(tx pgx.Tx) error {
+			_, err := previews.Request(t.Context(), tx, []string{photo.AssetID}, false, priority)
+			return err
+		})
+	}
+	for _, want := range []struct {
+		waited   bool
+		kind     string
+		priority int16
+	}{
+		{true, previews.JobKind, previews.PriorityOpen},
+		{false, previews.JobKind, previews.PriorityNext},
+		{true, "", 0},
+		{false, previews.JobKind, previews.PriorityAI},
+		{false, mediaInspectionJobKind, 1000},
+		{false, previews.JobKind, previews.PriorityRest},
+		{false, "", 0},
+	} {
+		job, _, err := f.worker.claim(t.Context(), want.waited)
+		if err != nil || job.Kind != want.kind || job.Priority != want.priority {
+			t.Fatalf("claim(%t) = %q with priority %d, %v, want %q with %d", want.waited, job.Kind, job.Priority, err, want.kind, want.priority)
+		}
+	}
+}
+
+// The photo was too much for the memory together with others. Meanwhile, its original
+// had to be fetched again.
+func TestAPhotoThatRanOutOfMemoryIsReadAlone(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.photo(t)
+	alone := false
+	for _, code := range []string{codeWorkerStopped, media.CodeToolResources, "media.input_pending", codeWorkerStopped} {
+		if _, err := f.pool.Exec(t.Context(), `UPDATE carlina.jobs SET available_at = now() WHERE state = 'queued'`); err != nil {
+			t.Fatal(err)
+		}
+		job, found, err := f.worker.claim(t.Context(), false)
+		if err != nil || !found {
+			t.Fatalf("claim() = %t, %v", found, err)
+		}
+		release, err := f.worker.reserveMemory(t.Context(), job, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if free := f.worker.sharedMemory.TryAcquire(1); free == alone {
+			t.Fatalf("attempt %d leaves memory for others: %t", job.AttemptCount, free)
+		} else if free {
+			f.worker.sharedMemory.Release(1)
+		}
+		release()
+		if _, err := f.worker.postpone(t.Context(), job.CurrentLease(), jobs.Failure{Code: code, Retryable: true}); err != nil {
+			t.Fatal(err)
+		}
+		alone = alone || code == media.CodeToolResources
 	}
 }
 
@@ -322,24 +384,6 @@ func TestNewPhotoGetsItsPreviewsWhileItIsRead(t *testing.T) {
 	page, err := photolist.New(f.pool).Page(t.Context(), f.UserID, photolist.Query{Limit: 10})
 	if err != nil || len(page.Photos) != 1 || page.Photos[0].Previews.Small == nil || page.Photos[0].Previews.Medium == nil {
 		t.Fatalf("list = %+v, %v", page, err)
-	}
-}
-
-// Reading a photo reserves 1.5 GB. Previews of 200 megapixels can take more, so they
-// wait for a job with a reservation of its own.
-func TestPreviewsOfAHugePhotoWaitForMemory(t *testing.T) {
-	f := newPreviewFixture(t)
-	f.worker.options.MaximumConcurrentJobs = 2
-	f.worker.inspector = fixedInspector{result: media.Inspection{Version: media.InspectionVersion,
-		SourceWidth: 20_000, SourceHeight: 10_000, Width: 20_000, Height: 10_000, Orientation: 1}}
-	photo := f.upload(t)
-	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
-	if set := f.set(t, photo); set != (previews.Set{}) {
-		t.Fatalf("previews = %+v", set)
-	}
-	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
-	if set := f.set(t, photo); set.Small == nil || set.Medium == nil {
-		t.Fatalf("previews = %+v", set)
 	}
 }
 

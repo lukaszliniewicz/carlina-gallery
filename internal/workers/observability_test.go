@@ -10,7 +10,6 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
-	"golang.org/x/sync/semaphore"
 )
 
 func TestMediaDurableJobOutcomeUsesSummaryDelta(t *testing.T) {
@@ -35,51 +34,18 @@ func TestMediaDurableJobOutcomeUsesSummaryDelta(t *testing.T) {
 	}
 }
 
-func TestInspectionAdmissionCancellationBalancesMetrics(t *testing.T) {
+func TestACancelledReservationBalancesMetrics(t *testing.T) {
 	registry, err := observability.New("media")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	capacity := inspectionDecodeReservationBytes
-	inspectionBudget := semaphore.NewWeighted(capacity)
-	if err := inspectionBudget.Acquire(context.Background(), capacity); err != nil {
-		t.Fatalf("occupy inspection decode budget: %v", err)
-	}
-	defer inspectionBudget.Release(capacity)
-
-	worker := &MediaWorker{
-		inspectionBudget: inspectionBudget,
-		options: MediaOptions{
-			MaximumConcurrentJobs: 2,
-			MaximumDecodeBytes:    capacity,
-		},
-	}
-	baseContext, cancel := context.WithCancel(observability.WithRegistry(context.Background(), registry))
-	defer cancel()
-	waitContext := &inspectionAdmissionWaitContext{
-		Context:     baseContext,
-		waitEntered: make(chan struct{}),
-	}
-	result := make(chan error, 1)
-	go func() {
-		_, err := worker.reserveInspectionDecode(waitContext)
-		result <- err
-	}()
-
-	select {
-	case <-waitContext.waitEntered:
-	case <-time.After(time.Second):
-		t.Fatal("inspection admission did not wait on the occupied budget")
-	}
+	worker := newMemoryTestWorker(100, 30)
+	defer worker.mustReserve(t, newPhoto, 100)()
+	ctx, cancel := context.WithCancel(observability.WithRegistry(t.Context(), registry))
 	cancel()
-	select {
-	case err := <-result:
-		if err != context.Canceled {
-			t.Fatalf("reserveInspectionDecode() error = %v, want context.Canceled", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("inspection admission did not finish after cancellation")
+	if _, err := worker.reserveMemory(ctx, newPhoto, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("reserveMemory() error = %v, want context.Canceled", err)
 	}
 
 	metrics := scrapeObservabilityMetrics(t, registry)

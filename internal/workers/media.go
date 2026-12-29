@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/computer"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
@@ -27,15 +29,16 @@ import (
 
 const defaultMediaJobTimeout = 15 * time.Minute
 
-const defaultMediaDecodeBudgetBytes int64 = 4 << 30
-
 // ErrMediaJobProcessing marks a failure while processing a claimed media job.
 // Callers must not treat a batch containing this error as a clean stop.
 var ErrMediaJobProcessing = errors.New("media job processing failed")
 
 const (
-	mediaInspectionJobKind      = "media.inspect"
-	mediaInspectionPollInterval = 100 * time.Millisecond
+	mediaInspectionJobKind = "media.inspect"
+	// mediaClaimInterval is the pause between two looks for jobs while others run.
+	mediaClaimInterval = 100 * time.Millisecond
+	// mediaPaceInterval is how long another pace takes to apply.
+	mediaPaceInterval = 2 * time.Second
 )
 
 type mediaInspector interface {
@@ -52,16 +55,19 @@ type DeepZoomRenderer interface {
 type MediaOptions struct {
 	WorkerID string
 	// Logger says why a photo could not be processed. Without it, nothing is logged.
-	Logger                 *slog.Logger
-	JobTimeout             time.Duration
-	MaximumConcurrentJobs  int
+	Logger     *slog.Logger
+	JobTimeout time.Duration
+	// AtOnce says how many jobs may run at a time, and is asked again while they do.
+	// One that somebody waits for comes on top. Without it, there is one.
+	AtOnce func(context.Context) (int, error)
+	// Memory is for the photos that are read at a time.
+	Memory                 importsettings.Memory
 	DeepZoomRenderer       DeepZoomRenderer
 	Previews               *previews.Repository
 	PreviewRenderer        PreviewRenderer
 	Faces                  *faces.Repository
 	FaceFinder             FaceFinder
 	MaximumTileBytes       int64
-	MaximumDecodeBytes     int64
 	MaximumSourcePixels    int64
 	MaximumSourceDimension int
 }
@@ -87,8 +93,8 @@ type MediaWorker struct {
 	stores           map[string]storage.ObjectStore
 	inspector        mediaInspector
 	deepZoomRenderer DeepZoomRenderer
-	decodeBudget     *semaphore.Weighted
-	inspectionBudget *semaphore.Weighted
+	sharedMemory     *semaphore.Weighted
+	waitedMemory     *semaphore.Weighted
 	// genericFailure is injectable only for focused worker tests. Production
 	// instances leave it nil and use the durable jobs repository below.
 	genericFailure func(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
@@ -123,11 +129,11 @@ func NewMedia(
 	if options.JobTimeout < time.Second || options.JobTimeout > 23*time.Hour {
 		return nil, fmt.Errorf("media job timeout must be between 1s and 23h")
 	}
-	if options.MaximumConcurrentJobs == 0 {
-		options.MaximumConcurrentJobs = 1
+	if options.AtOnce == nil {
+		options.AtOnce = func(context.Context) (int, error) { return 1, nil }
 	}
-	if options.MaximumConcurrentJobs < 1 || options.MaximumConcurrentJobs > 8 {
-		return nil, fmt.Errorf("maximum concurrent media jobs must be between 1 and 8")
+	if options.Memory == (importsettings.Memory{}) {
+		options.Memory = importsettings.MemoryOn(computer.Computer{})
 	}
 	if options.MaximumTileBytes == 0 {
 		options.MaximumTileBytes = 512 << 20
@@ -135,20 +141,10 @@ func NewMedia(
 	if options.MaximumTileBytes < 1 || options.MaximumTileBytes > 2<<30 {
 		return nil, fmt.Errorf("maximum tile bytes must be between 1 and 2147483648")
 	}
-	if options.MaximumDecodeBytes == 0 {
-		options.MaximumDecodeBytes = defaultMediaDecodeBudgetBytes
-	}
-	if options.MaximumDecodeBytes < 512<<20 || options.MaximumDecodeBytes > 5<<30 {
-		return nil, fmt.Errorf("maximum media decode bytes must be between 536870912 and 5368709120")
-	}
 	if (options.MaximumSourcePixels == 0) != (options.MaximumSourceDimension == 0) ||
 		options.MaximumSourcePixels < 0 || options.MaximumSourcePixels > 2_000_000_000 ||
 		options.MaximumSourceDimension < 0 || options.MaximumSourceDimension > 1_000_000 {
 		return nil, fmt.Errorf("maximum media source dimensions are invalid")
-	}
-	if options.MaximumConcurrentJobs >= 2 &&
-		options.MaximumDecodeBytes < inspectionDecodeReservationBytes+(512<<20) {
-		return nil, fmt.Errorf("concurrent media decode budget must leave memory for an inspection and a preview")
 	}
 	storeMap := make(map[string]storage.ObjectStore, len(stores))
 	for _, store := range stores {
@@ -163,24 +159,19 @@ func NewMedia(
 	if len(storeMap) == 0 {
 		return nil, fmt.Errorf("media worker requires at least one object store")
 	}
-	decodeBudget := semaphore.NewWeighted(options.MaximumDecodeBytes)
-	inspectionBudget := decodeBudget
-	if options.MaximumConcurrentJobs >= 2 {
-		decodeBudget = semaphore.NewWeighted(options.MaximumDecodeBytes - inspectionDecodeReservationBytes)
-		inspectionBudget = semaphore.NewWeighted(inspectionDecodeReservationBytes)
-	}
 	worker := &MediaWorker{
 		catalog: catalogRepository, jobs: jobRepository, stores: storeMap,
 		inspector: inspector, deepZoomRenderer: options.DeepZoomRenderer,
-		decodeBudget: decodeBudget, inspectionBudget: inspectionBudget, options: options,
+		sharedMemory: semaphore.NewWeighted(options.Memory.Shared), waitedMemory: semaphore.NewWeighted(options.Memory.Waited),
+		options: options,
 	}
 	return worker, nil
 }
 
 type mediaJobResult struct {
-	summary    MediaSummary
-	err        error
-	inspection bool
+	summary MediaSummary
+	err     error
+	waited  bool
 }
 
 func mergeMediaSummary(destination *MediaSummary, source MediaSummary) {
@@ -191,10 +182,9 @@ func mergeMediaSummary(destination *MediaSummary, source MediaSummary) {
 	destination.UnreferencedFiles += source.UnreferencedFiles
 }
 
-// RunOnce drains at most maximumJobs currently available jobs with explicitly
-// bounded concurrency and returns when the queue is empty. Each claimed job
-// owns a private summary, while native decode work additionally passes through
-// the worker-wide weighted memory admission gate.
+// RunOnce runs the jobs that are there or come in while it runs, up to maximumJobs of
+// them. How many run at a time is up to the pace, and whether a photo of theirs is read
+// also to the memory.
 func (worker *MediaWorker) RunOnce(ctx context.Context, maximumJobs int) (MediaSummary, error) {
 	if maximumJobs < 1 || maximumJobs > 10_000 {
 		return MediaSummary{}, fmt.Errorf("media maximum jobs must be between 1 and 10000")
@@ -203,209 +193,104 @@ func (worker *MediaWorker) RunOnce(ctx context.Context, maximumJobs int) (MediaS
 	if _, err := worker.catalog.ReapExpiredInspections(ctx, recoveryLimit); err != nil {
 		return MediaSummary{}, fmt.Errorf("reap expired media inspections: %w", err)
 	}
-	return runMediaJobs(
-		ctx,
-		maximumJobs,
-		worker.options.MaximumConcurrentJobs,
-		func(claimContext context.Context, inspectionOnly bool) (job jobs.Job, found bool, resultErr error) {
-			claimContext, finish := observability.Start(claimContext, observability.JobClaim)
-			defer func() { finish(observability.OutcomeForError(resultErr)) }()
-
-			if inspectionOnly {
-				job, found, err := worker.jobs.ClaimKind(claimContext, "media", mediaInspectionJobKind, worker.options.WorkerID)
-				if err != nil {
-					return jobs.Job{}, false, fmt.Errorf("claim interactive media job: %w", err)
-				}
-				if found {
-					return job, true, nil
-				}
-				// Previews of a photo take about a second, so a new photo does not
-				// wait long for the lane.
-				job, found, err = worker.jobs.ClaimKind(claimContext, "media", previews.JobKind, worker.options.WorkerID)
-				if err != nil {
-					return jobs.Job{}, false, fmt.Errorf("claim preview job in the lane for inspections: %w", err)
-				}
-				return job, found, nil
+	places, asked := 1, time.Time{}
+	return runMediaJobs(ctx, maximumJobs, func() int {
+		if time.Since(asked) > mediaPaceInterval {
+			asked = time.Now()
+			if found, err := worker.options.AtOnce(ctx); err == nil {
+				places = found
 			}
-			// The general lanes prefer every non-inspection class. If none is
-			// available they borrow inspection work, keeping ingestion throughput
-			// work-conserving without letting a large priority-1000 inspection
-			// backlog starve the previews that somebody is waiting for. Faces come
-			// after everything else.
-			job, found, err := worker.jobs.ClaimChoice(claimContext, "media",
-				jobs.Choice{NotKinds: []string{mediaInspectionJobKind, faces.JobKind}}, worker.options.WorkerID)
-			if err != nil {
-				return jobs.Job{}, false, fmt.Errorf("claim media job: %w", err)
-			}
-			if found {
-				return job, true, nil
-			}
-			job, found, err = worker.jobs.ClaimKind(claimContext, "media", mediaInspectionJobKind, worker.options.WorkerID)
-			if err != nil {
-				return jobs.Job{}, false, fmt.Errorf("borrow media inspection job: %w", err)
-			}
-			if found {
-				return job, true, nil
-			}
-			job, found, err = worker.jobs.ClaimKind(claimContext, "media", faces.JobKind, worker.options.WorkerID)
-			if err != nil {
-				return jobs.Job{}, false, fmt.Errorf("claim face job: %w", err)
-			}
-			return job, found, nil
-		},
-		worker.process,
-	)
+		}
+		return places
+	}, worker.claim, worker.process)
 }
 
-type mediaJobClaimer func(context.Context, bool) (jobs.Job, bool, error)
+// claim takes the most urgent job, or only one that somebody waits for. New photos
+// come before what goes over the whole library, but not before the pictures that
+// other things need.
+func (worker *MediaWorker) claim(ctx context.Context, waited bool) (job jobs.Job, found bool, err error) {
+	ctx, finish := observability.Start(ctx, observability.JobClaim)
+	defer func() { finish(observability.OutcomeForError(err)) }()
+
+	choices := []jobs.Choice{{NotKinds: []string{mediaInspectionJobKind}, LeastPriority: previews.PriorityAI}, {}}
+	if waited {
+		choices = []jobs.Choice{{NotKinds: []string{mediaInspectionJobKind}, LeastPriority: previews.PriorityNext}}
+	}
+	for _, choice := range choices {
+		if job, found, err = worker.jobs.ClaimChoice(ctx, "media", choice, worker.options.WorkerID); err != nil {
+			return job, false, fmt.Errorf("claim media job: %w", err)
+		}
+		if found {
+			break
+		}
+	}
+	return job, found, nil
+}
+
+type mediaJobClaimer func(ctx context.Context, waited bool) (jobs.Job, bool, error)
 
 type mediaJobProcessor func(context.Context, jobs.Job, *MediaSummary) error
 
-// runMediaJobs reserves one slot for inspection jobs whenever concurrency is
-// at least two. Background work may occupy only the other slots, so a large
-// photo waiting on decode admission cannot make a newly queued
-// inspection wait for another photo to finish. The claimer may lend the
-// slot to short work. While background work is active and there is neither, the
-// unused inspection lane polls at a bounded cadence.
+// runMediaJobs runs as many jobs at a time as there are places, which can change
+// meanwhile. When all are taken, there is one more for a job that somebody waits for.
 func runMediaJobs(
-	ctx context.Context,
-	maximumJobs int,
-	maximumConcurrentJobs int,
-	claim mediaJobClaimer,
-	process mediaJobProcessor,
+	ctx context.Context, maximumJobs int, places func() int, claim mediaJobClaimer, process mediaJobProcessor,
 ) (MediaSummary, error) {
-	if maximumJobs < 1 || maximumJobs > 10_000 {
-		return MediaSummary{}, fmt.Errorf("media maximum jobs must be between 1 and 10000")
-	}
-	if maximumConcurrentJobs < 1 {
-		return MediaSummary{}, fmt.Errorf("media maximum concurrent jobs must be positive")
-	}
-	summary := MediaSummary{}
-	results := make(chan mediaJobResult, maximumConcurrentJobs)
-	active := 0
-	activeGeneral := 0
-	activeInspection := 0
-	claimedGeneral := 0
-	generalQueueEmpty := false
-	var firstErr error
-	var processingErr error
-	generalLimit := maximumConcurrentJobs
-	if maximumConcurrentJobs >= 2 {
-		generalLimit--
-	}
-	generalClaimLimit := maximumJobs
-
-	start := func(job jobs.Job) {
-		inspection := job.Kind == mediaInspectionJobKind
-		active++
-		if inspection {
-			activeInspection++
-		} else {
-			activeGeneral++
-			claimedGeneral++
-		}
-		go func(claimed jobs.Job, isInspection bool) {
-			local := MediaSummary{}
-			err := process(ctx, claimed, &local)
-			results <- mediaJobResult{summary: local, err: err, inspection: isInspection}
-		}(job, inspection)
-	}
-
+	summary, results := MediaSummary{}, make(chan mediaJobResult)
+	running, waitedRunning := 0, 0
+	var stopped, failed error
 	collect := func(result mediaJobResult) {
-		active--
-		if result.inspection {
-			activeInspection--
+		if result.waited {
+			waitedRunning--
 		} else {
-			activeGeneral--
+			running--
 		}
 		mergeMediaSummary(&summary, result.summary)
-		if result.err != nil {
-			processingErr = errors.Join(processingErr, result.err)
-		}
-		// A completion is also a bounded opportunity to observe work that
-		// arrived after an earlier empty general claim.
-		generalQueueEmpty = false
+		failed = errors.Join(failed, result.err)
 	}
-
-	for firstErr == nil && processingErr == nil && summary.Claimed < maximumJobs {
-		if err := ctx.Err(); err != nil {
-			firstErr = err
+	for failed == nil && summary.Claimed < maximumJobs {
+		if stopped = ctx.Err(); stopped != nil {
 			break
 		}
-
-		// Leave one physical lane unclaimed for inspection work whenever
-		// concurrency permits. Claim count is only a batch bound; reserving a
-		// phantom claim as well made a two-job watch worker sleep after every
-		// single background operation.
-		if active < maximumConcurrentJobs && activeGeneral < generalLimit &&
-			claimedGeneral < generalClaimLimit && !generalQueueEmpty {
-			job, found, err := claim(ctx, false)
-			if err != nil {
-				firstErr = err
+		waited := running >= places()
+		if !waited || waitedRunning == 0 {
+			var job jobs.Job
+			var found bool
+			if job, found, stopped = claim(ctx, waited); stopped != nil {
 				break
 			}
 			if found {
 				summary.Claimed++
-				start(job)
-				continue
-			}
-			generalQueueEmpty = true
-		}
-
-		// An active background job keeps one capacity slot for an inspection or
-		// what the claimer lends it to. Poll rather than filling it with any job.
-		shouldPollInspection := maximumConcurrentJobs >= 2 && activeGeneral > 0 &&
-			activeInspection == 0 && active < maximumConcurrentJobs
-		if shouldPollInspection {
-			job, found, err := claim(ctx, true)
-			if err != nil {
-				firstErr = err
-				break
-			}
-			if found {
-				summary.Claimed++
-				start(job)
-				continue
-			}
-		}
-
-		if active == 0 {
-			break
-		}
-
-		if shouldPollInspection {
-			timer := time.NewTimer(mediaInspectionPollInterval)
-			select {
-			case result := <-results:
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
+				if waited {
+					waitedRunning++
+				} else {
+					running++
 				}
-				collect(result)
-			case <-timer.C:
-			case <-ctx.Done():
-				firstErr = ctx.Err()
+				go func() {
+					result := mediaJobResult{waited: waited}
+					result.err = process(ctx, job, &result.summary)
+					results <- result
+				}()
+				continue
 			}
-			continue
 		}
-
+		if running+waitedRunning == 0 {
+			break
+		}
 		select {
 		case result := <-results:
 			collect(result)
+		case <-time.After(mediaClaimInterval):
 		case <-ctx.Done():
-			firstErr = ctx.Err()
 		}
 	}
-	for active > 0 {
-		result := <-results
-		collect(result)
+	for running+waitedRunning > 0 {
+		collect(<-results)
 	}
-	if processingErr != nil {
-		return summary, errors.Join(ErrMediaJobProcessing, firstErr, processingErr)
+	if failed != nil {
+		return summary, errors.Join(ErrMediaJobProcessing, stopped, failed)
 	}
-	return summary, firstErr
+	return summary, stopped
 }
 
 func mediaJobOutcome(before, after MediaSummary, resultErr error) observability.Outcome {
@@ -506,12 +391,6 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 			Code: "media.store_unavailable", Message: "media source store is not configured on this worker", Retryable: true,
 		}, summary)
 	}
-	releaseDecode, err := worker.reserveInspectionDecode(jobContext)
-	if err != nil {
-		return worker.recordInspectionInterruption(ctx, lease, summary)
-	}
-	defer releaseDecode()
-
 	object, err := store.Open(jobContext, target.ObjectKey, 0, -1)
 	if err != nil {
 		if jobContext.Err() != nil {
@@ -538,6 +417,7 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	inspectContext, finishInspect := observability.Start(jobContext, observability.MediaInspect)
 	inspection, inspectErr := worker.inspector.Inspect(inspectContext, media.InspectionSource{
 		Reader: object.Reader, Bytes: target.Bytes, SHA256: target.SHA256, Format: target.SourceFormat, KeepPixels: searchFaces,
+		Reserve: func(bytes int64) (func(), error) { return worker.reserveMemory(jobContext, job, bytes) },
 		Then: func(original media.Original) {
 			pictures, found = worker.useNewPhoto(jobContext, target, original, searchFaces)
 		},

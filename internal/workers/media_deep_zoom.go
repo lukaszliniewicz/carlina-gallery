@@ -75,11 +75,6 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			Code: "media.target_invalid", Message: "media deep-zoom pyramid target is invalid", Retryable: false,
 		}, summary)
 	}
-	if target.MemoryEstimateBytes < 1 || target.MemoryEstimateBytes > worker.renderMemoryLimit() {
-		return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{
-			Code: "media.memory_budget", Message: "media deep-zoom pyramid exceeds the configured decode budget", Retryable: false,
-		}, summary)
-	}
 	if cancelled, err := worker.heartbeatDeepZoomPyramid(jobContext, lease, target.CompletedTiles, target.TotalTiles); err != nil {
 		if jobContext.Err() != nil {
 			return worker.recordDeepZoomPyramidInterruption(lease, summary)
@@ -123,16 +118,11 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			Code: "media.store_unavailable", Message: "media preview store is not configured on this worker", Retryable: true,
 		}, summary)
 	}
-	releaseDecode, err := worker.reserveRenderMemory(jobContext, target.MemoryEstimateBytes)
+	releaseMemory, err := worker.reserveMemory(jobContext, job, media.PhotoMemory(target.SourceFormat, target.SourceWidth, target.SourceHeight, false))
 	if err != nil {
-		if jobContext.Err() != nil {
-			return worker.recordDeepZoomPyramidInterruption(lease, summary)
-		}
-		return worker.recordDeepZoomPyramidFailure(ctx, lease, jobs.Failure{
-			Code: "media.memory_budget", Message: "media deep-zoom pyramid exceeds the configured decode budget", Retryable: false,
-		}, summary)
+		return worker.recordDeepZoomPyramidInterruption(lease, summary)
 	}
-	defer releaseDecode()
+	defer releaseMemory()
 	object, err := sourceStore.Open(jobContext, target.SourceObjectKey, 0, -1)
 	if err != nil {
 		if jobContext.Err() != nil {
