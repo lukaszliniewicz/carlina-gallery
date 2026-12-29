@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -372,6 +373,45 @@ func TestWhatHappensDuringAnUpload(t *testing.T) {
 	g.wantFiles(files)
 	g.work(t)
 
+	// Somebody else has the source when the upload comes to its end, and gives the file
+	// another name.
+	renamed := make(chan error, 1)
+	g.recorded = func() error {
+		other, err := g.pool.Begin(t.Context())
+		if err != nil {
+			return err
+		}
+		if _, err := other.Exec(t.Context(), `SELECT FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR UPDATE`, g.server); err != nil {
+			return errors.Join(err, other.Rollback(t.Context()))
+		}
+		go func() {
+			waits := false
+			for range 500 {
+				if err := g.pool.QueryRow(t.Context(), `
+					SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waits); err != nil || waits {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			err := os.Rename(filepath.Join(g.folder, "in/before.jpg"), filepath.Join(g.folder, "in/after.jpg"))
+			if !waits {
+				err = errors.Join(err, errors.New("the upload does not wait"))
+			}
+			renamed <- errors.Join(err, other.Commit(t.Context()))
+		}()
+		return nil
+	}
+	if _, err := g.upload("/in", "before.jpg", "before", "before"); !errors.Is(err, upload.ErrConflict) {
+		t.Errorf("a file that has got another name: %v", err)
+	}
+	g.recorded = nil
+	if err := <-renamed; err != nil {
+		t.Fatal(err)
+	}
+	files["in/after.jpg"] = "before"
+	g.work(t)
+	g.wantPhotos(t, files)
+
 	// Somebody moves the folder. The file goes with it, and a scan finds both.
 	g.written = func(string) error { g.rename("in", "out"); return nil }
 	if _, err := g.upload("/in", "moved.jpg", "moved", "moved"); !errors.Is(err, upload.ErrConflict) {
@@ -381,7 +421,7 @@ func TestWhatHappensDuringAnUpload(t *testing.T) {
 	if _, err := g.upload("/in", "gone.jpg", "gone", "gone"); !errors.As(err, &problem) || problem.Reason != sourcemutation.FolderAway {
 		t.Errorf("a folder that is not there any more: %v", err)
 	}
-	files = map[string]string{"out/a.jpg": "a", "out/twice.jpg": "twice", "out/late.jpg": "late", "out/moved.jpg": "moved"}
+	files = map[string]string{"out/a.jpg": "a", "out/twice.jpg": "twice", "out/late.jpg": "late", "out/after.jpg": "before", "out/moved.jpg": "moved"}
 	g.wantFiles(files)
 	g.work(t)
 	g.wantPhotos(t, files)

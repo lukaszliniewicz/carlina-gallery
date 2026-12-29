@@ -169,13 +169,6 @@ func (coordinator *Coordinator) RecordFolderUpload(ctx context.Context, session 
 		return UploadReconcileResult{}, err
 	}
 	defer folder.Close()
-	file, err := folder.tree.folder.look(target.FinalPath)
-	if errors.Is(err, ErrNotFound) || err == nil && file.ETag != etag {
-		return UploadReconcileResult{}, ErrChanged // The next scan finds it where it is now.
-	}
-	if err != nil {
-		return UploadReconcileResult{}, err
-	}
 	return database.Retry(ctx, func() (result UploadReconcileResult, err error) {
 		err = pgx.BeginTxFunc(ctx, coordinator.repository.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
 			current, rules, err := coordinator.lockFolderUpload(ctx, tx, session, UploadTargetInput{
@@ -185,6 +178,14 @@ func (coordinator *Coordinator) RecordFolderUpload(ctx context.Context, session 
 			}
 			if current != target {
 				return ErrConflict
+			}
+			// A scan or a move can have had the source until now, and the file with it.
+			file, err := folder.tree.folder.look(target.FinalPath)
+			if errors.Is(err, ErrNotFound) || err == nil && file.ETag != etag {
+				return ErrChanged // The next scan finds it where it is now.
+			}
+			if err != nil {
+				return err
 			}
 			if result.SourceObjectID, err = rules.storeUpload(ctx, tx, file); err != nil {
 				return err
