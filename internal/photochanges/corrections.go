@@ -45,6 +45,9 @@ func (writing *correction) UnmarshalJSON(text []byte) error {
 		if name = strings.Join(strings.Fields(name), " "); name != "" && !slices.Contains(lines, name) {
 			lines = append(lines, name)
 		}
+		if len(lines) > maximumLandmarks {
+			break // check refuses these, however many follow
+		}
 	}
 	writing.text = new(strings.Join(lines, "\n"))
 	return nil
@@ -54,6 +57,9 @@ func (writing *correction) check() error {
 	if writing.text == nil {
 		return nil
 	}
+	// This can make a text longer, and what is saved has to pass this check again on
+	// the way back.
+	writing.text = new(norm.NFC.String(*writing.text))
 	parts := []string{*writing.text}
 	if writing.detail == descriptions.Landmarks {
 		if parts = descriptions.Names(*writing.text); len(parts) > maximumLandmarks {
@@ -65,7 +71,6 @@ func (writing *correction) check() error {
 			return photolist.InputError(fmt.Sprintf("%q is longer than %d letters, or has some that cannot be shown", writing.detail, longest[writing.detail]))
 		}
 	}
-	writing.text = new(norm.NFC.String(*writing.text))
 	return nil
 }
 
