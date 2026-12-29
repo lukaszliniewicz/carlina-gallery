@@ -135,6 +135,7 @@ export const pl: Text = {
     username: 'Nazwa użytkownika',
     password: 'Hasło',
     wrongPassword: 'Nazwa użytkownika lub hasło się nie zgadza. Po kilku błędnych próbach odczekaj minutę.',
+    tooMany: 'Z Twojego połączenia podano za dużo błędnych haseł. Odczekaj minutę i spróbuj ponownie.',
     signInProblem: 'Logowanie się nie udało. Spróbuj za chwilę.',
     withNextcloud: 'Zaloguj się przez Nextcloud',
 

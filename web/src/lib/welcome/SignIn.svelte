@@ -19,7 +19,8 @@
     try {
       session.signedIn(await login(username, password));
     } catch (error) {
-      problem = error instanceof APIError && error.code === 'invalid_credentials' ? t.welcome.wrongPassword : t.welcome.signInProblem;
+      const code = error instanceof APIError ? error.code : '';
+      problem = code === 'invalid_credentials' ? t.welcome.wrongPassword : code === 'too_many_sign_ins' ? t.welcome.tooMany : t.welcome.signInProblem;
     } finally {
       password = '';
       busy = false;

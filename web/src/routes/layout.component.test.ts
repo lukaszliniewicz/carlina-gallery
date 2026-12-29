@@ -28,7 +28,8 @@ describe('opening the gallery', () => {
     const { server, user } = open({}, {
       ...nobody,
       'POST /api/v1/auth/login': () =>
-        ++attempts === 1 ? status(401, { error: { code: 'invalid_credentials', message: 'No.' } }) : session()
+        ++attempts === 1 ? status(401, { error: { code: 'invalid_credentials', message: 'No.' } })
+          : attempts === 2 ? status(429, { error: { code: 'too_many_sign_ins', message: 'No.' } }) : session()
     });
     await user.type(await screen.findByLabelText('Username'), 'ada');
     await user.type(screen.getByLabelText('Password'), 'wrong-test-password');
@@ -38,8 +39,12 @@ describe('opening the gallery', () => {
 
     await user.type(screen.getByLabelText('Password'), 'right-test-password');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText(/^Too many wrong passwords/)).toBeTruthy();
+
+    await user.type(screen.getByLabelText('Password'), 'right-test-password');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(await photos()).toBeTruthy();
-    expect(server.calls('POST /api/v1/auth/login')[1].body).toEqual({ username: 'ada', password: 'right-test-password' });
+    expect(server.calls('POST /api/v1/auth/login')[2].body).toEqual({ username: 'ada', password: 'right-test-password' });
     expect([localStorage.length, sessionStorage.length]).toEqual([0, 0]);
   });
 
