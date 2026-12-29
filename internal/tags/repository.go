@@ -661,12 +661,12 @@ func classify(err error) error {
 }
 
 // Create adds a tag to one of the five groups of a library and returns its ID, also
-// if somebody else has just added it.
-func (repository *Repository) Create(ctx context.Context, actor Actor, libraryID, group, label string) (string, error) {
+// if somebody else has just added it. Then made is false.
+func (repository *Repository) Create(ctx context.Context, actor Actor, libraryID, group, label string) (id string, made bool, err error) {
 	var groupID string
 	if err := repository.pool.QueryRow(ctx, `
 		SELECT node_id::text FROM carlina.taxonomy_stable_nodes WHERE library_id = $1::uuid AND node_key = $2`, libraryID, group).Scan(&groupID); err != nil {
-		return "", fmt.Errorf("find a group of tags: %w", err)
+		return "", false, fmt.Errorf("find a group of tags: %w", err)
 	}
 	named := func(nodes []TaxonomyNode) string {
 		for _, node := range nodes {
@@ -677,9 +677,13 @@ func (repository *Repository) Create(ctx context.Context, actor Actor, libraryID
 		return ""
 	}
 	status, err := repository.applyToLatest(ctx, actor, libraryID, func(nodes []TaxonomyNode) (TaxonomyInput, bool) {
-		return TaxonomyInput{Operation: TaxonomyCreate, ParentNodeID: groupID, Label: label}, named(nodes) == ""
+		made = named(nodes) == ""
+		return TaxonomyInput{Operation: TaxonomyCreate, ParentNodeID: groupID, Label: label}, made
 	})
-	return named(status.Nodes), err
+	if err != nil {
+		return "", false, err
+	}
+	return named(status.Nodes), made, nil
 }
 
 // applyToLatest changes the tags as they are now, and tries again if somebody else

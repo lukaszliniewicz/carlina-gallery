@@ -58,7 +58,7 @@ func TestModelsUseTheTagsOfTheLibrary(t *testing.T) {
 	f.must(err)
 	tag := func(group, label string) string {
 		t.Helper()
-		id, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, group, label)
+		id, _, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, group, label)
 		f.must(err)
 		return id
 	}
@@ -176,7 +176,7 @@ func TestANameInTwoSpellings(t *testing.T) {
 	f.same("proposed tags after that", f.proposed(f.UserID), "")
 	repository, err := tags.NewRepository(f.pool)
 	f.must(err)
-	_, err = repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "subject", "Kite")
+	_, _, err = repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "subject", "Kite")
 	f.must(err)
 	batch = f.next(worker, id, 1)
 	if !slices.Contains(batch.Tags, "Kite") {
@@ -192,9 +192,9 @@ func TestPhotosOfATagThatBecomesAPartOfAnother(t *testing.T) {
 	photos := f.photos(7)
 	repository, err := tags.NewRepository(f.pool)
 	f.must(err)
-	boat, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "subject", "Boat")
+	boat, _, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "subject", "Boat")
 	f.must(err)
-	ship, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "scene", "Ship")
+	ship, _, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "scene", "Ship")
 	f.must(err)
 	change := func(photo int, change string) photochanges.Result {
 		t.Helper()

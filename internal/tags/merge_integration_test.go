@@ -290,6 +290,28 @@ func TestWhatAProgramDoesWithTagsGoesBack(t *testing.T) {
 		t.Errorf("the new tag is not hidden: %+v", f.now(t))
 	}
 
+	// Whoever gives it another name wants to keep it.
+	if err := f.do(t, program, TaxonomyInput{Operation: TaxonomyCreate, ParentNodeID: subject, Label: "Swan"}); err != nil {
+		t.Fatal(err)
+	}
+	entry = latest()
+	for id, node := range f.now(t) {
+		if node.Label == "Swan" {
+			f.must(t, TaxonomyInput{Operation: TaxonomyRename, NodeID: id, Label: "Goose"})
+		}
+	}
+	kept := f.now(t)
+	if err := f.repository.TakeBack(t.Context(), f.actor, entry); !errors.Is(err, changelog.ErrChangedSince) || !maps.Equal(f.now(t), kept) {
+		t.Errorf("a new tag with another name was taken back: %v", err)
+	}
+
+	// Of two who add the same tag, one has made it.
+	for _, first := range []bool{true, false} {
+		if id, made, err := f.repository.Create(t.Context(), f.actor, f.libraryID, "subject", "Heron"); err != nil || made != first || f.now(t)[id].Label != "Heron" {
+			t.Errorf("a tag for the first time (%t): %q, %t, %v", first, id, made, err)
+		}
+	}
+
 	if err := f.do(t, program, TaxonomyInput{Operation: TaxonomyRename, NodeID: boat, Label: "Raft"}); err != nil {
 		t.Fatal(err)
 	}
