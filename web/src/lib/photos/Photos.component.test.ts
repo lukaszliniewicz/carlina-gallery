@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
 import { appRoutes, session as signedIn } from '../../test/fixtures';
@@ -33,6 +34,26 @@ describe('page with photos', () => {
     expect(screen.getAllByRole('link', { name: /^Photo/ })).toHaveLength(10);
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('July 2024');
     expect(screen.getByRole('heading', { level: 2, name: /^Sunday,? 28 July 2024/ }).textContent).toContain('Hel');
+  });
+
+  it('has one stop for the keyboard, and chooses a whole day with one key', async () => {
+    const photos = monthOfPhotos('2024-07', 10);
+    fakeServer({
+      'GET /api/v1/photos/months': { months: [summary('2024-07', photos)], undated: { photos: 0, width: 0 } },
+      'GET /api/v1/photos': { photos, next: null, previous: null },
+      'POST /api/v1/previews/requests': { photos: [] }
+    });
+    render(Photos);
+    const links = await screen.findAllByRole('link', { name: /^Photo/ });
+    const stops = () => links.filter(({ tabIndex }) => tabIndex === 0);
+    expect(stops()).toEqual([links[0]]);
+    links[3].focus();
+    await userEvent.keyboard('{Shift>}X{/Shift}');
+    expect(stops()).toEqual([links[3]]);
+    const day = photos.filter(({ taken }) => taken?.slice(0, 10) === photos[3].taken?.slice(0, 10));
+    expect(screen.getByRole('toolbar').textContent).toContain(`${day.length} photo`);
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('toolbar')).toBeNull();
   });
 
   it('leads from an empty gallery to the folders', async () => {

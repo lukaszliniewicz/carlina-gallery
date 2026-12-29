@@ -127,6 +127,24 @@
   const photosOn = ({ wall: whole }: Place, { date }: Day) =>
     whole?.days.filter((day) => day.date === date).flatMap(({ tiles }) => tiles.map(({ photo }) => photo)) ?? [];
 
+  /** The photo that had the keyboard last. */
+  let last = $state<string>();
+  // Tab reaches one photo, from which the arrows lead to all others, and the next Tab leaves them.
+  const stop = $derived.by(() => {
+    const drawn = shown.flatMap(({ place, days }) => days.flatMap((day) => day.tiles.map(({ photo, top }) => ({ id: photo.id, top: place.top + day.top + top }))));
+    return drawn.some(({ id }) => id === last) ? last : (drawn.find(({ top }) => top >= step) ?? drawn[0])?.id;
+  });
+
+  /** X with the shift key is for the whole day. */
+  function choose(event: KeyboardEvent) {
+    if (event.key !== 'X' || !event.shiftKey || !(event.target instanceof HTMLElement)) return;
+    const id = event.target.dataset.photo;
+    for (const { place, days } of shown) {
+      const day = days.find(({ tiles }) => tiles.some(({ photo }) => photo.id === id));
+      if (day) chosen.mark(photosOn(place, day), !photosOn(place, day).every((photo) => chosen.has(photo.id)));
+    }
+  }
+
   /** The arrows lead from one photo to the photo beside, above or below it. */
   function walk(event: KeyboardEvent) {
     const way = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[event.key];
@@ -170,7 +188,11 @@
 <svelte:window onscroll={scrolled} onresize={look} onkeydown={walk} />
 
 <div class="timeline" style:--row="{frame.row}px" style:--gap="{frame.gap}px">
-  <div class="wall" bind:this={wall} bind:clientWidth={width} style:height="{height}px">
+  <!-- svelte-ignore a11y_no_static_element_interactions (only follows what happens to the photos) -->
+  <div
+    class="wall" bind:this={wall} bind:clientWidth={width} style:height="{height}px" onkeydown={choose}
+    onfocusin={({ target }) => { if (target instanceof HTMLElement) last = target.dataset.photo ?? last; }}
+  >
     {#each shown as { place, days } (place.block.key)}
       <div class={['block', { waits: !place.wall }]} style:top="{place.top}px" style:height="{place.height}px">
         {#each days as day (day.date)}
@@ -178,12 +200,12 @@
           <section style:left="{day.left}px" style:top="{day.top}px" style:width="{day.width}px">
             {#if withDays}<h2 class={{ first: !day.left, choosing }}>
               <button
-                type="button" aria-pressed={all} aria-label={t.actions.chooseDay(dayName(day.date, 300))}
+                type="button" tabindex="-1" aria-pressed={all} aria-label={t.actions.chooseDay(dayName(day.date, 300))}
                 onclick={() => chosen.mark(photosOn(place, day), !all)}
               ><Icon name="tick" /></button>{dayName(day.date, day.width)}{#if day.width > 250}<span>{whereabouts(day)}</span>{/if}
             </h2>{/if}
             {#each day.tiles as tile (tile.photo.id)}
-              <Tile {tile} href={hrefOf(tile.photo)} chosen={chosen.has(tile.photo.id)} {choosing} {onopen} onpick={pick} />
+              <Tile {tile} href={hrefOf(tile.photo)} stop={tile.photo.id === stop} chosen={chosen.has(tile.photo.id)} {choosing} {onopen} onpick={pick} />
             {/each}
           </section>
         {/each}
