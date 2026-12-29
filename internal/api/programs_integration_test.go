@@ -4,7 +4,7 @@ package api
 
 import (
 	"context"
-	"io"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
@@ -36,7 +37,6 @@ import (
 type realGallery struct {
 	*testsupport.Gallery
 	pool          *pgxpool.Pool
-	people        *identity.Repository
 	handler       http.Handler
 	manager       string
 	key           string
@@ -46,15 +46,42 @@ type realGallery struct {
 
 func newRealGallery(t testing.TB, scopes ...identity.Scope) *realGallery {
 	t.Helper()
+	pool, err := database.Open(t.Context(), testdb.URL(t), database.PoolSettings{MaxConnections: 4, ConnectTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	folder := t.TempDir()
+	gallery := &realGallery{Gallery: testsupport.NewGallery(t, pool, "photos"), pool: pool}
+	gallery.own = gallery.AddPhoto(t, testsupport.Original{Name: "own.jpg", ObjectKey: "originals/own.jpg", Bytes: 8, Width: 60, Height: 40})
+	if err := errors.Join(os.MkdirAll(filepath.Join(folder, "originals"), 0o750),
+		os.WriteFile(filepath.Join(folder, "originals", "own.jpg"), []byte("original"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	gallery.inFolder = gallery.AddFolderPhoto(t, testsupport.Original{Name: "folder.jpg", SHA256: strings.Repeat("b", 64), Width: 60, Height: 40})
+	for _, photo := range []testsupport.Photo{gallery.own, gallery.inFolder} {
+		preview := gallery.AddPreview(t, photo, "medium")
+		testsupport.WritePreviewFile(t, folder, preview, "medium")
+		gallery.previews = append(gallery.previews, preview)
+	}
+	gallery.manager = gallery.AddMember(t, "manager", "manager")
+	session := gallery.SignIn(t, gallery.manager)
+	testsupport.Exec(t, pool, `UPDATE carlina.sessions SET token_hash = $2, csrf_hash = $3 WHERE session_id = $1::uuid`,
+		session.SessionID, authTestHash(authTestSecret(2)), authTestHash(authTestSecret(1)))
+	gallery.handler, gallery.key = connectToDatabase(t, pool, folder, gallery.manager, session.SessionID, scopes)
+	return gallery
+}
+
+// connectToDatabase returns the gallery in front of a database, and the key of a
+// program that a person has connected in a session.
+func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, userID, sessionID string, scopes []identity.Scope) (handler http.Handler, key string) {
+	t.Helper()
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	pool, err := database.Open(t.Context(), testdb.URL(t), database.PoolSettings{MaxConnections: 4, ConnectTimeout: 5 * time.Second})
-	check(err)
-	t.Cleanup(pool.Close)
 	hasher, err := identity.NewArgon2idHasher(identity.Argon2Parameters{Memory: 19 * 1024, Iterations: 2, Parallelism: 1, SaltLength: 16, KeyLength: 32})
 	check(err)
 	people, err := identity.New(pool, hasher, identity.SessionPolicy{
@@ -66,37 +93,17 @@ func newRealGallery(t testing.TB, scopes ...identity.Scope) *realGallery {
 	check(err)
 	tagRepository, err := tags.NewRepository(pool)
 	check(err)
-	folder := t.TempDir()
 	store, err := storage.NewLocalStore("photos", folder)
 	check(err)
 	browser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{store})
 	check(err)
-
-	gallery := &realGallery{Gallery: testsupport.NewGallery(t, pool, "photos"), pool: pool, people: people}
-	gallery.own = gallery.AddPhoto(t, testsupport.Original{Name: "own.jpg", ObjectKey: "originals/own.jpg", Bytes: 8, Width: 60, Height: 40})
-	check(os.MkdirAll(filepath.Join(folder, "originals"), 0o750))
-	check(os.WriteFile(filepath.Join(folder, "originals", "own.jpg"), []byte("original"), 0o600))
-	gallery.inFolder = gallery.AddFolderPhoto(t, testsupport.Original{Name: "folder.jpg", SHA256: strings.Repeat("b", 64), Width: 60, Height: 40})
-	for _, photo := range []testsupport.Photo{gallery.own, gallery.inFolder} {
-		preview := gallery.AddPreview(t, photo, "medium")
-		testsupport.WritePreviewFile(t, folder, preview, "medium")
-		gallery.previews = append(gallery.previews, preview)
-	}
-
-	gallery.manager = gallery.AddMember(t, "manager", "manager")
-	session := gallery.SignIn(t, gallery.manager)
-	testsupport.Exec(t, pool, `UPDATE carlina.sessions SET token_hash = $2, csrf_hash = $3 WHERE session_id = $1::uuid`,
-		session.SessionID, authTestHash(authTestSecret(2)), authTestHash(authTestSecret(1)))
-	testsupport.Exec(t, pool, `UPDATE carlina.users SET programs = TRUE WHERE user_id = $1::uuid`, gallery.manager)
-	_, gallery.key, err = people.ConnectProgram(t.Context(), identity.Session{ID: session.SessionID, User: identity.User{ID: gallery.manager}},
-		"Claude", scopes, 90, "test")
+	_, err = pool.Exec(t.Context(), `UPDATE carlina.users SET programs = TRUE WHERE user_id = $1::uuid`, userID)
 	check(err)
-
-	lists := photolist.New(pool)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	gallery.handler = New(Dependencies{Identity: people, Photos: lists, Gallery: browser, Logger: logger,
-		PhotoChanges: photochanges.New(pool, lists, moves, tagRepository, logger)})
-	return gallery
+	_, key, err = people.ConnectProgram(t.Context(), identity.Session{ID: sessionID, User: identity.User{ID: userID}}, "Claude", scopes, 90, "test")
+	check(err)
+	lists, logger := photolist.New(pool), slog.New(slog.DiscardHandler)
+	return New(Dependencies{Identity: people, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool),
+		PhotoChanges: photochanges.New(pool, lists, moves, tagRepository, logger)}), key
 }
 
 // answers asks the same as a browser and as a program.

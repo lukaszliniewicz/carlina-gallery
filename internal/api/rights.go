@@ -33,6 +33,9 @@ const (
 // rights has every address of the gallery. One that is not here is closed to
 // programs, and a test fails.
 var rights = map[string]right{
+	// The server itself offers the tools that the key is for.
+	"/mcp": by("all tools", identity.Scopes...),
+
 	"GET /api/v1/photos":             by("find_photos", identity.ScopeView),
 	"GET /api/v1/photos/{photoID}":   by("get_photos", identity.ScopeView),
 	"GET /api/v1/photos/months":      by("sum_up_photos", identity.ScopeView),
