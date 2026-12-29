@@ -203,16 +203,8 @@ type libRawCapabilitiesPayload struct {
 
 type execCommandRunner struct{}
 
-// nativeRuntimeEnvironment keeps the settings of the gallery, among them its
-// secrets, away from the image tools.
-func nativeRuntimeEnvironment() []string {
-	return []string{"LC_ALL=C", "LANG=C", "PATH=/usr/bin:/bin"}
-}
-
 func (execCommandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	command := exec.CommandContext(ctx, name, args...)
-	command.Dir = "/"
-	command.Env = nativeRuntimeEnvironment()
+	command := launch(ctx, name, args...)
 	outputLimit := maxDoctorCommandOutput
 	switch {
 	case len(args) > 0 && args[0] == "--capture-metadata":
@@ -368,7 +360,7 @@ func probeCodecs(
 		report.LibRaw.Message = "LibRaw capture metadata contract is unavailable"
 	}
 
-	probeDirectory, err := os.MkdirTemp("", "carlina-media-doctor-")
+	probeDirectory, err := privateFolder("", "media-doctor")
 	if err != nil {
 		report.Tool.Status = "error"
 		report.Tool.Message = "create probe directory failed"

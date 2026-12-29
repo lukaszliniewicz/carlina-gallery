@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 	"time"
@@ -192,7 +191,7 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 		return Inspection{}, inspectFailure("media.tool_unavailable", "media inspection tool is unavailable", true)
 	}
 
-	directory, err := os.MkdirTemp(inspector.options.TemporaryRoot, "carlina-inspect-")
+	directory, err := privateFolder(inspector.options.TemporaryRoot, "inspect")
 	if err != nil {
 		return Inspection{}, inspectFailure("media.temporary_storage", "media inspection temporary storage is unavailable", true)
 	}
@@ -381,8 +380,7 @@ func classifyCommandFailure(ctx context.Context, err error, output []byte, code,
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	var executableError *exec.Error
-	if errors.As(err, &executableError) {
+	if notStarted(err, output) {
 		return withCause(inspectFailure("media.tool_unavailable", "media inspection tool is unavailable", true), err, output)
 	}
 	if diskFull.Match(output) {

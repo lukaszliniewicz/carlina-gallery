@@ -97,6 +97,8 @@ func askFaceProgram[Answer any](ctx context.Context, program *faceProgram, pictu
 		return nil, ctx.Err()
 	case limited.Err() != nil:
 		return nil, renderFailure("media.faces_timeout", "the program for faces took too long", true)
+	case notStarted(ended, said):
+		return nil, withCause(renderFailure("media.tool_unavailable", "the program for faces does not start", true), ended, said)
 	case outOfResources(ended, said):
 		return nil, withCause(renderFailure(CodeToolResources, "the program for faces ran out of memory", true), cmp.Or(ended, err), said)
 	}
@@ -119,9 +121,7 @@ func (program *faceProgram) start() error {
 	if program.process != nil {
 		return nil
 	}
-	process := exec.Command(program.command, program.arguments...)
-	process.Dir = "/"
-	process.Env = nativeRuntimeEnvironment()
+	process := launch(context.Background(), program.command, program.arguments...) // It outlives the photo.
 	input, err := process.StdinPipe()
 	if err != nil {
 		return err

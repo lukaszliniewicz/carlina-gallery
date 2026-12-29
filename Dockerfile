@@ -83,10 +83,11 @@ RUN tar --extract --no-same-owner --strip-components=1 --file libvips.tar.xz \
     && meson install -C build --no-rebuild \
     && ldconfig
 COPY --from=jpegli /out/usr/local/ /usr/local/
-COPY scripts/vipsheader-fields.c scripts/pictures.c scripts/jpegli.cpp scripts/libraw-capabilities.cpp ./helpers/
+COPY scripts/confine.c scripts/vipsheader-fields.c scripts/pictures.c scripts/jpegli.cpp scripts/libraw-capabilities.cpp ./helpers/
 # A function of jpegli with a name of libjpeg would take the place of the one that
 # libvips reads photos with.
-RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic helpers/vipsheader-fields.c \
+RUN gcc -std=gnu11 -O2 -static -Wall -Wextra -Werror helpers/confine.c -o /usr/local/bin/carlina-confine \
+    && gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic helpers/vipsheader-fields.c \
       -o /usr/local/bin/carlina-vipsheader-fields $(pkg-config --cflags --libs vips) \
     && gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic -c helpers/pictures.c -o pictures.o $(pkg-config --cflags vips) \
     && g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic helpers/jpegli.cpp pictures.o \

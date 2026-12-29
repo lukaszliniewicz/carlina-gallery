@@ -34,7 +34,8 @@ These rules are for whoever, or whatever, changes code or runs commands here.
 - Photos and their details go to an outside service only after the library's owner
   has allowed it.
 - Image decoding runs in a separate process with limits on time, memory and
-  threads.
+  threads. `launch` in `internal/media` starts it without a network and with no files
+  but those of the photo.
 - Lists are read in pages. No request may load a whole library into memory. A scan
   holds one folder of a source at a time, because only a whole folder shows what is
   missing in it.
