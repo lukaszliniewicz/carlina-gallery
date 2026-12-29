@@ -44,8 +44,8 @@ func (err InputError) Error() string { return string(err) }
 //	{"camera": model, with or without the maker}
 //	{"type": "raw", or the ending of a format such as "jpg"}
 //	{"uploader": ID of a person}
-//	{"favourite": "mine" or "library"}
-//	{"rating": {"min": 4, "of": "mine" or "library"}}, without "of" as the lists show it
+//	{"favourite": "mine"}
+//	{"rating": {"min": 4}}, as the lists show it
 //	{"name": words}, {"words": words anywhere}; "several words" in quotation marks stay together
 //	{"described": {"model": name}} for what this model has seen in a photo, if it is still shown
 //	{"meaning": text, "best": 500}, the photos that a model finds nearest to a text
@@ -223,7 +223,7 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 	case "favourite":
 		return parser.favourite(given)
 	case "rating":
-		return parser.rating(given)
+		return rating(given)
 	case "name":
 		return parser.withText(given, name, func(search *search, _ context.Context, text string) (string, error) {
 			parts := words(text)
@@ -428,42 +428,26 @@ func (parser *parser) favourite(given fields) (condition, error) {
 	if err := given.take("favourite", &of); err != nil {
 		return nil, err
 	}
-	if of != "mine" && of != "library" {
+	if of != "mine" {
 		return nil, wrongValue("favourite")
 	}
-	parser.mine = parser.mine || of == "mine"
-	return func(_ context.Context, search *search) (string, error) {
-		if of == "mine" {
-			return search.mine("mine.favorite"), nil
-		}
-		return exists("library_asset_preference_states AS given", "given.asset_id = photo.asset_id AND given.favorite"), nil
-	}, nil
+	parser.mine = true
+	return func(_ context.Context, search *search) (string, error) { return search.mine("mine.favorite"), nil }, nil
 }
 
-func (parser *parser) rating(given fields) (condition, error) {
-	var value struct {
-		Min int
-		Of  string
-	}
+func rating(given fields) (condition, error) {
+	var value struct{ Min int }
 	if err := given.take("rating", &value); err != nil {
 		return nil, err
 	}
-	if value.Min < 1 || value.Min > 5 || value.Of != "" && value.Of != "mine" && value.Of != "library" {
+	if value.Min < 1 || value.Min > 5 {
 		return nil, wrongValue("rating")
 	}
-	parser.mine = parser.mine || value.Of == "mine"
 	return func(_ context.Context, search *search) (string, error) {
 		stars := fmt.Sprintf(" >= %d", value.Min)
-		if value.Of == "mine" {
-			return search.mine("mine.rating" + stars), nil
-		}
-		// Photos that nobody has rated have the stars of their file.
-		library := exists("library_asset_preference_states AS given", "given.asset_id = photo.asset_id AND given.rating"+stars) +
-			" OR " + exists("photo_file_ratings AS given", "given.asset_id = photo.asset_id AND given.rating"+stars)
-		if value.Of == "library" {
-			return library, nil
-		}
-		return search.mine("mine.rating"+stars) + " OR NOT " + search.mine("mine.rating IS NOT NULL") + " AND (" + library + ")", nil
+		// Photos that this person has not rated have the stars of their file.
+		return search.mine("mine.rating"+stars) + " OR NOT " + search.mine("mine.rating IS NOT NULL") +
+			" AND " + exists("photo_file_ratings AS given", "given.asset_id = photo.asset_id AND given.rating"+stars), nil
 	}, nil
 }
 

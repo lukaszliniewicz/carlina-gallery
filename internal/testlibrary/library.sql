@@ -304,13 +304,13 @@ SELECT pg_temp.id('smart album', smart.n), library_id, user_id, false, 'Smart ' 
 FROM library, person, (VALUES
     (1, jsonb_build_object('tag', pg_temp.id('tag of library 1', 1), 'below', true)),
     (2, '{"taken": "2019"}'),
-    (3, '{"all": [{"camera": "X-T4"}, {"rating": {"min": 4, "of": "library"}}]}'),
+    (3, '{"all": [{"camera": "X-T4"}, {"rating": {"min": 4}}]}'),
     (4, '{"words": "garden"}'),
     (5, jsonb_build_object('not', jsonb_build_object('album', pg_temp.id('album', 1))))
 ) AS smart (n, selection)
 WHERE library.n = 1 AND person.n = 2;
 
--- Favourites and ratings, of the first two people and of the library.
+-- Favourites and ratings of the first two people.
 INSERT INTO carlina.asset_preference_revisions (asset_preference_revision_id, asset_id, library_id, scope_user_id, observed_revision_id, generation,
     favorite, rating, created_by_user_id, created_by_session_id, request_id)
 SELECT pg_temp.id('preference of ' || person.n, photo.n), asset_id, library_id, user_id, revision_id, 1,
@@ -318,13 +318,6 @@ SELECT pg_temp.id('preference of ' || person.n, photo.n), asset_id, library_id, 
 FROM photo, person WHERE person.n < 3 AND photo.source < 4 AND (photo.n % 43 = 0 OR photo.n % 17 = 0);
 INSERT INTO carlina.asset_preference_states (asset_id, library_id, scope_user_id, generation, head_asset_preference_revision_id, favorite, rating)
 SELECT asset_id, library_id, scope_user_id, 1, asset_preference_revision_id, favorite, rating FROM carlina.asset_preference_revisions WHERE request_id = 'library';
-INSERT INTO carlina.library_asset_preference_revisions (library_asset_preference_revision_id, asset_id, library_id, observed_revision_id, generation,
-    favorite, rating, created_by_user_id, created_by_session_id, request_id)
-SELECT pg_temp.id('library preference', photo.n), asset_id, library_id, revision_id, 1,
-    photo.n % 90 = 0, CASE WHEN photo.n % 14 = 0 THEN 1 + photo.n % 5 END, user_id, session_id, 'library'
-FROM photo, person WHERE person.n = 2 AND photo.source < 4 AND (photo.n % 90 = 0 OR photo.n % 14 = 0);
-INSERT INTO carlina.library_asset_preference_states (asset_id, library_id, generation, head_library_asset_preference_revision_id, favorite, rating)
-SELECT asset_id, library_id, 1, library_asset_preference_revision_id, favorite, rating FROM carlina.library_asset_preference_revisions WHERE request_id = 'library';
 
 -- A tenth of the uploaded photos is in the trash.
 UPDATE carlina.assets AS asset SET state = 'trashed', trashed_at = now() - pg_temp.chance(n, 20) * interval '20 days', lifecycle_generation = 2

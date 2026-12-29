@@ -112,9 +112,9 @@ func TestKeywordsAndStarsOfAFileStayApartFromThoseOfPeople(t *testing.T) {
 	count("a keyword that is gone", holiday, 0)
 	testsupport.CheckPhotoTags(t, f.pool)
 
-	stars := `{"rating":{"min":5,"of":"library"}}`
+	stars := `{"rating":{"min":5}}`
 	count("five stars in the file", stars, 1)
 	photo = f.readAgain(t, photo, photodetails.Details{Rating: new(2)})
 	count("five stars in the file that has two now", stars, 0)
-	count("two stars in the file", `{"rating":{"min":2,"of":"library"}}`, 1)
+	count("two stars in the file", `{"rating":{"min":2}}`, 1)
 }

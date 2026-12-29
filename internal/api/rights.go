@@ -192,7 +192,7 @@ var rights = map[string]right{
 }
 
 // changeScopes says what a program needs for each kind of change. One that is not
-// here is refused, like the favourites of a library, which no page shows.
+// here is refused.
 var changeScopes = map[string]identity.Scope{
 	"favourite":         identity.ScopeOrganise,
 	"rating":            identity.ScopeOrganise,

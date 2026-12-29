@@ -347,7 +347,7 @@ func Load(ctx context.Context, transaction pgx.Tx, userID string, assetIDs []str
 				JOIN carlina.places AS shown ON shown.place_id = `+placenames.ShownPlaceSQL+`
 				WHERE location.revision_id = revision.revision_id), ''),
 			COALESCE(mine.favorite, FALSE),
-			COALESCE(mine.rating, library.rating,
+			COALESCE(mine.rating,
 				(SELECT rating FROM carlina.photo_file_ratings WHERE asset_id = asset.asset_id AND rating > 0), 0),
 			photo.trashed_at
 		FROM unnest($2::uuid[]) WITH ORDINALITY AS wanted (asset_id, position)
@@ -355,7 +355,6 @@ func Load(ctx context.Context, transaction pgx.Tx, userID string, assetIDs []str
 		`+shownSQL+`
 		LEFT JOIN carlina.asset_preference_states AS mine
 		  ON mine.asset_id = asset.asset_id AND mine.scope_kind = 'user' AND mine.scope_user_id = $1::uuid
-		LEFT JOIN carlina.library_asset_preference_states AS library ON library.asset_id = asset.asset_id
 		WHERE `+visibleSQL+`
 		ORDER BY wanted.position`, userID, assetIDs)
 	photos, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (photo Photo, err error) {

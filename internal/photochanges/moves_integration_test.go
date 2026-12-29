@@ -129,7 +129,7 @@ func TestPhotosOnTheirWayBackCanBeChanged(t *testing.T) {
 
 	// The database takes these only for a photo that has arrived, so they wait.
 	photo := ids[3]
-	for _, later := range []string{`{"library_favourite":false}`, `{"caption":"Back again"}`, `{"remove_tags":["Boat"]}`} {
+	for _, later := range []string{`{"caption":"Back again"}`, `{"remove_tags":["Boat"]}`} {
 		change(`{"trash":true}`, photo)
 		moveAll(ids[:1])
 		change(`{"restore":true}`, photo)

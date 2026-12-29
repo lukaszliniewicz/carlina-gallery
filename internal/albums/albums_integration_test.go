@@ -485,17 +485,17 @@ func TestWhatASmartAlbumCannotBeMadeOf(t *testing.T) {
 	theirs := create(t, pool, viewer, albums.New{Name: "Theirs", Library: gallery.LibraryID, Private: true}, photo)
 	shared := false
 	for selection, privately := range map[string]bool{
-		`{"favourite":"mine"}`:                               true,
-		`{"not":{"any":[{"rating":{"min":3,"of":"mine"}}]}}`: true,
-		`{"album":"` + private + `"}`:                        true,
-		`{"album":"` + theirs + `"}`:                         false,
-		`{"album":"` + gallery.LibraryID + `"}`:              false,
-		`{"tag":"` + gallery.LibraryID + `"}`:                false,
-		`{"trashed":true}`:                                   false,
-		`{"all":[{"trashed":false}]}`:                        false,
-		`{"colour":"red"}`:                                   false,
-		`null`:                                               false,
-		`"2024"`:                                             false,
+		`{"favourite":"mine"}`:                   true,
+		`{"not":{"any":[{"favourite":"mine"}]}}`: true,
+		`{"album":"` + private + `"}`:            true,
+		`{"album":"` + theirs + `"}`:             false,
+		`{"album":"` + gallery.LibraryID + `"}`:  false,
+		`{"tag":"` + gallery.LibraryID + `"}`:    false,
+		`{"trashed":true}`:                       false,
+		`{"all":[{"trashed":false}]}`:            false,
+		`{"colour":"red"}`:                       false,
+		`null`:                                   false,
+		`"2024"`:                                 false,
 	} {
 		album := smart("Album", gallery.LibraryID, selection)
 		if _, err := repository.Create(t.Context(), person(gallery.UserID), album); !isInput(err) {

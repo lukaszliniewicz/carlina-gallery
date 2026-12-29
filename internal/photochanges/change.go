@@ -62,8 +62,8 @@ func parse(name string, given map[string]json.RawMessage) (kind, error) {
 	var parsed kind
 	var target any
 	switch name {
-	case "favourite", "library_favourite":
-		mark := &favourite{library: name == "library_favourite"}
+	case "favourite":
+		mark := &favourite{}
 		parsed, target = mark, &mark.on
 	case "rating":
 		mark := &rating{}

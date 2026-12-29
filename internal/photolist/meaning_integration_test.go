@@ -114,7 +114,7 @@ func TestTheBestPhotosByMeaning(t *testing.T) {
 		t.Fatal(err)
 	}
 	inFolder := `{"folder":"` + folder + `","subfolders":true}`
-	const loved = `{"favourite":"library"}`
+	const loved = `{"favourite":"mine"}`
 
 	// nearest checks that these are the best of some photos, in the right order.
 	nearest := func(what string, got, among []string, to []float32, best int) {

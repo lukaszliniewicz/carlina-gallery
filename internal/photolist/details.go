@@ -30,11 +30,10 @@ type Details struct {
 	Description *Description `json:"description,omitempty"`
 	Tags        []Tag        `json:"tags"`
 	// Albums has no smart ones. They come and go by themselves.
-	Albums           []AlbumName `json:"albums"`
-	LibraryFavourite bool        `json:"library_favourite"`
-	AddedBy          string      `json:"added_by,omitempty"`
-	May              May         `json:"may"`
-	Trashed          *Trashed    `json:"trashed,omitempty"`
+	Albums  []AlbumName `json:"albums"`
+	AddedBy string      `json:"added_by,omitempty"`
+	May     May         `json:"may"`
+	Trashed *Trashed    `json:"trashed,omitempty"`
 }
 
 type Trashed struct {
@@ -153,7 +152,6 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 			COALESCE((
 				SELECT text FROM carlina.photo_descriptions AS seen
 				WHERE seen.asset_id = photo.asset_id AND seen.revision_id = photo.revision_id AND seen.detail = 'caption' AND seen.shown), ''),
-			COALESCE((SELECT favorite FROM carlina.library_asset_preference_states WHERE asset_id = photo.asset_id), FALSE),
 			COALESCE((
 				SELECT person.display_name FROM carlina.upload_intents AS upload JOIN carlina.users AS person ON person.user_id = upload.actor_user_id
 				WHERE upload.asset_id = photo.asset_id LIMIT 1),
@@ -177,7 +175,7 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 		&details.TakenFrom, &details.CameraTaken, &latitude, &longitude, &located.Exact, &located.From, &located.Place,
 		&camera.Make, &camera.Model, &camera.Lens, &camera.FocalLength, &camera.FocalLength35mm, &camera.Aperture, &camera.Exposure, &camera.ISO,
 		&details.File.Type, &details.File.Size, &source, &folder.ID, &folder.Path, &details.Caption, &description,
-		&details.LibraryFavourite, &details.AddedBy, &details.May.Change, &details.May.Correct, &details.May.Trash, &placeWithheld); err != nil {
+		&details.AddedBy, &details.May.Change, &details.May.Correct, &details.May.Trash, &placeWithheld); err != nil {
 		return err
 	}
 	if details.May.Download = !placeWithheld; placeWithheld {

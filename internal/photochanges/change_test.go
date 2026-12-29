@@ -10,7 +10,7 @@ import (
 func TestAChangeHasTheRightForm(t *testing.T) {
 	t.Parallel()
 	for _, change := range []string{
-		`{"favourite":true}`, `{"library_favourite":false}`, `{"rating":5}`, `{"rating":null}`, `{"add_tags":["Sea"]}`, `{"remove_tags":["Sea","Wind"]}`,
+		`{"favourite":true}`, `{"rating":5}`, `{"rating":null}`, `{"add_tags":["Sea"]}`, `{"remove_tags":["Sea","Wind"]}`,
 		`{"add_tags":[],"as_before":["a"]}`, `{"add_tags":["a"],"instead_of":["b"]}`, `{"add_to_album":"a"}`, `{"add_to_album":"a","positions":{"b":3},"cover":"00000000-0000-4000-8000-000000000001"}`,
 		`{"remove_from_album":"a"}`, `{"taken":null}`, `{"taken":{"at":"2024-07-19"}}`, `{"taken":{"at":"2024-07-19","offset":60}}`, `{"taken":{"at":"2024-07-19T14:03","offset":-840}}`,
 		`{"taken":{"at":"2024-07-19T14:03:07.123456"}}`, `{"taken":{"shift_minutes":-60}}`, `{"location":null}`, `{"location":{"latitude":0,"longitude":-180}}`,
@@ -21,7 +21,7 @@ func TestAChangeHasTheRightForm(t *testing.T) {
 		}
 	}
 	for _, change := range []string{
-		``, `null`, `{}`, `[]`, `"trash"`, `{"colour":"red"}`, `{"favourite":true,"rating":3}`, `{"favourite":null}`, `{"favourite":1}`,
+		``, `null`, `{}`, `[]`, `"trash"`, `{"colour":"red"}`, `{"favourite":true,"rating":3}`, `{"favourite":null}`, `{"favourite":1}`, `{"library_favourite":true}`,
 		`{"rating":0}`, `{"rating":6}`, `{"rating":2.5}`, `{"add_tags":[]}`, `{"add_tags":null}`, `{"add_tags":"Sea"}`, `{"remove_tags":["Sea"],"as_before":["a"]}`,
 		`{"add_to_album":null}`, `{"add_to_album":"a","cover":"b"}`, `{"as_before":["a"]}`,
 		`{"taken":{}}`, `{"taken":{"at":null}}`, `{"taken":{"at":"19.07.2024"}}`, `{"taken":{"at":"2024-02-30"}}`, `{"taken":{"at":"1799-12-31"}}`,

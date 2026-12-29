@@ -42,7 +42,7 @@ func TestASelectionSaysWhatIsWrongWithIt(t *testing.T) {
 		{`{"favourite":true}`, `value of "favourite"`},
 		{`{"trashed":"yes"}`, `value of "trashed"`},
 		{`{"rating":{"min":6}}`, `value of "rating"`},
-		{`{"rating":{"min":1,"of":"everybody"}}`, `value of "rating"`},
+		{`{"favourite":"library"}`, `value of "favourite"`},
 		{`{"name":" "}`, `value of "name"`},
 		{`{"words":"a\u0000b"}`, `value of "words"`},
 		{`{"described":true}`, `value of "described"`},

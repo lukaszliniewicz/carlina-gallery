@@ -136,7 +136,7 @@ func TestChangesAtTheSameTime(t *testing.T) {
 	manager := photochanges.Actor(f.SignIn(t, f.AddMember(t, "manager", "manager")))
 	var group sync.WaitGroup
 	for _, change := range []string{
-		`{"add_tags":["Sea"]}`, `{"add_tags":["sea"]}`, `{"remove_tags":["Sea"]}`, `{"library_favourite":true}`, `{"library_favourite":false}`,
+		`{"add_tags":["Sea"]}`, `{"add_tags":["sea"]}`, `{"remove_tags":["Sea"]}`, `{"favourite":true}`, `{"favourite":false}`,
 		`{"taken":{"shift_minutes":60}}`, `{"taken":{"at":"2001-01-01"}}`, `{"location":{"latitude":50,"longitude":20}}`, `{"caption":"Text"}`, `{"trash":true}`, `{"restore":true}`,
 	} {
 		for actor, photos := range map[photochanges.Actor][]string{f.owner: ids, manager: backwards} {

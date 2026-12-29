@@ -72,7 +72,7 @@ func rest(t *testing.T, details photolist.Details) string {
 func TestDetailsSayWhatIsKnown(t *testing.T) {
 	pool, gallery := openGallery(t)
 	kept := gallery.AddPhoto(t, testsupport.Original{Name: "kept.jpg", Bytes: 1000})
-	want := `{"albums":[],"file":{"type":"image/jpeg","size":1000},"library_favourite":false,` +
+	want := `{"albums":[],"file":{"type":"image/jpeg","size":1000},` +
 		`"may":{"change":true,"correct":true,"trash":true,"download":true,"like":false},"tags":[]}`
 	details := detailsOf(t, pool, gallery.UserID, kept.AssetID)
 	if got := rest(t, details); got != want || details.Photo.Name != "kept.jpg" {
@@ -110,7 +110,7 @@ func TestDetailsSayWhatIsKnown(t *testing.T) {
 	want = `{"added_by":"photos.owner","albums":[],` +
 		`"camera":{"make":"Canon","model":"EOS R6","lens":"RF24-105mm","focal_length":24,"focal_length_35mm":36,"aperture":2.8,"exposure":0.004,"iso":200},` +
 		`"camera_taken":"2024-07-19T14:03:00","caption":"At the harbour",` +
-		`"file":{"type":"image/jpeg","size":2000,"source":"ada","folder":{"id":"` + folder + `","path":"2024/Hel"}},"library_favourite":false,` +
+		`"file":{"type":"image/jpeg","size":2000,"source":"ada","folder":{"id":"` + folder + `","path":"2024/Hel"}},` +
 		`"location":{"latitude":54.6001,"longitude":18.8001,"exact":true,"from":"camera","place":11},` +
 		`"may":{"change":true,"correct":true,"trash":false,"download":true,"like":false},"tags":[{"id":"` + tag + `","name":"Sea","from":"file"}],"taken_from":"camera"}`
 	if got := rest(t, details); got != want || details.Photo.Place != "Hel" {
