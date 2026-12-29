@@ -181,7 +181,7 @@ func TestLoadMigrations(t *testing.T) {
 		{148, "albums_by_hand", "162ae7726333ccb63fb3669775cd0daf8315d835fce150e7251e898080429d79", "arranged"},
 		{149, "remove_old_results", "269a261600fb3b13e88d076e506689b178c190289547c730d9dac5fc49f59bf7", "places_result_library_states"},
 		{150, "remove_old_single_changes", "93635c786c499018ba316acc55668fb6823500d832d15f40e4d4d5a12d14428d", "carlina.photo_file_ratings"},
-		{151, "remove_old_moves", "204576031d08d13153c0b627ffa62911e20ce3a01a1f65b051d50ec717645e4f", "carlina.source_mutation_batches"},
+		{151, "remove_old_moves", "ec873fb6f0c5ea62f159001b67fceb8175b11775b7b97b219eb34d4428d0cbd6", "carlina.source_mutation_batches"},
 	}
 	for index, expected := range want {
 		migration := migrations[index]

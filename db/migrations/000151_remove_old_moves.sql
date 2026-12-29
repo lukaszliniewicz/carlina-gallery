@@ -9,3 +9,16 @@ DROP FUNCTION carlina.source_mutation_batch_immutable(), carlina.validate_source
 
 -- A move answered a repeated request with what became of the first one.
 ALTER TABLE carlina.source_mutation_intents DROP COLUMN idempotency_key, DROP COLUMN command_sha256;
+
+-- No worker knows the jobs of a batch any more. The photos it had already come to
+-- have jobs of their own, which go on.
+UPDATE carlina.job_attempts AS attempt
+SET status = 'cancelled', finished_at = clock_timestamp()
+FROM carlina.jobs AS job
+WHERE attempt.job_id = job.job_id AND attempt.status = 'running'
+  AND job.queue = 'source' AND job.kind = 'source.mutation.batch';
+UPDATE carlina.jobs
+SET state = 'cancelled', lease_owner = NULL, lease_token = NULL, lease_expires_at = NULL,
+    finished_at = clock_timestamp(), updated_at = clock_timestamp()
+WHERE queue = 'source' AND state IN ('queued', 'waiting', 'running') AND kind = 'source.mutation.batch';
+DELETE FROM carlina.domain_recovered_job_kinds WHERE queue = 'source' AND kind = 'source.mutation.batch';
