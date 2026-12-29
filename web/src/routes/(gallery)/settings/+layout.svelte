@@ -16,7 +16,7 @@
 
 <Bar title={open?.title ?? t.settings.title}>
   {#snippet before()}
-    {#if name}<a class="back" href={within ? `/settings/${name}` : '/settings'} aria-label={within ? open?.title : t.settings.back}><Icon name="back" /></a>{/if}
+    {#if name}<a class="back" href={within && open ? `/settings/${name}` : '/settings'} aria-label={(within && open?.title) || t.settings.back}><Icon name="back" /></a>{/if}
   {/snippet}
 </Bar>
 

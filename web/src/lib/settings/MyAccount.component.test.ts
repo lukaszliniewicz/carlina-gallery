@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
 import { session as signedIn } from '../../test/fixtures';
 import type { PublicConfig } from '../auth';
@@ -12,6 +12,11 @@ const firefox = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100
 const safari = 'Mozilla/5.0 (iPhone; CPU iPhone OS 20_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/20.1 Mobile/15E148 Safari/604.1';
 const edge = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0';
 const chrome = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36';
+
+const account = {
+  id: 'nc', provider: 'nextcloud', server_url: 'https://cloud.example.com', external_subject: 'ada', login_name: 'ada', capabilities: {},
+  state: 'reauthorization_required', created_at: '2026-12-01T10:00:00Z', verified_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z'
+};
 
 const device = (id: string, browser: string, current = false) => ({ id, browser, current, signed_in: '2026-12-01T10:00:00Z', last_seen: '2026-12-20T10:00:00Z' });
 
@@ -63,14 +68,45 @@ describe('my account', () => {
     expect(server.calls('GET /api/v1/account/devices')).toHaveLength(2);
   });
 
-  it('says when Nextcloud refuses the password of the gallery', async () => {
-    const account = {
-      id: 'nc', provider: 'nextcloud', server_url: 'https://cloud.example.com', external_subject: 'ada', login_name: 'ada', capabilities: {},
-      state: 'reauthorization_required', created_at: '2026-12-01T10:00:00Z', verified_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z'
-    };
+  it('says when the browser cannot remember the language', async () => {
+    const { user } = show();
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('blocked', 'SecurityError'); });
+    const choice = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Language' });
+    await user.selectOptions(choice, 'Polski');
+    vi.restoreAllMocks();
+    expect(screen.getByRole('alert').textContent).toContain('the language stays as it is');
+    expect(choice.value).toBe('en');
+  });
+
+  it('says when Nextcloud has to be connected again', async () => {
     fakeServer({ 'GET /api/v1/account/devices': { devices: [] }, 'GET /api/v1/connectors': { connectors: [account] } });
     render(MyAccount, { auth: signedIn(), config: { nextcloud_linking_enabled: true } as PublicConfig });
-    expect(await screen.findByText(/does not accept the password of the gallery any more/)).toBeTruthy();
+    expect(await screen.findByText(/until you connect it again/)).toBeTruthy();
+  });
+
+  it('keeps an account that was connected while the list was still on its way', async () => {
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    vi.stubGlobal('open', () => null);
+    fakeServer({
+      'GET /api/v1/account/devices': { devices: [] }, 'GET /api/v1/connectors': () => promise,
+      'POST /api/v1/connectors/nextcloud/flows': { flow_id: 'f', intent: 'link', login_url: 'https://cloud.example.com/login', expires_at: '2099-01-01T00:00:00Z', browser_secret: 's' },
+      'POST /api/v1/connectors/nextcloud/flows/f/poll': { state: 'completed', connector: { ...account, state: 'active' } }
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      render(MyAccount, { auth: signedIn(), config: { nextcloud_linking_enabled: true } as PublicConfig });
+      await user.click(screen.getByRole('button', { name: 'Connect Nextcloud' }));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(screen.getByText('ada is connected.')).toBeTruthy();
+      resolve({ connectors: [account, { ...account, id: 'other', login_name: 'ben', state: 'active' }] });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(screen.getByText('ben')).toBeTruthy();
+      expect(screen.getAllByText('ada', { selector: 'strong' })).toHaveLength(1);
+      expect(screen.queryByText(/until you connect it again/)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('changes the password', async () => {

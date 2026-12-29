@@ -16,7 +16,10 @@
 
   onMount(async () => {
     try {
-      accounts = (await listConnectors()).connectors;
+      const { connectors } = await listConnectors();
+      // Somebody can have connected one while the list was on its way.
+      const newer = accounts ?? [];
+      accounts = [...newer, ...connectors.filter(({ id }) => !newer.some((one) => one.id === id))];
     } catch {
       problem = t.common.loadProblem;
     }
@@ -64,7 +67,7 @@
               <p><strong>{name(account)}</strong><span>{new URL(account.server_url).host}</span></p>
               <button class="secondary-action" type="button" onclick={() => (asking = account.id)}>{t.myAccount.disconnect}</button>
             </div>
-            {#if account.state !== 'active'}<p class="form-message error">{t.myAccount.refused}</p>{/if}
+            {#if account.state !== 'active'}<p class="form-message error">{t.myAccount.reconnect}</p>{/if}
           {/if}
         </li>
       {/each}
