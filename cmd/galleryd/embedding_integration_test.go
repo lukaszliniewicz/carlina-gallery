@@ -64,6 +64,18 @@ func TestARunningGalleryUsesAProviderThatAnotherProcessConnects(t *testing.T) {
 	if _, err := dependencies.pool.Exec(ctx, `INSERT INTO carlina.settings (topic, value) VALUES ('ai', '{"providers": "broken"}')`); err != nil {
 		t.Fatal(err)
 	}
+	// Nothing that opens photos starts if it would run with all rights of the gallery.
+	for name, start := range map[string]func() error{
+		"the server": func() error {
+			return app.Run(ctx, cfg, buildinfo.New("test", "none", "unknown"), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		},
+		"the worker for vectors": func() error { return runEmbeddingWorker([]string{"--json"}, io.Discard, io.Discard) },
+	} {
+		if err := start(); err == nil || !strings.Contains(err.Error(), "carlina-confine was not found") {
+			t.Fatalf("%s without carlina-confine: %v", name, err)
+		}
+	}
+	testsupport.ConfineProgram(t)
 	stop := startGallery(t, cfg)
 	if _, err := dependencies.pool.Exec(ctx, `DELETE FROM carlina.settings WHERE topic = 'ai'`); err != nil {
 		t.Fatal(err)

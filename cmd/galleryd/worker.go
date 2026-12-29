@@ -105,6 +105,9 @@ func runEmbeddingWorker(args []string, stdout io.Writer, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
+	if _, err := media.Confinement(ctx); err != nil {
+		return fmt.Errorf("programs that open photos would have all rights of the gallery: %w", err)
+	}
 	worker, err := workers.NewEmbedding(dependencies.search, dependencies.ai, stores, media.NewConverter(0), // It sees every photo once.
 		workers.EmbeddingOptions{Timeout: *timeout, MaximumBytes: cfg.EmbeddingMaxImageBytes})
 	if err != nil {

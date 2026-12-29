@@ -172,7 +172,9 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		peopleInPhotos = people.New(pool)
 		databaseProbe = database.HealthProbe{Pool: pool, Timeout: cfg.DatabaseHealth}
 		converter := media.NewConverter(convertedPreviewBytes)
-		if files, err := media.Confinement(ctx); err == nil && !files {
+		if files, err := media.Confinement(ctx); err != nil {
+			return fmt.Errorf("programs that open photos would have all rights of the gallery: %w", err)
+		} else if !files {
 			logger.Warn("the kernel of this computer has no Landlock, so a photo made to attack the gallery could read its files")
 		}
 		browserCatalog, catalogErr := catalog.NewBrowserCatalog(pool, browserStores, converter)
