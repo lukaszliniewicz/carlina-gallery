@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
@@ -51,7 +51,7 @@ func TestWhatAProgramUploadsIsInTheLog(t *testing.T) {
 		}
 		return sent
 	}
-	log := func(want string) (latest changelog.Change) {
+	log := func(want string) (latest changelist.Change) {
 		t.Helper()
 		var said []string
 		for _, change := range gallery.changes(t, "") {

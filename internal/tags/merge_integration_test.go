@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -176,7 +177,7 @@ func TestADescriptionIsOneShortLine(t *testing.T) {
 
 func TestWhatAProgramDoesWithTagsGoesBack(t *testing.T) {
 	f := newFixture(t)
-	program, log := Actor(f.gallery.ConnectProgram(t, f.actor.UserID, "Claude")), changelog.New(f.pool)
+	program, log := Actor(f.gallery.ConnectProgram(t, f.actor.UserID, "Claude")), changelist.New(f.pool)
 	subject, scene := f.node(t, "subject"), f.node(t, "scene")
 	boat, ship, yacht := f.add(t, subject, "Boat"), f.add(t, subject, "Ship"), f.add(t, subject, "Yacht")
 	sail := f.add(t, boat, "Sail")

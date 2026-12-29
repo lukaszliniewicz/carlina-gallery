@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -32,7 +33,7 @@ func stateOf(t *testing.T, pool *pgxpool.Pool, id string) (text string) {
 // latest returns the last change of any program, or nothing.
 func latest(t *testing.T, pool *pgxpool.Pool, userID string) (what string, entry changelog.Entry) {
 	t.Helper()
-	log := changelog.New(pool)
+	log := changelist.New(pool)
 	page, err := log.Page(t.Context(), changelog.Actor{UserID: userID}, "")
 	if err != nil {
 		t.Fatal(err)

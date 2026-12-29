@@ -39,6 +39,8 @@ var tools = map[string]func(*visit, *mcp.Server, string){
 	"queue_photos":    offerTool(changes, "Has photos described by an AI model. Without expected, it only counts them and shows some.", queuePhotos),
 	"change_tag_list": offerTool(changes, "Shows the list of tags of a library, or makes, renames, describes, moves, hides and merges tags in it. change_photos gives them to photos.", changeTagList),
 	"prepare_upload":  offerTool(works, "Gives you addresses to which you can send new photos, and says which files are in the gallery already. undo_change moves what you have sent to the trash.", prepareUpload),
+	"check_folders":   offerTool(looks, "Lists the folders whose photos are in the gallery with how they are doing, and the places that have more folders: those on the server, and Nextcloud accounts.", checkFolders),
+	"change_folder":   offerTool(changes, "Adds a folder with what is to stay out, changes what stays out, scans, or removes the folder from the gallery. Files are never touched. undo_change takes it back.", changeFolder),
 	"change_queue":    offerTool(changes, "Changes, pauses or removes an entry of the queue, shows its results, and decides about tags that models have proposed.", changeEntry),
 }
 
@@ -409,7 +411,7 @@ type downloadInput struct {
 }
 
 func downloadPhotos(visit *visit, input downloadInput) ([]mcp.Content, error) {
-	gallery := cmp.Or(canonicalOrigin(visit.dependencies.Config.PublicURL), requestOrigin(visit.request))
+	gallery := visit.origin()
 	if len(input.Photos) == 1 && input.Selection == nil {
 		if !galleryUUIDPattern.MatchString(input.Photos[0]) {
 			return nil, errors.New("a photo has no valid ID")

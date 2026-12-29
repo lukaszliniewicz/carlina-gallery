@@ -905,28 +905,60 @@ func TestAPhotoOverTheSizeLimitIsKnown(t *testing.T) {
 }
 
 // Somebody disconnects a source and connects it again. Its photos are the same.
+// A folder that is removed and added again has the same photos, with their albums and
+// tags. Its former rules do not come back by themselves.
 func TestASourceThatIsConnectedAgain(t *testing.T) {
-	g := newGallery(t)
-	g.save(t, "cloud:folder/a.jpg", "a", 0)
-	g.work(t)
-	first := g.identities(t)
-	if err := g.sources.RevokeBinding(t.Context(), g.session, g.nextcloud, "test"); err != nil {
-		t.Fatal(err)
-	}
-	g.scan(t)
-	g.wantPhotos(t, map[string]string{})
-	var accountID, libraryID string
-	if err := g.pool.QueryRow(t.Context(), `
-		SELECT connector_account_id::text, library_id::text FROM carlina.source_grants`).Scan(&accountID, &libraryID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.sources.CreateGrant(t.Context(), g.session, source.CreateGrantInput{
-		ConnectorAccountID: accountID, LibraryID: libraryID, RootPath: cloudFolder}, "test"); err != nil {
-		t.Fatal(err)
-	}
-	g.scan(t)
-	g.wantIdentities(t, "connected again", first)
-	g.wantPhotos(t, map[string]string{"cloud:folder/a.jpg": "a"})
+	inBothSources(t, func(t *testing.T, g *gallery, where string) {
+		sourceID := g.server
+		if where != "" {
+			sourceID = g.nextcloud
+		}
+		again := func(rules ...source.SelectionRule) {
+			t.Helper()
+			if err := g.sources.RevokeBinding(t.Context(), g.session, sourceID, "test"); err != nil {
+				t.Fatal(err)
+			}
+			g.scan(t)
+			g.wantPhotos(t, map[string]string{})
+			var selection *source.SelectionDefinition
+			if len(rules) > 0 {
+				selection = &source.SelectionDefinition{Name: "Folders", DefaultAction: source.SelectionInclude, CaseMode: "sensitive", Rules: rules}
+			}
+			var added string
+			if where == "" {
+				result, err := g.sources.CreateLocalBinding(t.Context(), g.session,
+					source.CreateLocalBindingInput{LibraryID: g.library, RootID: "photos", RootPath: "/", Selection: selection}, "test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				added = result.Binding.ID
+			} else {
+				result, err := g.sources.CreateGrant(t.Context(), g.session,
+					source.CreateGrantInput{ConnectorAccountID: g.account, LibraryID: g.library, RootPath: cloudFolder, Selection: selection}, "test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				added = result.Grant.ID
+			}
+			if added != sourceID {
+				t.Fatalf("the folder %s is now %s", sourceID, added)
+			}
+			g.scan(t)
+		}
+		g.save(t, where+"folder/a.jpg", "a", 0)
+		g.save(t, where+"camera/b.jpg", "b", 0)
+		g.work(t)
+		first := g.identities(t)
+		all := map[string]string{where + "folder/a.jpg": "a", where + "camera/b.jpg": "b"}
+
+		again()
+		g.wantIdentities(t, "added again", first)
+		g.wantPhotos(t, all)
+		again(source.SelectionRule{Action: source.SelectionExclude, Matcher: "prefix", Pattern: "/camera"})
+		g.wantPhotos(t, map[string]string{where + "folder/a.jpg": "a"})
+		again()
+		g.wantPhotos(t, all)
+	})
 }
 
 // Somebody says what stays out while they add a folder. Nothing of that is ever

@@ -391,8 +391,13 @@ test('add a folder of the server, leave a part of it out, and let it in again', 
   await page.goto(`${inside}cake`);
   await tiles(page).first().focus();
   await page.keyboard.press('x');
-  await button(page, 'Favourite').click();
-  await says(page, '1 photo added to the favourites');
+  // A folder that is added again has what people did with its photos before, such as in an earlier run.
+  const marked = button(page, 'Take out of the favourites');
+  await expect(marked.or(button(page, 'Favourite'))).toBeVisible();
+  if (!(await marked.isVisible())) {
+    await button(page, 'Favourite').click();
+    await says(page, '1 photo added to the favourites');
+  }
 
   await openChoice();
   await folder.getByRole('checkbox', { name: 'Work', exact: true }).click();

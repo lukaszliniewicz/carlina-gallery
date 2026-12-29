@@ -1,6 +1,7 @@
 package source
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
@@ -154,6 +156,11 @@ func (repository *Repository) createLocalBinding(ctx context.Context, session id
 		if existingRootPath != canonicalRootPath {
 			return CreateBindingResult{}, ErrConflict
 		}
+	} else if bindingID, err = reviveLocalBinding(ctx, transaction, input); err != nil {
+		return CreateBindingResult{}, err
+	} else if bindingID != "" {
+		created = true
+		input.Selection = cmp.Or(input.Selection, &everything)
 	} else {
 		var policyID string
 		if err := transaction.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&bindingID); err != nil {
@@ -196,6 +203,9 @@ func (repository *Repository) createLocalBinding(ctx context.Context, session id
 		if err := repository.selectFromNew(ctx, transaction, session, bindingID, input.Selection, requestID); err != nil {
 			return CreateBindingResult{}, err
 		}
+		if err := logFolder(ctx, transaction, session, bindingID, true); err != nil {
+			return CreateBindingResult{}, err
+		}
 	}
 	binding, err := queryBinding(ctx, transaction, bindingID)
 	if err != nil {
@@ -207,6 +217,28 @@ func (repository *Repository) createLocalBinding(ctx context.Context, session id
 	binding.seenBy(session.User.ID)
 	binding.RootLabel = root.Label
 	return CreateBindingResult{Binding: binding, Created: created}, nil
+}
+
+// reviveLocalBinding brings a folder back that was removed from the library, if there is
+// one. Its photos then keep their albums, tags and corrections, as those of a folder in
+// Nextcloud do.
+func reviveLocalBinding(ctx context.Context, transaction pgx.Tx, input CreateLocalBindingInput) (id string, err error) {
+	err = transaction.QueryRow(ctx, `
+		UPDATE carlina.source_bindings
+		SET state = 'active', authority_revision = authority_revision + 1, local_folder_identity = $4, updated_at = clock_timestamp(),
+			next_scan_at = clock_timestamp(), full_check_at = NULL, unavailable_since = NULL, unavailable_reason = NULL
+		WHERE source_binding_id = (
+			SELECT source_binding_id FROM carlina.source_bindings
+			WHERE library_id = $1::uuid AND kind = 'local_readonly' AND root_reference = $2 AND local_root_path = $3 AND state = 'revoked'
+			ORDER BY updated_at DESC LIMIT 1)
+		RETURNING source_binding_id::text`, input.LibraryID, input.RootID, input.RootPath, input.folderIdentity).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("bring a removed folder back: %w", err)
+	}
+	return id, nil
 }
 
 func (repository *Repository) revokeBinding(ctx context.Context, session identity.Session, bindingID, requestID string) error {
@@ -248,6 +280,9 @@ func (repository *Repository) revokeBinding(ctx context.Context, session identit
 	if kind != "local_readonly" || systemRole != identity.SystemRoleAdmin ||
 		(membershipRole != identity.MembershipRoleOwner && membershipRole != identity.MembershipRoleManager) {
 		return ErrForbidden
+	}
+	if err := logFolder(ctx, transaction, session, bindingID, false); err != nil {
+		return err
 	}
 	now := repository.now().UTC()
 	if _, err := transaction.Exec(ctx, `
@@ -389,6 +424,7 @@ func (repository *Repository) createGrant(ctx context.Context, session identity.
 			return CreateGrantResult{}, ErrConflict
 		}
 		created = true
+		input.Selection = cmp.Or(input.Selection, &everything)
 	}
 	if created {
 		if err := insertAudit(ctx, transaction, session, input.LibraryID, "source.grant_created", "source_grant",
@@ -396,6 +432,9 @@ func (repository *Repository) createGrant(ctx context.Context, session identity.
 			return CreateGrantResult{}, err
 		}
 		if err := repository.selectFromNew(ctx, transaction, session, grantID, input.Selection, requestID); err != nil {
+			return CreateGrantResult{}, err
+		}
+		if err := logFolder(ctx, transaction, session, grantID, true); err != nil {
 			return CreateGrantResult{}, err
 		}
 	}
@@ -485,6 +524,9 @@ func (repository *Repository) revokeGrant(ctx context.Context, session identity.
 		return ErrNotFound
 	} else if err != nil {
 		return fmt.Errorf("authorize source grant revocation: %w", err)
+	}
+	if err := logFolder(ctx, transaction, session, grantID, false); err != nil {
+		return err
 	}
 	if command, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_grants
@@ -843,6 +885,10 @@ func saveSelectionPolicy(ctx context.Context, transaction pgx.Tx, session identi
 	return CreateSelectionPolicyResult{Policy: policy, Created: true}, nil
 }
 
+// everything replaces the rules that a folder had before it was removed, if it is added
+// again without any.
+var everything = SelectionDefinition{Name: "All folders", DefaultAction: SelectionInclude, CaseMode: "sensitive"}
+
 // selectFromNew puts the rules of a source into effect in the transaction that adds
 // it, so that no scan sees the source without them.
 func (repository *Repository) selectFromNew(ctx context.Context, transaction pgx.Tx, session identity.Session,
@@ -880,7 +926,7 @@ func (repository *Repository) selectFromNew(ctx context.Context, transaction pgx
 	if err := repository.activateSelectionDecisions(ctx, transaction, authorization, saved.Policy, compiled, &evaluation); err != nil {
 		return err
 	}
-	_, err = repository.flipSelectionAuthority(ctx, transaction, session, authorization, saved.Policy, requestID, evaluation)
+	_, err = repository.flipSelectionAuthority(changelog.Quietly(ctx), transaction, session, authorization, saved.Policy, requestID, evaluation)
 	return err
 }
 
@@ -1375,6 +1421,16 @@ func (repository *Repository) flipSelectionAuthority(ctx context.Context, transa
 		}
 	}
 	if err := photos.RefreshSources(ctx, transaction, []string{authorization.SourceBindingID}); err != nil {
+		return selectionAuthorization{}, err
+	}
+	folder, rootID := authorization.RootPath, ""
+	if authorization.Kind == "local_readonly" {
+		folder, rootID = authorization.LocalRootPath, authorization.RootPath
+	}
+	if err := changelog.LogSetting(ctx, transaction, session.User.ID, session.ID, changelog.SettingChange{
+		Of: changelog.Rules, ID: authorization.SourceBindingID, Name: folderName(folder, rootID),
+		Before: authorization.ActivePolicyID, After: policy.ID,
+	}); err != nil {
 		return selectionAuthorization{}, err
 	}
 	if err := insertAudit(ctx, transaction, session, authorization.LibraryID, "source.selection_activated",

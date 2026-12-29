@@ -7,11 +7,18 @@ type right struct {
 	// scopes of which one is enough. Without any, the address is closed.
 	scopes []identity.Scope
 	tool   string
+	// also are other tools that ask the address if the key is for it.
+	also []string
 	// closed says why programs do not get in.
 	closed string
 }
 
 func by(tool string, scopes ...identity.Scope) right { return right{scopes: scopes, tool: tool} }
+
+func (right right) andFor(tools ...string) right {
+	right.also = tools
+	return right
+}
 
 const (
 	// notYet closes what programs will be able to do as soon as there is a tool for
@@ -54,8 +61,8 @@ var rights = map[string]right{
 	"POST /api/v1/photos/changes": by("change_photos", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles),
 
 	// Only what the program itself has changed.
-	"GET /api/v1/changes":                  by("undo_change", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles, identity.ScopeTagList),
-	"POST /api/v1/changes/{changeID}/undo": by("undo_change", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles, identity.ScopeTagList),
+	"GET /api/v1/changes":                  by("undo_change", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles, identity.ScopeTagList, identity.ScopeImport),
+	"POST /api/v1/changes/{changeID}/undo": by("undo_change", identity.ScopeOrganise, identity.ScopeCorrect, identity.ScopeFiles, identity.ScopeTagList, identity.ScopeImport),
 
 	"POST /api/v1/albums":                 by("change_album", identity.ScopeOrganise),
 	"PATCH /api/v1/albums/{albumID}":      by("change_album", identity.ScopeOrganise),
@@ -86,6 +93,23 @@ var rights = map[string]right{
 	"GET /api/v1/queue/tags":             by("change_queue", identity.ScopeQueue),
 	"POST /api/v1/queue/tags":            by("change_queue", identity.ScopeQueue),
 
+	"GET /api/v1/sources":                                         by("check_folders", identity.ScopeImportRead, identity.ScopeImport).andFor("change_folder"),
+	"GET /api/v1/sources/{sourceID}/selection":                    by("check_folders", identity.ScopeImportRead, identity.ScopeImport).andFor("change_folder"),
+	"GET /api/v1/sources/{sourceID}/failed":                       by("check_folders", identity.ScopeImportRead, identity.ScopeImport),
+	"GET /api/v1/sources/local-roots":                             by("check_folders", identity.ScopeImportRead, identity.ScopeImport),
+	"POST /api/v1/sources/local-roots/{rootID}/directories":       by("check_folders", identity.ScopeImportRead, identity.ScopeImport),
+	"GET /api/v1/connectors":                                      by("check_folders", identity.ScopeImportRead, identity.ScopeImport),
+	"POST /api/v1/connectors/nextcloud/{connectorID}/directories": by("check_folders", identity.ScopeImportRead, identity.ScopeImport),
+
+	"POST /api/v1/sources":                                                  by("change_folder", identity.ScopeImport),
+	"DELETE /api/v1/sources/{sourceID}":                                     by("change_folder", identity.ScopeImport),
+	"POST /api/v1/sources/{sourceID}/scan":                                  by("change_folder", identity.ScopeImport),
+	"POST /api/v1/sources/{sourceID}/retry":                                 by("change_folder", identity.ScopeImport),
+	"POST /api/v1/sources/{sourceID}/selection":                             by("change_folder", identity.ScopeImport),
+	"POST /api/v1/sources/{sourceID}/selection/preview":                     by("change_folder", identity.ScopeImport),
+	"POST /api/v1/sources/{sourceID}/selection/{policyID}/activate":         by("change_folder", identity.ScopeImport),
+	"POST /api/v1/sources/{sourceID}/selection/activations/{workID}/cancel": by("change_folder", identity.ScopeImport),
+
 	"GET /api/v1/photos/labels":                                                    {closed: notYet},
 	"GET /api/v1/places":                                                           {closed: notYet},
 	"GET /api/v1/albums/{albumID}":                                                 {closed: notYet},
@@ -95,21 +119,6 @@ var rights = map[string]right{
 	"GET /api/v1/photos/trash/problems":                                            {closed: notYet},
 	"DELETE /api/v1/gallery/assets/{assetID}/deep-zoom/cache":                      {closed: notYet},
 	"POST /api/v1/uploads/{uploadID}/cancel":                                       {closed: notYet},
-	"GET /api/v1/connectors":                                                       {closed: notYet},
-	"POST /api/v1/connectors/nextcloud/{connectorID}/directories":                  {closed: notYet},
-	"GET /api/v1/sources":                                                          {closed: notYet},
-	"POST /api/v1/sources":                                                         {closed: notYet},
-	"DELETE /api/v1/sources/{sourceID}":                                            {closed: notYet},
-	"GET /api/v1/sources/local-roots":                                              {closed: notYet},
-	"POST /api/v1/sources/local-roots/{rootID}/directories":                        {closed: notYet},
-	"GET /api/v1/sources/{sourceID}/failed":                                        {closed: notYet},
-	"POST /api/v1/sources/{sourceID}/retry":                                        {closed: notYet},
-	"POST /api/v1/sources/{sourceID}/scan":                                         {closed: notYet},
-	"GET /api/v1/sources/{sourceID}/selection":                                     {closed: notYet},
-	"POST /api/v1/sources/{sourceID}/selection":                                    {closed: notYet},
-	"POST /api/v1/sources/{sourceID}/selection/preview":                            {closed: notYet},
-	"POST /api/v1/sources/{sourceID}/selection/{policyID}/activate":                {closed: notYet},
-	"POST /api/v1/sources/{sourceID}/selection/activations/{workID}/cancel":        {closed: notYet},
 	"GET /api/v1/libraries/{libraryID}/time-zone":                                  {closed: notYet},
 	"PUT /api/v1/libraries/{libraryID}/time-zone":                                  {closed: notYet},
 	"GET /api/v1/libraries/{libraryID}/search":                                     {closed: notYet},
