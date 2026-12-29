@@ -10,6 +10,7 @@ export function settingsPages(auth: AuthenticatedSession, config: PublicConfig):
   const page = (name: string, title: string, first = false) => ({ name, title, first });
   return [
     page('account', t.settings.account),
+    ...(auth.user.programs ? [page('programs', t.settings.programs)] : []),
     ...(config.source_management_enabled ? [page('folders', t.settings.folders, true)] : []),
     ...(manages ? [page('library', t.settings.library, !config.source_management_enabled)] : []),
     ...(manages && config.taxonomy_tags_enabled ? [page('tags', t.settings.tags)] : []),

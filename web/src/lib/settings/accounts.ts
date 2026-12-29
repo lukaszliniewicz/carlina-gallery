@@ -18,6 +18,9 @@ export const setPassword = (person: string, next: string) =>
 export const switchOn = (person: string) =>
   ask(`/api/v1/admin/users/${encodeURIComponent(person)}/enable`, { method: 'POST', body: {} });
 
+export const allowPrograms = (person: string, allowed: boolean) =>
+  ask(`/api/v1/admin/users/${encodeURIComponent(person)}/programs`, { method: 'PUT', body: { allowed } });
+
 export const devices = async () => (await ask<{ devices: Device[] }>('/api/v1/account/devices')).devices;
 /** Without a device, all others are signed out. */
 export const signOut = (device?: string) =>

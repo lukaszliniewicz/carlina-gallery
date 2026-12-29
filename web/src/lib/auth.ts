@@ -8,6 +8,8 @@ export type User = {
   email?: string;
   state: UserState;
   system_role: SystemRole;
+  /** Whether this person may connect programs. Administrators always may. */
+  programs?: boolean;
   created_at: string;
   updated_at: string;
   disabled_at?: string;
