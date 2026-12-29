@@ -1,5 +1,5 @@
 import type { settingsTexts } from './en-settings';
-import { many, number, photos } from './pl-count';
+import { faces, many, number, photos } from './pl-count';
 
 const accounts = many('konto', 'konta', 'kont');
 
@@ -196,6 +196,26 @@ export const polishSettingsTexts: typeof settingsTexts = {
     againHelp: 'Przydatne tylko wtedy, gdy podglądy wyglądają źle albo gdy poprawia je aktualizacja. Obecne pozostaną, dopóki nowe nie będą gotowe.',
     againProblem: 'Nie udało się zlecić podglądów. Spróbuj ponownie.',
     loadProblem: 'Nie udało się wczytać ustawień podglądów. Załaduj stronę ponownie.',
+    problem: 'Nie udało się zapisać wyboru. Spróbuj ponownie.'
+  },
+
+  faceSettings: {
+    question: 'Czy galeria ma szukać twarzy?',
+    help: 'Galeria zbiera razem twarze tej samej osoby, a na stronie „Osoby” podajesz, kto to jest. Wszystko odbywa się na Twoim serwerze i żadne zdjęcie ani twarz go nie opuszcza.',
+    find: 'Szukaj twarzy na zdjęciach',
+    findHelp: 'Każdy, kto widzi zdjęcie, zobaczy wtedy także imiona osób, które na nim są.',
+    waiting: (count) => `Do przeszukania pozostało jeszcze: ${photos(count)}. W tym czasie można normalnie korzystać z galerii.`,
+    ready: 'Wszystkie zdjęcia zostały przeszukane.',
+    faces: (count) => `Znaleziono: ${faces(count)}.`,
+    kept: (count) => `W galerii są nadal wcześniej znalezione twarze: ${number(count)}.`,
+    failed: (count) => `Nie udało się przeszukać: ${photos(count)}.`,
+    retryProblem: 'Nie udało się ponowić próby. Odczekaj chwilę i spróbuj jeszcze raz.',
+    remove: 'Usuń wszystko, co dotyczy twarzy',
+    removeQuestion: 'Usunąć wszystko, co dotyczy twarzy?',
+    removeHelp: 'Znikną twarze, imiona osób i wszystko, co o nich podano, a galeria przestanie szukać twarzy. Zdjęcia pozostaną bez zmian. Tego nie da się cofnąć.',
+    removeAnswer: 'Usuń',
+    removeProblem: 'Nie udało się usunąć twarzy. Spróbuj ponownie.',
+    loadProblem: 'Nie udało się wczytać ustawienia twarzy. Załaduj stronę ponownie.',
     problem: 'Nie udało się zapisać wyboru. Spróbuj ponownie.'
   },
 

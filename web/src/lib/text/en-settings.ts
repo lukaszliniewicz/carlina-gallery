@@ -197,6 +197,26 @@ export const settingsTexts = {
     problem: 'The choice could not be saved. Try again.'
   },
 
+  faceSettings: {
+    question: 'Should the gallery look for faces?',
+    help: 'It puts the faces of one person together, and on the page “People” you say who they are. This happens on your own server, and no photo or face leaves it.',
+    find: 'Find faces in the photos',
+    findHelp: 'Everybody who sees a photo then also sees the names of the people in it.',
+    waiting: (count: number) => `${many('One photo is', 'photos are')(count)} still to be searched. You can go on using the gallery meanwhile.`,
+    ready: 'All photos have been searched.',
+    faces: (count: number) => `${many('One face', 'faces')(count)} found.`,
+    kept: (count: number) => `${many('One face', 'faces')(count)} from before ${count === 1 ? 'is' : 'are'} still stored.`,
+    failed: (count: number) => `${many('One photo', 'photos')(count)} could not be searched.`,
+    retryProblem: 'The photos could not be tried again. Wait a moment and repeat it.',
+    remove: 'Delete everything about faces',
+    removeQuestion: 'Delete everything about faces?',
+    removeHelp: 'This deletes the faces, the names of the people and what you have said about them, and the gallery stops looking for faces. Your photos stay as they are. Nobody can undo this.',
+    removeAnswer: 'Delete',
+    removeProblem: 'The faces could not be deleted. Try again.',
+    loadProblem: 'The setting for faces could not be loaded. Reload the page to try again.',
+    problem: 'The choice could not be saved. Try again.'
+  },
+
   importSettings: {
     question: 'How should new photos come in?',
     look: 'Look for new photos',

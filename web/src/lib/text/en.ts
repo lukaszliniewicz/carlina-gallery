@@ -197,7 +197,8 @@ export const en = {
     nextcloud: 'Nextcloud',
     map: 'Map',
     importing: 'Importing',
-    previews: 'Previews'
+    previews: 'Previews',
+    faces: 'Faces'
   },
 
   /** What a person may do in a library, from most to least. */
