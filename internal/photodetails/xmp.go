@@ -13,6 +13,8 @@ type xmpFields struct {
 	title, description, creator, copyright, lens string
 	rating                                       *int
 	keywords                                     [][]string
+	location                                     *Location
+	mentionsPlace                                bool
 }
 
 const (
@@ -21,6 +23,7 @@ const (
 	nameXMP       = "http://ns.adobe.com/xap/1.0/ "
 	nameAux       = "http://ns.adobe.com/exif/1.0/aux/ "
 	nameEXIF      = "http://cipa.jp/exif/1.0/ "
+	nameEXIFAdobe = "http://ns.adobe.com/exif/1.0/ "
 	nameLightroom = "http://ns.adobe.com/lightroom/1.0/ "
 	nameDigikam   = "http://www.digikam.org/ns/1.0/ "
 	nameMicrosoft = "http://ns.microsoft.com/photo/1.0/ "
@@ -29,7 +32,7 @@ const (
 )
 
 // namespaces are those of the properties that usefulXMP reads.
-var namespaces = []string{nameDublin, nameXMP, nameAux, nameEXIF, nameLightroom, nameDigikam, nameMicrosoft}
+var namespaces = []string{nameDublin, nameXMP, nameAux, nameEXIF, nameEXIFAdobe, nameLightroom, nameDigikam, nameMicrosoft}
 
 // isKnown compares without putting the names together: a file can have a namespace of
 // half a megabyte in front of thousands of properties.
@@ -40,6 +43,10 @@ func isKnown(namespace string) bool {
 // readXMP reads the properties of a photo. XMP writes a property as an attribute,
 // as an element with text, or as an element with a list.
 func readXMP(block []byte) (result xmpFields) {
+	defer func() {
+		// Coordinates can also be in a damaged part, or belong to a place in a list.
+		result.mentionsPlace = bytes.Contains(block, []byte("GPSLatitude"))
+	}()
 	if len(block) == 0 || len(block) > maximumBlock {
 		return result
 	}
@@ -115,6 +122,11 @@ func usefulXMP(properties map[string][]string) (result xmpFields) {
 		stars := int(math.Round(rating))
 		result.rating = &stars
 	}
+	latitude, known := xmpCoordinate(get(nameEXIFAdobe+"GPSLatitude"), "N", "S", 90)
+	longitude, both := xmpCoordinate(get(nameEXIFAdobe+"GPSLongitude"), "E", "W", 180)
+	if known && both && (latitude != 0 || longitude != 0) {
+		result.location = &Location{Latitude: latitude, Longitude: longitude}
+	}
 	for _, list := range []struct{ name, separator string }{
 		{nameLightroom + "hierarchicalSubject", "|"}, {nameDigikam + "TagsList", "/"}, {nameMicrosoft + "LastKeywordXMP", "/"},
 	} {
@@ -126,4 +138,30 @@ func usefulXMP(properties map[string][]string) (result xmpFields) {
 		result.keywords = append(result.keywords, []string{keyword})
 	}
 	return result
+}
+
+// xmpCoordinate reads "48,30.5N" with minutes, or "48,30,30N" with seconds.
+func xmpCoordinate(text, positive, negative string, maximum float64) (float64, bool) {
+	sign := 1.0
+	number, found := strings.CutSuffix(text, positive)
+	if !found {
+		sign = -1
+		if number, found = strings.CutSuffix(text, negative); !found {
+			return 0, false
+		}
+	}
+	parts := strings.Split(number, ",")
+	if len(parts) != 2 && len(parts) != 3 {
+		return 0, false
+	}
+	degrees, unit := 0.0, 1.0
+	for index, part := range parts {
+		value, err := strconv.ParseFloat(part, 64)
+		if err != nil || !(value >= 0) || index > 0 && value >= 60 {
+			return 0, false
+		}
+		degrees += value / unit
+		unit *= 60
+	}
+	return sign * degrees, degrees <= maximum
 }

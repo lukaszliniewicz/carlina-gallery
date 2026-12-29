@@ -188,14 +188,15 @@ func (tags *tiff) fields() exifFields {
 	return joinEXIF(
 		tags.mainFields(main),
 		tags.cameraFields(tags.directory(tags.offset(main[tagEXIF]))),
-		tags.location(tags.directory(tags.offset(main[tagGPS]))))
+		tags.placeFields(tags.directory(tags.offset(main[tagGPS]))))
 }
 
 // joinEXIF puts together what the three directories say, which some files keep
 // apart.
-func joinEXIF(result exifFields, settings Details, location *Location) exifFields {
+func joinEXIF(result exifFields, settings, place Details) exifFields {
 	settings.CameraMake, settings.CameraModel = result.camera.CameraMake, result.camera.CameraModel
-	settings.Software, settings.Location = result.camera.Software, location
+	settings.Software = result.camera.Software
+	settings.Location, settings.MentionsPlace = place.Location, place.MentionsPlace
 	result.camera = settings
 	return result
 }
@@ -261,6 +262,14 @@ func whole(value *float64) *int {
 	}
 	number := int(math.Round(*value))
 	return &number
+}
+
+func (tags *tiff) placeFields(place map[uint16]tiffField) Details {
+	mentions := func(field tiffField) bool {
+		numbers := tags.numbers(field)
+		return field.count > 0 && (len(numbers) == 0 || slices.ContainsFunc(numbers, func(number float64) bool { return number > 0 }))
+	}
+	return Details{Location: tags.location(place), MentionsPlace: mentions(place[tagLatitude]) || mentions(place[tagLongitude])}
 }
 
 func (tags *tiff) location(place map[uint16]tiffField) *Location {

@@ -42,20 +42,32 @@ func TestAnOriginalWithAPlaceIsOnlyForThoseWhoMayKnowIt(t *testing.T) {
 		"kept by the gallery, without a place": gallery.AddPhoto(t, testsupport.Original{SHA256: strings.Repeat("b", 64)}),
 		"in a folder, with a place":            gallery.AddFolderPhoto(t, testsupport.Original{SHA256: strings.Repeat("c", 64)}),
 		"in a folder, without a place":         gallery.AddFolderPhoto(t, testsupport.Original{SHA256: strings.Repeat("d", 64)}),
+		"with a place that cannot be read":     gallery.AddPhoto(t, testsupport.Original{SHA256: strings.Repeat("e", 64)}),
+		"that nobody has looked into":          gallery.AddPhoto(t, testsupport.Original{SHA256: strings.Repeat("f", 64)}),
 	}
 	for name, photo := range photos {
-		if strings.HasSuffix(name, "with a place") {
-			testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return photoplaces.SaveFromFile(ctx, tx, photo.AssetID, gallery.LibraryID, photo.RevisionID, "test",
-					&photodetails.Location{Latitude: 54.6001, Longitude: 18.8001})
-			})
+		var details photodetails.Details
+		switch {
+		case strings.HasPrefix(name, "that nobody"):
+			continue
+		case strings.HasSuffix(name, "with a place"):
+			details.Location = &photodetails.Location{Latitude: 54.6001, Longitude: 18.8001}
+			details.MentionsPlace = true
+		case strings.HasPrefix(name, "with a place"):
+			details.MentionsPlace = true
 		}
+		testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := insertPhotoDetails(ctx, tx, photo.RevisionID, gallery.LibraryID, details); err != nil || details.Location == nil {
+				return err
+			}
+			return photoplaces.SaveFromFile(ctx, tx, photo.AssetID, gallery.LibraryID, photo.RevisionID, "test", details.Location)
+		})
 	}
 	member := gallery.AddMember(t, "member", "manager")
 	check := func(precision string) {
 		t.Helper()
 		for name, photo := range photos {
-			withheld := precision != "exact" && strings.HasSuffix(name, "with a place")
+			withheld := precision != "exact" && !strings.HasSuffix(name, "without a place")
 			// A part behind the end is refused only after the permission, so the test
 			// needs no files.
 			behindTheEnd := ByteRange{Present: true, Start: 1 << 40, End: -1}

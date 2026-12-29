@@ -75,8 +75,7 @@ func readCR3(file io.ReaderAt, size int64) (exif exifFields, xmp []byte) {
 		canon = "uuid\x85\xc0\xb6\x87\x82\x0f\x11\xe0\x81\x11\xf4\xce\x46\x2b\x6a\x48"
 		adobe = "uuid\xbe\x7a\xcf\xcb\x97\xa9\x42\xe8\x9c\x71\x99\x94\x91\xe3\xaf\xac"
 	)
-	var settings Details
-	var location *Location
+	var settings, place Details
 	eachBox(file, 0, size, func(name string, start, end int64) {
 		switch name {
 		case adobe:
@@ -103,13 +102,13 @@ func readCR3(file io.ReaderAt, size int64) (exif exifFields, xmp []byte) {
 					case "CMT2":
 						settings = tags.cameraFields(fields)
 					case "CMT4":
-						location = tags.location(fields)
+						place = tags.placeFields(fields)
 					}
 				})
 			})
 		}
 	})
-	return joinEXIF(exif, settings, location), xmp
+	return joinEXIF(exif, settings, place), xmp
 }
 
 // eachBox calls use with the name and the content of every box between start and
