@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -212,6 +213,14 @@ func TestThePictureOfAFace(t *testing.T) {
 		response := serve(peopleHandler(&stubPeople{err: test.people}, &stubPreviews{openErr: test.gallery}), authenticatedRequest("GET", address, "", false))
 		if response.Code != http.StatusNotFound || response.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%s: %d %v", name, response.Code, response.Header())
+		}
+	}
+	for want, broken := range map[int]error{http.StatusNotFound: nil, http.StatusInternalServerError: errors.New("no connection")} {
+		asked := &stubFaces{err: broken}
+		handler := New(Dependencies{Identity: authenticatedStub(identity.SystemRoleUser), People: &stubPeople{},
+			Gallery: &stubPreviews{openErr: storage.ErrObjectNotFound}, FaceSettings: asked, Logger: slog.New(slog.DiscardHandler)})
+		if response := serve(handler, authenticatedRequest("GET", address, "", false)); response.Code != want || !slices.Equal(asked.calls, []string{"lost f"}) {
+			t.Errorf("a lost file: %d after %q, want %d", response.Code, asked.calls, want)
 		}
 	}
 }

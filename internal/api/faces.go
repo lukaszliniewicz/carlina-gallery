@@ -19,6 +19,8 @@ type FaceSettings interface {
 	RetryFailed(context.Context, settings.Actor) error
 	DeleteAll(context.Context, settings.Actor) error
 	TopUp(context.Context) (complete bool, err error)
+	// Lost is about a cut-out whose file is gone.
+	Lost(ctx context.Context, faceID string) error
 }
 
 // registerFaceRoutes has the settings only. Every address answers with the state

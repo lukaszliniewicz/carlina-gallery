@@ -652,6 +652,50 @@ func TestALostCutOutIsMadeAgain(t *testing.T) {
 	}
 }
 
+// Somebody opens a picture whose file is gone, long after the job for the photo.
+func TestALostCutOutIsMadeAgainForWhoeverOpensIt(t *testing.T) {
+	f := newFaceFixture(t)
+	f.switchOn(t, true)
+	f.unseenPhoto(t)
+	f.maintain(t)
+	f.runAll(t)
+	files, before := f.cutOuts(t), f.belongings(t)
+	lost := strings.TrimSuffix(filepath.Base(files[0]), ".jpg")
+	lose := func() {
+		t.Helper()
+		if err := os.Remove(files[0]); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 { // Two people open it.
+			if err := f.faces.Lost(t.Context(), lost); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	f.switchOn(t, false)
+	lose()
+	f.runAll(t)
+	if got := f.vectors(t); got[media.SFace] != 2 || len(f.cutOuts(t)) != 1 {
+		t.Errorf("with the search off, there are vectors %v and %d cut-outs", got, len(f.cutOuts(t)))
+	}
+	f.switchOn(t, true)
+	if err := f.faces.Lost(t.Context(), lost); err != nil {
+		t.Fatal(err)
+	}
+	f.runAll(t)
+	if now := f.cutOuts(t); !slices.Equal(now, files) || f.belongings(t) != before {
+		t.Errorf("cut-outs = %q, want %q", now, files)
+	}
+	if got := f.vectors(t); got[media.SFace] != 2 || len(f.searched) != 1 || len(f.cutAgain) != 1 {
+		t.Errorf("vectors = %v after %d searches, %d faces cut out again", got, len(f.searched), len(f.cutAgain))
+	}
+	lose()
+	f.runAll(t)
+	if now := f.cutOuts(t); !slices.Equal(now, files) || len(f.cutAgain) != 2 {
+		t.Errorf("the second time, cut-outs = %q, want %q", now, files)
+	}
+}
+
 // belongings says which person each place in a photo belongs to.
 func (f *faceFixture) belongings(t *testing.T) (text string) {
 	t.Helper()

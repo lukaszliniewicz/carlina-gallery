@@ -308,7 +308,7 @@ func (step *step) addMark(ctx context.Context, photoID, revisionID string, area 
 	step.before.AddedMarks = append(step.before.AddedMarks, markedFace{
 		ID: faceID, Asset: photoID, Revision: revisionID, X: area.X, Y: area.Y, Width: area.Width, Height: area.Height,
 	})
-	return faceID, queueMarkJob(ctx, step, photoID, faceID, revisionID)
+	return faceID, QueueMark(ctx, step, photoID, faceID, revisionID)
 }
 
 // giveTo says for good whose a face is. A group that had it before does not get it back.
@@ -400,9 +400,9 @@ func markedIDs(marks []markedFace) []string {
 	return ids
 }
 
-// queueMarkJob asks the media worker to make the cut-out and, if allowed, the
+// QueueMark asks the media worker to make the cut-out and, if allowed, the
 // points and vectors of a mark. A job that has finished comes back to the queue.
-func queueMarkJob(ctx context.Context, transaction pgx.Tx, assetID, faceID, revisionID string) error {
+func QueueMark(ctx context.Context, transaction pgx.Tx, assetID, faceID, revisionID string) error {
 	_, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.jobs AS job (queue, kind, idempotency_key, priority, payload)
 		VALUES ('media', $1, 'mark:' || $2, $3, jsonb_build_object('asset_id', $4::text, 'face_id', $2::text, 'revision_id', $5::text))
@@ -450,7 +450,7 @@ func resetMark(ctx context.Context, transaction pgx.Tx, faceID, assetID, revisio
 		WHERE face_id = $1::uuid`, faceID, revisionID, skipPoints); err != nil {
 		return err
 	}
-	return queueMarkJob(ctx, transaction, assetID, faceID, revisionID)
+	return QueueMark(ctx, transaction, assetID, faceID, revisionID)
 }
 
 func restoreRemovedMarks(ctx context.Context, step *step) error {
@@ -495,7 +495,7 @@ func deleteAddedFaces(ctx context.Context, step *step) error {
 
 func requeueRestoredMarks(ctx context.Context, step *step) error {
 	for _, mark := range step.before.RemovedMarks {
-		if err := queueMarkJob(ctx, step, mark.Asset, mark.ID, mark.Revision); err != nil {
+		if err := QueueMark(ctx, step, mark.Asset, mark.ID, mark.Revision); err != nil {
 			return err
 		}
 	}

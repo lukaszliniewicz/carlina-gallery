@@ -116,6 +116,16 @@ func TestAMarkedFaceWithoutPointsStaysWithoutAVector(t *testing.T) {
 		t.Errorf("%d face jobs wait for a mark without points", got)
 	}
 	f.expect(t, faces.Status{Enabled: true, Searched: 1, ByHand: 1})
+
+	// Its cut-out comes back if the file is lost.
+	if err := os.Remove(f.cutOuts(t)[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.faces.Lost(t.Context(), mark.Face.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.runAll(t)
+	checkMarkFile(t, f, mark.Face.ID)
 }
 
 func TestAMarkSurvivesAnotherSearchAndNewVersions(t *testing.T) {
