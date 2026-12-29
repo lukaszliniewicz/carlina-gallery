@@ -24,9 +24,14 @@
   /** Whether there is anything above the folder of a source. */
   let several = $state(false);
 
+  let loading = false;
   $effect(() => {
     void folders.changes;
-    return keepTrying((signal) => folderOf(id, signal), (found) => (folder = found), (why) => (failed = why));
+    loading = true;
+    return keepTrying((signal) => folderOf(id, signal), (found) => {
+      folder = found;
+      loading = false;
+    }, (why) => (failed = why));
   });
   // They stay the same when the folder is loaded again.
   const source = $derived(folder && (folder.path[0]?.id ?? folder.id));
@@ -44,11 +49,11 @@
   const within = $derived(`?inside=${id}`);
   const all = $derived(folder ? allIn(folder) : 0);
   const empty = $derived(folder !== undefined && !all);
-  // The gallery may still be reading the photos in it.
+  // The gallery may still be reading the photos in it. Asking again would cancel a slow answer.
   $effect(() => {
     if (!empty) return;
     const timer = setInterval(() => {
-      if (document.visibilityState !== 'hidden') folders.changes++;
+      if (document.visibilityState !== 'hidden' && !loading) folders.changes++;
     }, 5000);
     return () => clearInterval(timer);
   });

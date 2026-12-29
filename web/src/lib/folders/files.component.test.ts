@@ -215,4 +215,16 @@ describe('managing folders', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(server.calls('GET /api/v1/folders/h')).toHaveLength(asked);
   });
+
+  it('waits for a slow answer about an empty one', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    server.on('GET /api/v1/folders/h', { ...hel, folders: [] });
+    render(FolderPage, { id: 'h' });
+    await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'There is no photo here yet' })).toBeTruthy());
+    server.on('GET /api/v1/folders/h', async () => { await new Promise((done) => setTimeout(done, 7000)); return hel; });
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(screen.getByRole('link', { name: /^Beach/ })).toBeTruthy();
+    expect(server.calls('GET /api/v1/folders/h')).toHaveLength(2);
+  });
 });
