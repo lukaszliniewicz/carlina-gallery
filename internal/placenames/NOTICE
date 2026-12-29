@@ -1,0 +1,6 @@
+The names and positions of places come from GeoNames, https://www.geonames.org,
+under the Creative Commons Attribution 4.0 licence,
+https://creativecommons.org/licenses/by/4.0/.
+
+They were changed: districts are left out, well-known places have their local
+names, and positions are rounded. scripts/make_places.py shows how.

@@ -54,4 +54,6 @@ Bug reports, ideas and pull requests are welcome.
 [CONTRIBUTING.md](CONTRIBUTING.md) explains the code and the checks, and
 [SECURITY.md](SECURITY.md) how to report a vulnerability.
 
-Carlina Gallery is under the [MIT licence](LICENSE).
+Carlina Gallery is under the [MIT licence](LICENSE). The licences of everything else in
+the image are in its folder `/usr/local/share/licences`, and those of the web interface at
+`/licences.md` of your gallery.

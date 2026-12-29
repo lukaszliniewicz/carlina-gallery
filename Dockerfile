@@ -30,7 +30,8 @@ RUN tar --extract --no-same-owner --strip-components=1 --file libjxl.tar.gz \
       -DJPEGXL_ENABLE_TOOLS=OFF \
       -DJPEGXL_FORCE_SYSTEM_BROTLI=ON -DJPEGXL_FORCE_SYSTEM_HWY=ON -DJPEGXL_FORCE_SYSTEM_LCMS2=ON \
     && ninja -C build \
-    && DESTDIR=/out ninja -C build install
+    && DESTDIR=/out ninja -C build install \
+    && install -D --mode=0644 --target-directory=/out/usr/local/share/licences/libjxl LICENSE PATENTS
 
 FROM image-library-tools AS libraw
 ARG LIBRAW=0.22.3
@@ -39,7 +40,8 @@ ADD --checksum=sha256:789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111
 RUN tar --extract --no-same-owner --strip-components=1 --file libraw.tar.gz \
     && ./configure --prefix=/usr/local --disable-examples --disable-static \
     && make -j "$(nproc)" \
-    && make DESTDIR=/out install
+    && make DESTDIR=/out install \
+    && install -D --mode=0644 --target-directory=/out/usr/local/share/licences/libraw COPYRIGHT LICENSE.CDDL LICENSE.LGPL
 
 FROM image-library-tools AS libvips
 ARG LIBVIPS=8.18.8
@@ -64,7 +66,9 @@ RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic helpers/vipsheader-fields.c
       -o /usr/local/bin/carlina-vipsheader-fields $(pkg-config --cflags --libs vips) \
     && g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic helpers/libraw-capabilities.cpp \
       -o /usr/local/bin/carlina-libraw-capabilities $(pkg-config --cflags --libs libraw_r) \
-    && mkdir -p /out/lib /out/bin \
+    && mkdir -p /out/lib /out/bin /out/share \
+    && install -D --mode=0644 --target-directory=/usr/local/share/licences/libvips LICENSE \
+    && cp --recursive /usr/local/share/licences /out/share/ \
     && cp --no-dereference /usr/local/lib/lib*.so.* /out/lib/ \
     && cp /usr/local/bin/vips /usr/local/bin/vipsheader /usr/local/bin/carlina-* /out/bin/ \
     && strip --strip-unneeded /out/lib/*.so.* /out/bin/*
@@ -91,6 +95,19 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
       -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${REVISION} -X main.buildTime=${BUILD_TIME}" \
       -o /out/galleryd ./cmd/galleryd
+# The licences of the modules ask for their text to come along with the program.
+# The packages of Debian bring their own, and those of the web interface are in
+# its licences.md.
+RUN install -D --mode=0644 "$(go env GOROOT)/LICENSE" /out/licences/go/LICENSE \
+    && install -D --mode=0644 internal/placenames/NOTICE /out/licences/geonames/NOTICE \
+    && GOOS=${TARGETOS} GOARCH=${TARGETARCH} go list -deps \
+      -f '{{with .Module}}{{if .Version}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/galleryd > /tmp/modules \
+    && sort --unique /tmp/modules | while read -r module folder; do \
+        mkdir -p "/out/licences/${module}"; \
+        find "${folder}" -maxdepth 1 -type f -regextype posix-extended -iregex '.*/(licen[cs]e|copying|notice)[^/]*' \
+          -exec cp --target-directory="/out/licences/${module}" {} +; \
+        [ -n "$(ls "/out/licences/${module}")" ] || { echo "no licence found for ${module}"; exit 1; }; \
+      done
 
 FROM debian:${DEBIAN}-slim AS runtime
 RUN apt-get update && apt-get install --no-install-recommends --yes \
@@ -111,6 +128,8 @@ RUN ldconfig \
 FROM runtime
 COPY --from=web /src/web/build /usr/local/share/carlina-gallery/web
 COPY --from=server /out/galleryd /usr/local/bin/galleryd
+COPY --from=server /out/licences/ /usr/local/share/licences/
+COPY LICENSE /usr/local/share/licences/carlina-gallery/LICENSE
 USER gallery
 VOLUME /data
 EXPOSE 8088

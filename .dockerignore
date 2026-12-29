@@ -1,6 +1,7 @@
 # Only what the two images are built from.
 **
 !Dockerfile
+!LICENSE
 !go.mod
 !go.sum
 !cmd/
