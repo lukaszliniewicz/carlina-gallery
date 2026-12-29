@@ -195,6 +195,27 @@ func (tree *nextcloudTree) List(ctx context.Context, path string) (listing, erro
 	return result, nil
 }
 
+// trash gives the identities of the files that Nextcloud keeps in the trash of the
+// account. It reports false if that is not certain.
+func (tree *nextcloudTree) trash(ctx context.Context) (identities []string, certain bool, err error) {
+	client, ok := tree.client.(davTrashLister)
+	if !ok {
+		return nil, false, nil
+	}
+	entries, err := client.ListDAVTrash(ctx, tree.user, tree.login, tree.password)
+	if err != nil {
+		return nil, false, err
+	}
+	identities = make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.FileID == "" {
+			return nil, false, nil // It can be any of them.
+		}
+		identities = append(identities, "fileid:"+entry.FileID)
+	}
+	return identities, true, nil
+}
+
 const maximumExternalIDBytes = 1024
 
 // nextcloudEntry identifies files by their ID, which stays when they move.

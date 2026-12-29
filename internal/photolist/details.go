@@ -257,6 +257,8 @@ const (
 	// can move.
 	OtherNextcloud = "other_nextcloud"
 	ReadOnly       = "read_only"
+	// NotInTrash is a photo in the trash whose file Nextcloud no longer keeps there.
+	NotInTrash = "not_in_trash"
 )
 
 // PlaceWithheld is why somebody cannot download a photo: its file says exactly
@@ -267,6 +269,7 @@ const PlaceWithheld = "place_withheld"
 const fixedSQL = `CASE
 	WHEN membership.role = 'viewer' THEN '` + NotAllowed + `'
 	WHEN source_asset.asset_id IS NULL AND membership.role = 'contributor' AND NOT ` + ownSQL + ` THEN '` + NotYours + `'
+	WHEN source_object.trash_emptied_at IS NOT NULL THEN '` + NotInTrash + `'
 	WHEN source_asset.asset_id IS NULL OR ` + trashableSQL + ` THEN ''
 	WHEN source_binding.kind = 'nextcloud_dav' AND source_binding.created_by <> membership.user_id THEN '` + OtherNextcloud + `'
 	ELSE '` + ReadOnly + `' END`

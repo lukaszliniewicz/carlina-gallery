@@ -5,8 +5,9 @@ package access
 // A photo from a folder on the server or from Nextcloud is joined to everything
 // that decides whether it may be seen. Whether the folder can be read at the
 // moment is not part of it: the photo stays visible during an outage, for the
-// same people, until somebody disconnects its source. Neither is whether the
-// file was edited: the old picture stays until the new one is ready.
+// same people, until somebody disconnects its source. Neither is whether its owner
+// can sign in, nor whether the file was edited: the old picture stays until the new
+// one is ready.
 //
 // carlina.asset_source_permitted says the same inside the database.
 const (
@@ -39,15 +40,13 @@ const (
 	chosenFileSQL = `source_object.state = 'active' AND source_selection_decision.action = 'include'`
 
 	PermittedSourceSQL = `source_binding.state <> 'revoked'
-		AND source_owner.state = 'active'
 		AND source_owner_membership.state = 'active'
 		AND (source_binding.kind = 'nextcloud_dav'
 			OR source_owner_membership.role IN ('owner', 'manager', 'contributor'))`
 
-	// SourceOwnerSQL joins the person whose source it is to source_binding.
-	SourceOwnerSQL = `carlina.users AS source_owner
-		  ON source_owner.user_id = source_binding.created_by
-		JOIN carlina.library_memberships AS source_owner_membership
+	// SourceOwnerSQL joins the membership of the person whose source it is to
+	// source_binding.
+	SourceOwnerSQL = `carlina.library_memberships AS source_owner_membership
 		  ON source_owner_membership.library_id = source_binding.library_id
 		 AND source_owner_membership.user_id = source_binding.created_by`
 )

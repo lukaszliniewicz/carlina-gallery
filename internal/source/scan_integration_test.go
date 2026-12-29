@@ -928,3 +928,56 @@ func TestASourceThatIsConnectedAgain(t *testing.T) {
 	g.wantIdentities(t, "connected again", first)
 	g.wantPhotos(t, map[string]string{"cloud:folder/a.jpg": "a"})
 }
+
+// Somebody else can use a Nextcloud account after it was disconnected. Until then it
+// is taken, and what the one had stays theirs.
+func TestANextcloudAccountForTheNextPerson(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "cloud:a.jpg", "a", 0)
+	g.work(t)
+	next := g.person(t, "next", "user", "contributor")
+	connect := func(who identity.Session) (string, error) {
+		t.Helper()
+		return source.SignInForTest(t, g.pool, g.people, who)
+	}
+	disconnect := func(who identity.Session, accountID string) {
+		t.Helper()
+		if err := g.people.RevokeNextcloudConnector(t.Context(), who, accountID, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addFolder := func(who identity.Session, accountID string) error {
+		_, err := g.sources.CreateGrant(t.Context(), who, source.CreateGrantInput{
+			ConnectorAccountID: accountID, LibraryID: g.library, RootPath: cloudFolder}, "test")
+		return err
+	}
+	if _, err := connect(next); !errors.Is(err, identity.ErrConflict) {
+		t.Fatalf("an account that somebody uses was connected by somebody else: %v", err)
+	}
+	g.wantPhotos(t, map[string]string{"cloud:a.jpg": "a"})
+
+	disconnect(g.session, g.account)
+	g.wantPhotos(t, map[string]string{})
+	account, err := connect(next)
+	if err != nil || account == g.account {
+		t.Fatalf("the next person got the account %s, %v", account, err)
+	}
+	if err := addFolder(next, g.account); err == nil {
+		t.Error("the next person can use the account of the one before")
+	}
+	g.wantPhotos(t, map[string]string{})
+	if err := addFolder(next, account); err != nil {
+		t.Fatal(err)
+	}
+	g.work(t)
+	g.wantPhotos(t, map[string]string{"cloud:a.jpg": "a"})
+	if _, err := connect(g.session); !errors.Is(err, identity.ErrConflict) {
+		t.Fatalf("the first person took the account back: %v", err)
+	}
+	g.wantPhotos(t, map[string]string{"cloud:a.jpg": "a"})
+
+	disconnect(next, account)
+	if again, err := connect(g.session); err != nil || again != g.account {
+		t.Fatalf("the first person got the account %s, %v, want %s", again, err, g.account)
+	}
+}

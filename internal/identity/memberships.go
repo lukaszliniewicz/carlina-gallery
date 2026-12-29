@@ -176,7 +176,7 @@ func (repository *Repository) RevokeMembership(ctx context.Context, actorUserID,
 		return fmt.Errorf("begin membership revocation: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := lockCanonicalNextcloudSourceBindings(ctx, transaction, targetUserID, &libraryID); err != nil {
+	if err := lockCanonicalNextcloudSourceBindings(ctx, transaction, targetUserID, libraryID); err != nil {
 		return err
 	}
 	if err := repository.requireAdminLocked(ctx, transaction, actorUserID); err != nil {
@@ -229,14 +229,15 @@ func requireAnotherOwner(ctx context.Context, transaction pgx.Tx, libraryID, exc
 	var another bool
 	if err := transaction.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM carlina.library_memberships
-			WHERE library_id = $1::uuid AND user_id <> $2::uuid
-			  AND state = 'active' AND role = 'owner'
+			SELECT 1 FROM carlina.library_memberships AS another
+			JOIN carlina.users AS person ON person.user_id = another.user_id AND person.state = 'active'
+			WHERE another.library_id = $1::uuid AND another.user_id <> $2::uuid
+			  AND another.state = 'active' AND another.role = 'owner'
 		)`, libraryID, excludedUserID).Scan(&another); err != nil {
 		return fmt.Errorf("check remaining library owners: %w", err)
 	}
 	if !another {
-		return fmt.Errorf("%w: a library must retain at least one active owner", ErrConflict)
+		return fmt.Errorf("%w: a library must retain at least one owner who can sign in", ErrConflict)
 	}
 	return nil
 }
@@ -261,16 +262,10 @@ func revokeMemberSources(ctx context.Context, transaction pgx.Tx, libraryID, use
 		libraryID, userID, now); err != nil {
 		return fmt.Errorf("hide member source objects: %w", err)
 	}
-	return refreshNextcloudPhotos(ctx, transaction, userID, libraryID)
-}
-
-// refreshNextcloudPhotos brings the list of photos up to date after the files of
-// a person's Nextcloud accounts were hidden, in one library or, without one, in all.
-func refreshNextcloudPhotos(ctx context.Context, transaction pgx.Tx, userID, libraryID string) error {
 	rows, err := transaction.Query(ctx, `
 		SELECT g.source_grant_id::text FROM carlina.source_grants AS g
 		JOIN carlina.connector_accounts AS c ON c.connector_account_id = g.connector_account_id
-		WHERE c.user_id = $1::uuid AND ($2 = '' OR g.library_id::text = $2)`, userID, libraryID)
+		WHERE g.library_id = $1::uuid AND c.user_id = $2::uuid`, libraryID, userID)
 	if err != nil {
 		return fmt.Errorf("list the Nextcloud sources of a person: %w", err)
 	}

@@ -84,8 +84,6 @@ func (passwords anyPassword) LoadNextcloudCredentialForWorker(ctx context.Contex
 // account of it to the user of the session.
 func ConnectAccountForTest(t *testing.T, pool *pgxpool.Pool, session identity.Session) (*identity.Repository, string) {
 	t.Helper()
-	const address = "https://cloud.example.com"
-	ctx := t.Context()
 	cipher, err := identity.NewCredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
@@ -103,6 +101,19 @@ func ConnectAccountForTest(t *testing.T, pool *pgxpool.Pool, session identity.Se
 	if err != nil {
 		t.Fatal(err)
 	}
+	accountID, err := SignInForTest(t, pool, identities, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identities, accountID
+}
+
+// SignInForTest connects the one user of the fake Nextcloud to the user of the
+// session.
+func SignInForTest(t *testing.T, pool *pgxpool.Pool, identities *identity.Repository, session identity.Session) (accountID string, err error) {
+	t.Helper()
+	const address = "https://cloud.example.com"
+	ctx := t.Context()
 	server := saveNextcloudServer(t, ctx, pool, identities, address)
 	flow, secret, err := identities.CreateNextcloudFlow(ctx, &session, server, address+"/login/v2/flow", address+"/login/v2/poll",
 		[]byte("a-poll-token-0123456789-0123456789"), "test")
@@ -116,8 +127,5 @@ func ConnectAccountForTest(t *testing.T, pool *pgxpool.Pool, session identity.Se
 	account, _, err := identities.CompleteNextcloudFlow(ctx, server, poll, identity.NextcloudAccountInput{
 		ServerURL: address, UserID: "person", LoginName: "person",
 	}, []byte("an-app-password-0123456789"), "test", "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return identities, account.ID
+	return account.ID, err
 }

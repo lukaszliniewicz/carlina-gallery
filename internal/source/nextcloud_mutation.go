@@ -24,7 +24,7 @@ const nextcloudMutationRemoteBudget = 40 * time.Second
 // gone does it open the present one, and says so.
 type pinnedMutationCredentialLoader interface {
 	LoadNextcloudCredentialForPinnedMutation(context.Context, string, string) (identity.ConnectorCredential, error)
-	ForgetRejectedNextcloudPassword(context.Context, identity.Publication, string) error
+	RecordRejectedNextcloudPassword(context.Context, identity.Publication, string) error
 }
 
 // preflightNextcloudMutation makes sure that the file is still the one that the
@@ -100,13 +100,13 @@ func (coordinator *Coordinator) PreflightAndExecuteNextcloudMutation(ctx context
 	}
 	defer release()
 	if err = preflightNextcloudMutation(remoteCtx, client, credential, request); err != nil {
-		return sourcemutation.NextcloudMutationExecution{Publication: publication}, err
+		return sourcemutation.NextcloudMutationExecution{Publication: publication}, coordinator.rememberRejection(ctx, credential, publication, err)
 	}
 	if err = markStarted(remoteCtx); err != nil {
 		return sourcemutation.NextcloudMutationExecution{}, err
 	}
 	evidence, err := sendNextcloudMutation(remoteCtx, client, credential, request)
-	return sourcemutation.NextcloudMutationExecution{Evidence: evidence, Publication: publication}, err
+	return sourcemutation.NextcloudMutationExecution{Evidence: evidence, Publication: publication}, coordinator.rememberRejection(ctx, credential, publication, err)
 }
 
 // PlanRestoredMaterialization is source-owned even though the mutation
@@ -146,14 +146,12 @@ func (coordinator *Coordinator) qualifyRestoredObject(ctx context.Context, tx pg
 		JOIN carlina.source_grants AS source_grant ON source_grant.source_grant_id=binding.nextcloud_source_grant_id AND source_grant.source_grant_id=$2::uuid AND source_grant.connector_account_id=$3::uuid
 		JOIN carlina.source_selection_policies AS policy ON policy.policy_id=binding.active_policy_id AND policy.source_binding_id=binding.source_binding_id
 		JOIN carlina.connector_accounts AS connector ON connector.connector_account_id=source_grant.connector_account_id
-		JOIN carlina.users AS owner ON owner.user_id=connector.user_id
 		JOIN carlina.library_memberships AS membership ON membership.library_id=binding.library_id AND membership.user_id=connector.user_id
 		WHERE binding.source_binding_id=$1::uuid AND binding.kind='nextcloud_dav' AND binding.state='active'
 		  AND source_grant.state='active' AND connector.provider='nextcloud' AND connector.state='active' AND connector.user_id=binding.created_by
-		  AND owner.state='active' AND membership.state='active' AND membership.role IN ('owner','manager','contributor')
+		  AND membership.state='active' AND membership.role IN ('owner','manager','contributor')
 		  AND EXISTS(SELECT 1 FROM carlina.connector_credentials credential WHERE credential.connector_account_id=connector.connector_account_id AND credential.secret_kind='app_password' AND credential.state='active')
-		FOR UPDATE OF binding,source_grant,policy,connector,membership
-		FOR SHARE OF owner`, request.SourceBindingID, request.SourceGrantID, request.ConnectorID).Scan(&rootPath, &bindingID, &policyID)
+		FOR UPDATE OF binding,source_grant,policy,connector,membership`, request.SourceBindingID, request.SourceGrantID, request.ConnectorID).Scan(&rootPath, &bindingID, &policyID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -215,12 +213,21 @@ func (coordinator *Coordinator) LookForNextcloudMutation(ctx context.Context, re
 	defer release()
 	execution, err := whereIsNextcloudMutation(remoteCtx, client, credential, request)
 	execution.Publication = publication
-	if errors.Is(err, nextcloud.ErrUnauthorized) && !credential.Replaced {
-		if forgetErr := coordinator.credentials.(pinnedMutationCredentialLoader).ForgetRejectedNextcloudPassword(ctx, publication, request.CredentialID); forgetErr != nil {
-			return execution, uncertain(forgetErr)
-		}
+	return execution, coordinator.rememberRejection(ctx, credential, publication, err)
+}
+
+// rememberRejection returns the error of a request, and makes sure that nobody
+// asks with the same password again if Nextcloud has rejected it.
+func (coordinator *Coordinator) rememberRejection(ctx context.Context, credential identity.ConnectorCredential,
+	publication NextcloudPublication, err error,
+) error {
+	if !errors.Is(err, nextcloud.ErrUnauthorized) {
+		return err
 	}
-	return execution, err
+	if recordErr := coordinator.credentials.(pinnedMutationCredentialLoader).RecordRejectedNextcloudPassword(ctx, publication, credential.ID); recordErr != nil {
+		return uncertain(errors.Join(err, recordErr))
+	}
+	return err
 }
 
 func (coordinator *Coordinator) openNextcloudMutationClient(ctx context.Context, request sourcemutation.NextcloudMutationRequest) (context.Context, davMutationClient, identity.ConnectorCredential, NextcloudPublication, func(), error) {
@@ -300,6 +307,8 @@ func refusal(err error) error {
 		status = remote.StatusCode
 	}
 	switch {
+	case errors.Is(err, nextcloud.ErrUnauthorized):
+		return fmt.Errorf("%w: %w", sourcemutation.ErrRefused, nextcloud.ErrUnauthorized)
 	case errors.Is(err, nextcloud.ErrDAVForbidden), errors.Is(err, nextcloud.ErrDAVPrecondition),
 		errors.Is(err, nextcloud.ErrDAVInsufficientStorage), status == http.StatusBadRequest,
 		status == http.StatusMethodNotAllowed, status == http.StatusConflict, status == http.StatusUnsupportedMediaType:

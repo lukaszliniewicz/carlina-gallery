@@ -51,7 +51,8 @@ type Job struct {
 	Trying bool
 }
 
-// Jobs returns what the gallery itself can do now.
+// Jobs returns what the gallery itself can do now. The entries of somebody whose account
+// is switched off wait with the account.
 func (service *Service) Jobs(ctx context.Context) ([]Job, error) {
 	if err := service.takeBack(ctx); err != nil {
 		return nil, err
@@ -59,7 +60,9 @@ func (service *Service) Jobs(ctx context.Context) ([]Job, error) {
 	rows, _ := service.pool.Query(ctx, `
 		SELECT user_id::text, provider, model, bool_or(problem IS NOT NULL AND problem <> '`+ProblemNotAllowed+`')
 		FROM carlina.queue_entries AS entry
-		WHERE provider IS NOT NULL AND NOT paused AND removed_at IS NULL AND (rests_until IS NULL OR rests_until <= now()) AND EXISTS (
+		WHERE provider IS NOT NULL AND NOT paused AND removed_at IS NULL AND (rests_until IS NULL OR rests_until <= now())
+		  AND EXISTS (SELECT FROM carlina.users AS person WHERE person.user_id = entry.user_id AND person.state = 'active')
+		  AND EXISTS (
 			SELECT FROM carlina.queue_photos AS photo
 			WHERE photo.entry_id = entry.entry_id AND state = 'waiting' AND not_before <= now() AND (entry.trial IS NULL OR position < 0))
 		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`)

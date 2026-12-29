@@ -1,6 +1,7 @@
 package nextcloudsettings
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -17,8 +18,15 @@ func TestNormalizeAddress(t *testing.T) {
 		{"name without dots", "https://nas", "https://nas"},
 		{"empty", "", ""},
 		{"no scheme", "cloud.example.com", ""},
-		{"http", "http://cloud.example.com", ""},
-		{"path", "https://cloud.example.com/nextcloud", ""},
+		{"http", "http://NAS:80/", "http://nas"},
+		{"http with the port of HTTPS", "http://nas:443", "http://nas:443"},
+		{"other scheme", "ftp://cloud.example.com", ""},
+		{"folder", "https://Home.example.com/Nextcloud/", "https://home.example.com/Nextcloud"},
+		{"folder in a folder", "https://home.example.com:8443/apps/next-cloud_1.0", "https://home.example.com:8443/apps/next-cloud_1.0"},
+		{"way out of the folder", "https://home.example.com/nextcloud/../other", ""},
+		{"hidden way out of the folder", "https://home.example.com/nextcloud/%2e%2e/other", ""},
+		{"folder without a name", "https://home.example.com/nextcloud//", ""},
+		{"folder with an encoded name", "https://home.example.com/next%20cloud", ""},
 		{"credentials", "https://person@cloud.example.com", ""},
 		{"query", "https://cloud.example.com/?x=1", ""},
 		{"empty query", "https://cloud.example.com/?", ""},
@@ -51,5 +59,21 @@ func TestNormalizeAddress(t *testing.T) {
 				t.Fatalf("NormalizeAddress(%q) = %q, %v, want it unchanged", got, again, err)
 			}
 		})
+	}
+}
+
+func TestOnlyTheOwnNetworkGoesWithoutHTTPS(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		server Server
+		want   error
+	}{
+		{Server{URL: "http://nas/nextcloud", OwnNetwork: true}, nil},
+		{Server{URL: "HTTP://nas"}, ErrNotEncrypted},
+		{Server{URL: "https://nas"}, nil},
+	} {
+		if _, err := test.server.Normalized(); !errors.Is(err, test.want) {
+			t.Errorf("%+v = %v, want %v", test.server, err, test.want)
+		}
 	}
 }

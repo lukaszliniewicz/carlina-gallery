@@ -253,7 +253,6 @@ func readHold(ctx context.Context, tx pgx.Tx, actor Actor, assetID string, owner
 				JOIN carlina.source_bindings sb ON sb.source_binding_id=sa.source_binding_id AND sb.library_id=sa.library_id AND sb.kind='nextcloud_dav'
 				JOIN carlina.source_grants sg ON sg.source_grant_id=sa.source_grant_id AND sg.connector_account_id=sa.connector_account_id AND sg.library_id=sa.library_id
 				JOIN carlina.connector_accounts ca ON ca.connector_account_id=sa.connector_account_id
-				JOIN carlina.users owner_user ON owner_user.user_id=ca.user_id
 				JOIN carlina.library_memberships owner_membership ON owner_membership.library_id=sa.library_id AND owner_membership.user_id=ca.user_id
 				JOIN carlina.connector_credentials credential ON credential.connector_account_id=ca.connector_account_id AND credential.secret_kind='app_password' AND credential.state='active'
 				JOIN carlina.source_selection_policies policy ON policy.policy_id=sb.active_policy_id AND policy.source_binding_id=sb.source_binding_id
@@ -265,7 +264,7 @@ func readHold(ctx context.Context, tx pgx.Tx, actor Actor, assetID string, owner
 				    OR (a.state='restore_pending' AND so.state='active' AND so.mutation_state='restore_pending' AND intent.execution_generation=a.lifecycle_generation)
 				    OR (a.state='trashed' AND so.state='active' AND so.mutation_state='trashed' AND intent.execution_generation+1=a.lifecycle_generation))
 				  AND sb.state='active' AND sg.state='active' AND sg.grant_revision=sb.authority_revision
-				  AND ca.state='active' AND owner_user.state='active' AND owner_membership.state='active' AND owner_membership.role IN ('owner','manager','contributor') AND decision.action='include'
+				  AND ca.state='active' AND owner_membership.state='active' AND owner_membership.role IN ('owner','manager','contributor') AND decision.action='include'
 			)
 		  )`+lock, actor.SessionID, actor.UserID, assetID, actor.CSRFHash).Scan(&status.AssetID, &status.CurrentRevisionID, &status.LibraryID, &status.Generation, &status.Held, &external, &eligible)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -81,6 +81,8 @@ type NextcloudAccountInput struct {
 }
 
 type ConnectorCredential struct {
+	// ID is known only for a mutation.
+	ID          string
 	Account     ConnectorAccount
 	LoginName   string
 	AppPassword []byte
@@ -505,12 +507,16 @@ func (repository *Repository) completeNextcloudFlowOnce(ctx context.Context, ser
 		return ConnectorAccount{}, nil, ErrForbidden
 	}
 
+	// One gallery account at a time can use an account of Nextcloud. Rows of others
+	// who have disconnected it stay theirs, with the folders they had.
 	var identityID, identityUserID, identityState string
 	err = transaction.QueryRow(ctx, `
 		SELECT identity_id::text, user_id::text, state
 		FROM carlina.external_identities
 		WHERE provider = 'nextcloud' AND issuer = $1 AND subject = $2
-		FOR UPDATE`, accountInput.ServerURL, accountInput.UserID).
+		  AND (state = 'linked' OR user_id = NULLIF($3, '')::uuid)
+		ORDER BY state = 'linked' DESC LIMIT 1
+		FOR UPDATE`, accountInput.ServerURL, accountInput.UserID, poll.InitiatorUserID).
 		Scan(&identityID, &identityUserID, &identityState)
 	identityExists := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -567,7 +573,9 @@ func (repository *Repository) completeNextcloudFlowOnce(ctx context.Context, ser
 		SELECT connector_account_id::text, user_id::text
 		FROM carlina.connector_accounts
 		WHERE provider = 'nextcloud' AND server_url = $1 AND external_subject = $2
-		FOR UPDATE`, accountInput.ServerURL, accountInput.UserID).Scan(&connector.ID, &existingUserID)
+		  AND (state <> 'revoked' OR user_id = $3::uuid)
+		ORDER BY state <> 'revoked' DESC LIMIT 1
+		FOR UPDATE`, accountInput.ServerURL, accountInput.UserID, user.ID).Scan(&connector.ID, &existingUserID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return ConnectorAccount{}, nil, fmt.Errorf("load Nextcloud connector: %w", err)
 	}
@@ -754,8 +762,9 @@ func (repository *Repository) LoadNextcloudCredential(ctx context.Context, sessi
 
 // LoadNextcloudCredentialForWorker opens one active credential for a trusted
 // fenced worker. Authorization remains anchored in the worker's source-target
-// query; this method independently requires the connector, owner, and
-// credential to remain active at the instant the envelope is opened.
+// query; this method independently requires the connector and the credential
+// to remain active at the instant the envelope is opened. It does not ask whether
+// the person can sign in: others still open the originals of their photos.
 func (repository *Repository) LoadNextcloudCredentialForWorker(ctx context.Context,
 	connectorID string) (ConnectorCredential, error) {
 	if repository.credentialCipher == nil || !uuidPattern.MatchString(connectorID) {
@@ -769,10 +778,8 @@ func (repository *Repository) LoadNextcloudCredentialForWorker(ctx context.Conte
 			c.login_name, k.nonce, k.ciphertext
 		FROM carlina.connector_accounts AS c
 		JOIN carlina.connector_credentials AS k ON k.connector_account_id = c.connector_account_id
-		JOIN carlina.users AS u ON u.user_id = c.user_id
 		WHERE c.connector_account_id = $1::uuid AND c.provider = 'nextcloud'
-		  AND c.state = 'active' AND k.secret_kind = 'app_password' AND k.state = 'active'
-		  AND u.state = 'active'`, connectorID)
+		  AND c.state = 'active' AND k.secret_kind = 'app_password' AND k.state = 'active'`, connectorID)
 	return repository.openNextcloudCredential(ctx, row, connectorID, now)
 }
 
@@ -787,7 +794,7 @@ func (repository *Repository) LoadNextcloudCredentialForPinnedMutation(ctx conte
 		SELECT c.connector_account_id::text, c.provider, c.server_url, c.external_subject,
 			c.login_name, COALESCE(c.display_name, ''), c.capabilities, c.state,
 			c.created_at, c.verified_at, c.updated_at,
-			c.login_name, k.nonce, k.ciphertext, k.credential_id <> $2::uuid
+			c.login_name, k.nonce, k.ciphertext, k.credential_id::text
 		FROM carlina.connector_accounts AS c
 		JOIN carlina.connector_credentials AS k ON k.connector_account_id = c.connector_account_id
 		WHERE c.connector_account_id = $1::uuid AND c.provider = 'nextcloud' AND c.state = 'active'
@@ -797,16 +804,17 @@ func (repository *Repository) LoadNextcloudCredentialForPinnedMutation(ctx conte
 				SELECT 1 FROM carlina.connector_credentials AS requested
 				WHERE requested.credential_id = $2::uuid AND requested.connector_account_id = c.connector_account_id
 				  AND requested.state = 'revoked')))`, connectorID, credentialID)
-	var replaced bool
-	credential, err := repository.openNextcloudCredential(ctx, row, connectorID, repository.now().UTC(), &replaced)
-	credential.Replaced = replaced
+	var openedID string
+	credential, err := repository.openNextcloudCredential(ctx, row, connectorID, repository.now().UTC(), &openedID)
+	credential.ID, credential.Replaced = openedID, openedID != credentialID
 	return credential, err
 }
 
-// ForgetRejectedNextcloudPassword forgets a password that the account has
-// replaced, after Nextcloud has rejected it. What it was still kept for then
-// goes on with the present password.
-func (repository *Repository) ForgetRejectedNextcloudPassword(ctx context.Context, answer Publication, credentialID string) error {
+// RecordRejectedNextcloudPassword makes sure that Nextcloud is not asked again
+// with a password that it has rejected. One that the account has replaced is
+// forgotten, and what it was kept for goes on with the present one. If it is the
+// present one, the account waits until its owner connects it again.
+func (repository *Repository) RecordRejectedNextcloudPassword(ctx context.Context, answer Publication, credentialID string) error {
 	if !uuidPattern.MatchString(credentialID) {
 		return ErrInvalidInput
 	}
@@ -819,6 +827,15 @@ func (repository *Repository) ForgetRejectedNextcloudPassword(ctx context.Contex
 			SET state = 'revoked', revoked_at = $2, nonce = NULL, ciphertext = NULL
 			WHERE credential_id = $1::uuid AND state = 'superseded'`, credentialID, repository.now().UTC()); err != nil {
 			return fmt.Errorf("forget a rejected Nextcloud password: %w", err)
+		}
+		if _, err := transaction.Exec(ctx, `
+			UPDATE carlina.connector_accounts AS account
+			SET state = 'reauthorization_required', updated_at = $2
+			FROM carlina.connector_credentials AS credential
+			WHERE credential.credential_id = $1::uuid AND credential.state = 'active'
+			  AND account.connector_account_id = credential.connector_account_id AND account.state = 'active'`,
+			credentialID, repository.now().UTC()); err != nil {
+			return fmt.Errorf("ask for another Nextcloud password: %w", err)
 		}
 		return nil
 	})
@@ -1012,6 +1029,7 @@ func (repository *Repository) LoadRetiredNextcloudCredentials(ctx context.Contex
 		FROM carlina.connector_credentials AS k
 		JOIN carlina.connector_accounts AS c ON c.connector_account_id = k.connector_account_id
 		WHERE c.provider = 'nextcloud' AND k.secret_kind = 'app_password' AND k.state = 'superseded'
+		  AND COALESCE(k.next_deletion_at <= clock_timestamp(), TRUE)
 		  AND NOT EXISTS(SELECT 1 FROM carlina.nextcloud_mutation_credential_holds h WHERE h.credential_id=k.credential_id AND h.released_at IS NULL)
 		  AND ($1 = '' OR k.connector_account_id = NULLIF($1, '')::uuid)
 		ORDER BY k.revoked_at, k.credential_id
@@ -1044,6 +1062,25 @@ func (repository *Repository) LoadRetiredNextcloudCredentials(ctx context.Contex
 		return nil, fmt.Errorf("iterate retired Nextcloud credentials: %w", err)
 	}
 	return credentials, nil
+}
+
+// nextDeletionSQL is when to ask a server again to delete an app password, after
+// a number of attempts that failed.
+const nextDeletionSQL = `clock_timestamp() + (ARRAY['1 minute', '5 minutes', '15 minutes', '1 hour', '6 hours', '1 day']::interval[])[LEAST(%s, 6)]`
+
+// RecordRetiredNextcloudCredentialFailure lets a password that could not be deleted
+// from Nextcloud wait before the next attempt.
+func (repository *Repository) RecordRetiredNextcloudCredentialFailure(ctx context.Context, credentialID string) error {
+	if !uuidPattern.MatchString(credentialID) {
+		return ErrInvalidInput
+	}
+	if _, err := repository.pool.Exec(ctx, `
+		UPDATE carlina.connector_credentials
+		SET deletion_attempts = LEAST(deletion_attempts + 1, 1000), next_deletion_at = `+fmt.Sprintf(nextDeletionSQL, "deletion_attempts + 1")+`
+		WHERE credential_id = $1::uuid AND state = 'superseded'`, credentialID); err != nil {
+		return fmt.Errorf("record that a retired Nextcloud credential was not deleted: %w", err)
+	}
+	return nil
 }
 
 func (repository *Repository) MarkRetiredNextcloudCredentialRevoked(ctx context.Context, credentialID string) error {
@@ -1248,13 +1285,7 @@ func (repository *Repository) RecordNextcloudCredentialCleanupFailure(ctx contex
 		UPDATE carlina.nextcloud_credential_cleanups
 		SET attempt_count = LEAST(attempt_count + 1, 1000000), last_attempt_at = clock_timestamp(),
 			last_error_code = $2,
-			next_attempt_at = clock_timestamp() + CASE
-				WHEN attempt_count = 0 THEN interval '1 minute'
-				WHEN attempt_count = 1 THEN interval '2 minutes'
-				WHEN attempt_count = 2 THEN interval '5 minutes'
-				WHEN attempt_count = 3 THEN interval '15 minutes'
-				ELSE interval '1 hour'
-			END
+			next_attempt_at = `+fmt.Sprintf(nextDeletionSQL, "attempt_count + 1")+`
 		WHERE cleanup_id = $1::uuid AND state = 'pending'`, cleanupID, errorCode)
 	if err != nil {
 		return fmt.Errorf("record Nextcloud credential cleanup failure: %w", err)

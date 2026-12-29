@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 )
@@ -20,6 +21,9 @@ const (
 	// fullCheckEvery is how often a scan lists every folder in Nextcloud, because
 	// not all storage behind it reports changes.
 	fullCheckEvery = 7 * 24 * time.Hour
+	// trashCheckEvery is how often a scan asks which deleted files Nextcloud still
+	// has, because that can be a very long list.
+	trashCheckEvery = 24 * time.Hour
 	// progressEvery is how often a scan says how many folders are left.
 	progressEvery = 2 * time.Second
 	// scanRetry is how long a source waits after an error of the gallery itself.
@@ -231,6 +235,9 @@ func (scan *scan) run(ctx context.Context) error {
 	err := scan.begin(ctx)
 	if err == nil {
 		err = scan.walk(ctx)
+	}
+	if err == nil {
+		err = scan.checkTrash(ctx)
 	}
 	if err == nil {
 		err = scan.finish(ctx)
@@ -454,6 +461,47 @@ func (scan *scan) write(ctx context.Context, change func(pgx.Tx) error) error {
 		}
 		return change(tx)
 	})
+}
+
+// checkTrash finds out which photos in the trash Nextcloud no longer keeps in its
+// own, so that nobody is offered to restore them. If one is there after all, the
+// next check offers it again.
+func (scan *scan) checkTrash(ctx context.Context) error {
+	cloud, ok := scan.tree.(*nextcloudTree)
+	if !ok {
+		return nil
+	}
+	var askedAt time.Time
+	err := scan.connection.QueryRow(ctx, `
+		UPDATE carlina.source_bindings SET trash_checked_at = clock_timestamp()
+		WHERE source_binding_id = $1::uuid AND COALESCE(trash_checked_at < clock_timestamp() - $2::interval, TRUE)
+		  AND EXISTS (SELECT FROM carlina.source_objects WHERE source_binding_id = $1::uuid AND mutation_state = 'trashed')
+		RETURNING trash_checked_at`, scan.sourceID, trashCheckEvery).Scan(&askedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("plan a look into the trash: %w", err)
+	}
+	kept, certain, err := cloud.trash(ctx)
+	if errors.Is(err, nextcloud.ErrUnauthorized) {
+		return sourceUnavailable(err)
+	}
+	if err != nil || !certain {
+		return ctx.Err() // The scan does not depend on it.
+	}
+	// What came into the trash since then cannot be in the answer.
+	if err := scan.write(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE carlina.source_objects
+			SET trash_emptied_at = CASE WHEN trash_emptied_at IS NULL THEN clock_timestamp() END
+			WHERE source_binding_id = $1::uuid AND mutation_state = 'trashed' AND updated_at < $3
+			  AND (external_id = ANY($2::text[])) = (trash_emptied_at IS NOT NULL)`, scan.sourceID, kept, askedAt)
+		return err
+	}); err != nil {
+		return fmt.Errorf("record what is no longer in the trash: %w", err)
+	}
+	return nil
 }
 
 // finish draws the conclusions. What was not found where it was, and nowhere

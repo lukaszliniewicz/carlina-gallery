@@ -68,6 +68,23 @@ func TestTheGalleryDescribesPhotosItself(t *testing.T) {
 	f.same("the entry", f.counts(id), "finished 2: 2 done, 0 skipped, 0 failed")
 }
 
+func TestTheQueueOfASwitchedOffAccountWaits(t *testing.T) {
+	f := open(t)
+	f.photos(1)
+	f.itself()
+	f.allow(true, false)
+	id := f.add(order(atHome))
+	jobs := func(state string) int {
+		testsupport.Exec(t, f.pool, `UPDATE carlina.users SET state = $2, disabled_at = CASE $2 WHEN 'disabled' THEN now() END WHERE user_id = $1::uuid`, f.UserID, state)
+		jobs, err := f.queue.Jobs(t.Context())
+		f.must(err)
+		return len(jobs)
+	}
+	f.same("work while the account is off", jobs("disabled"), 0)
+	f.same("work afterwards", jobs("active"), 1)
+	f.same("the entry", f.counts(id), "waiting 1: 0 done, 0 skipped, 0 failed")
+}
+
 func TestAPauseEndsAProblem(t *testing.T) {
 	f := open(t)
 	f.photos(1)

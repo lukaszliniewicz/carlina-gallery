@@ -162,8 +162,12 @@ type davMutationClient interface {
 	davStatter
 	KeepsDeletedFiles(ctx context.Context, loginName string, password []byte) (bool, error)
 	DeleteDAVObject(context.Context, string, string, []byte, nextcloud.DAVDeleteRequest) error
-	ListDAVTrash(context.Context, string, string, []byte) ([]nextcloud.DAVTrashEntry, error)
+	davTrashLister
 	RestoreDAVTrashObject(context.Context, string, string, []byte, nextcloud.DAVTrashEntry) error
+}
+
+type davTrashLister interface {
+	ListDAVTrash(context.Context, string, string, []byte) ([]nextcloud.DAVTrashEntry, error)
 }
 
 // davUploadPublisher stays private to source. The upload package can request
@@ -365,6 +369,7 @@ func (coordinator *Coordinator) BrowseNextcloudDirectory(ctx context.Context, se
 			credential.LoginName, credential.AppPassword, canonicalPath)
 	}()
 	if listErr != nil {
+		listErr = coordinator.rejected(ctx, credential, binding, listErr)
 		if errors.Is(listErr, context.DeadlineExceeded) || errors.Is(listErr, context.Canceled) {
 			return BrowseNextcloudDirectoryResult{}, listErr
 		}
@@ -698,14 +703,14 @@ func (coordinator *Coordinator) PublishNextcloudUpload(ctx context.Context, sess
 		// An ambiguous upload error can still require the upload package to
 		// record its closed durable outcome. Preserve the publication
 		// without inventing verified DAV facts.
-		return VerifiedNextcloudUploadObject{Publication: publication}, err
+		return VerifiedNextcloudUploadObject{Publication: publication}, coordinator.rejected(ctx, credential, binding, err)
 	}
 	// The upload adapters can prove the final object's DAV facts, but not every
 	// Nextcloud server exposes an object checksum. Re-read the exact ETag-pinned
 	// final before handing any facts to targeted reconciliation.
 	verified, verifyErr := verifyPublishedNextcloudUpload(ctx, binding.DAV(), credential, current, published, request.SHA256)
 	verified.Publication = publication
-	return verified, verifyErr
+	return verified, coordinator.rejected(ctx, credential, binding, verifyErr)
 }
 
 func credentialMatchesNextcloudUploadAuthority(credential identity.ConnectorCredential,
@@ -777,6 +782,7 @@ func (coordinator *Coordinator) confirmEarlierNextcloudUpload(ctx context.Contex
 		return object, NextcloudPublication{binding: binding}, ErrChanged
 	}
 	if err != nil {
+		_ = coordinator.rejected(ctx, credential, binding, err)
 		return object, NextcloudPublication{}, fmt.Errorf("%w: look for an earlier Nextcloud upload", ErrRemote)
 	}
 	same := stat.FileID == object.FileID

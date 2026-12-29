@@ -41,11 +41,11 @@ func TestNewBoundClientBuildsStrictPolicyTransport(t *testing.T) {
 	}
 }
 
-func TestNewBoundClientRejectsAnythingButAnHTTPSServer(t *testing.T) {
+func TestNewBoundClientRejectsAnythingButAServer(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{
-		"http://cloud.example.test",
-		"https://cloud.example.test/nextcloud",
+		"ftp://cloud.example.test",
+		"https://cloud.example.test/nextcloud/../other",
 		"https://user:password@cloud.example.test",
 		"https://cloud.example.test?query=1",
 		"https://cloud.example.test#fragment",
@@ -237,6 +237,64 @@ func TestBoundClientRedirectsStayOnHTTPSAuthority(t *testing.T) {
 	}
 	if err := check(request, make([]*http.Request, boundClientMaxRedirects)); err == nil {
 		t.Fatal("redirect hop bound was not enforced")
+	}
+}
+
+// A server can have other programs beside Nextcloud. They must not get its passwords.
+func TestBoundClientRedirectsStayInTheFolderOfNextcloud(t *testing.T) {
+	t.Parallel()
+	client, err := newBoundClient(nextcloudsettings.Server{URL: "http://home.example.test/nextcloud", OwnNetwork: true}, 5*time.Second, boundClientOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for raw, allowed := range map[string]bool{
+		"http://home.example.test/nextcloud":                    true,
+		"http://home.example.test:80/nextcloud/index.php/login": true,
+		"http://home.example.test/":                             false,
+		"http://home.example.test/nextcloud-other/login":        false,
+		"http://home.example.test/nextcloud/../other":           false,
+		"http://home.example.test/nextcloud/%2e%2e/other":       false,
+		"http://home.example.test/nextcloud/..%2fother":         false,
+		"https://home.example.test/nextcloud":                   false,
+		"http://home.example.test:443/nextcloud":                false,
+		"http://other.example.test/nextcloud":                   false,
+	} {
+		request, err := http.NewRequest(http.MethodGet, raw, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := client.httpClient.CheckRedirect(request, []*http.Request{dummyRedirectRequest(client.baseURL)}); (err == nil) != allowed {
+			t.Errorf("redirect to %s = %v, want allowed=%t", raw, err, allowed)
+		}
+	}
+}
+
+// Without HTTPS, only private addresses are dialled, whatever the name says later.
+func TestPlainHTTPOnlyReachesPrivateAddresses(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		addresses []string
+		want      error
+	}{
+		"private":            {[]string{"192.168.1.20"}, nil},
+		"public":             {[]string{"93.184.216.34"}, safedial.ErrRefused},
+		"private and public": {[]string{"192.168.1.20", "93.184.216.34"}, safedial.ErrRefused},
+		"the machine itself": {[]string{"127.0.0.1"}, safedial.ErrRefused},
+	} {
+		resolver := &recordingResolver{}
+		for _, address := range test.addresses {
+			resolver.addresses = append(resolver.addresses, netip.MustParseAddr(address))
+		}
+		dialer := &recordingDialer{}
+		client, err := newBoundClient(nextcloudsettings.Server{URL: "http://nas.example.test", OwnNetwork: true}, 5*time.Second,
+			boundClientOptions{Resolver: resolver, Dialer: dialer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Version(t.Context())
+		if dialled := dialer.calls() > 0; dialled != (test.want == nil) || test.want != nil && !errors.Is(err, test.want) {
+			t.Errorf("%s: %v after %d connections, want %v", name, err, dialer.calls(), test.want)
+		}
 	}
 }
 

@@ -377,7 +377,7 @@ func TestBrowseNextcloudDirectoryClassifiesInvalidPathsRemoteAndDeadline(t *test
 		wantErr error
 	}{
 		{name: "invalid path", path: "Photos", wantErr: ErrInvalidInput},
-		{name: "remote unauthorized", path: "/Photos", davErr: nextcloud.ErrUnauthorized, wantErr: ErrRemote},
+		{name: "remote forbidden", path: "/Photos", davErr: nextcloud.ErrDAVForbidden, wantErr: ErrRemote},
 		{name: "remote malformed", path: "/Photos", davErr: nextcloud.ErrInvalidResponse, wantErr: ErrRemote},
 		{name: "deadline", path: "/Photos", davErr: context.DeadlineExceeded, wantErr: context.DeadlineExceeded},
 	} {

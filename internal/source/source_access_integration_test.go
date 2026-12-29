@@ -130,6 +130,9 @@ func TestAnOriginalOfSomebodyElseIsOnlyForThoseWhoSeeThePhoto(t *testing.T) {
 		g.exec(t, change.back, change.id)
 		mayOpen("no longer: "+change.when, true)
 	}
+	g.exec(t, `UPDATE carlina.users SET state = 'disabled', disabled_at = clock_timestamp() WHERE user_id = $1::uuid`, g.session.User.ID)
+	mayOpen("the owner of the folder is switched off", true)
+	g.exec(t, `UPDATE carlina.users SET state = 'active', disabled_at = NULL WHERE user_id = $1::uuid`, g.session.User.ID)
 	g.setTrashed(t, photo, true)
 	mayOpen("the photo is in the trash", false)
 	g.setTrashed(t, photo, false)

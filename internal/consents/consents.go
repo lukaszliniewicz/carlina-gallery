@@ -68,17 +68,15 @@ type Querier interface {
 const liveSource = `binding.state = 'active' AND binding.authority_revision > 0
 	AND binding.selection_generation > 0 AND binding.active_policy_id IS NOT NULL
 	AND (binding.kind = 'local_readonly' AND EXISTS (
-			SELECT FROM carlina.users AS creator
-			JOIN carlina.library_memberships AS member ON member.user_id = creator.user_id
-			WHERE creator.user_id = binding.created_by AND creator.state = 'active' AND member.library_id = binding.library_id
+			SELECT FROM carlina.library_memberships AS member
+			WHERE member.user_id = binding.created_by AND member.library_id = binding.library_id
 			  AND member.state = 'active' AND member.role IN ('owner', 'manager', 'contributor'))
 		OR binding.kind = 'nextcloud_dav' AND EXISTS (
 			SELECT FROM carlina.source_grants AS source_grant
 			JOIN carlina.connector_accounts AS connector ON connector.connector_account_id = source_grant.connector_account_id
-			JOIN carlina.users AS owner ON owner.user_id = connector.user_id
-			JOIN carlina.library_memberships AS member ON member.user_id = owner.user_id AND member.library_id = source_grant.library_id
+			JOIN carlina.library_memberships AS member ON member.user_id = connector.user_id AND member.library_id = source_grant.library_id
 			WHERE source_grant.source_grant_id = binding.nextcloud_source_grant_id AND source_grant.library_id = binding.library_id
-			  AND source_grant.state = 'active' AND connector.state = 'active' AND owner.state = 'active' AND member.state = 'active'
+			  AND source_grant.state = 'active' AND connector.state = 'active' AND member.state = 'active'
 			  AND EXISTS (
 				SELECT FROM carlina.connector_credentials AS credential
 				WHERE credential.connector_account_id = connector.connector_account_id

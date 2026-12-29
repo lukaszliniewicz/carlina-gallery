@@ -56,7 +56,7 @@ func registerNextcloudSettingsRoutes(mux *routes, dependencies Dependencies) {
 			return
 		}
 		version, err := dependencies.Nextcloud.TestServer(request.Context(), server)
-		if errors.Is(err, nextcloudsettings.ErrInvalidAddress) {
+		if errors.Is(err, nextcloudsettings.ErrInvalidAddress) || errors.Is(err, nextcloudsettings.ErrNotEncrypted) {
 			writeNextcloudSettingsError(writer, request, dependencies, err)
 			return
 		}
@@ -88,14 +88,18 @@ func writeNextcloudServer(writer http.ResponseWriter, request *http.Request, dep
 	}
 	writeJSON(writer, http.StatusOK, struct {
 		nextcloudsettings.Server
-		Accounts int `json:"accounts"`
-	}{server, accounts})
+		// PlainHTTP is for a warning: everybody in the network can read along.
+		PlainHTTP bool `json:"plain_http"`
+		Accounts  int  `json:"accounts"`
+	}{server, server.PlainHTTP(), accounts})
 }
 
 func writeNextcloudSettingsError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, err error) {
 	switch {
 	case errors.Is(err, nextcloudsettings.ErrInvalidAddress):
 		writeError(writer, request, http.StatusBadRequest, "invalid_nextcloud_address", "enter the address as in the browser, for example https://cloud.example.com")
+	case errors.Is(err, nextcloudsettings.ErrNotEncrypted):
+		writeError(writer, request, http.StatusBadRequest, "nextcloud_not_encrypted", "an address with http:// has to be in your own network")
 	case errors.Is(err, identity.ErrNextcloudAddressInUse):
 		writeError(writer, request, http.StatusConflict, "nextcloud_address_in_use", "accounts of another Nextcloud already use this address")
 	case errors.Is(err, settings.ErrForbidden):

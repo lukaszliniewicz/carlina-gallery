@@ -33,6 +33,7 @@ type Store interface {
 	RevokeNextcloudConnector(context.Context, identity.Session, string, string) error
 	LoadRetiredNextcloudCredentials(context.Context, string, int) ([]identity.RetiredConnectorCredential, error)
 	MarkRetiredNextcloudCredentialRevoked(context.Context, string) error
+	RecordRetiredNextcloudCredentialFailure(context.Context, string) error
 	EnqueueNextcloudCredentialCleanup(context.Context, string, bool, string, []byte, string) error
 	LoadPendingNextcloudCredentialCleanups(context.Context, int) ([]identity.PendingNextcloudCredentialCleanup, error)
 	MarkNextcloudCredentialCleanupComplete(context.Context, string) error
@@ -319,6 +320,10 @@ func (coordinator *Coordinator) cleanupRetired(ctx context.Context, connectorID 
 		coordinator.release()
 		if deleteErr != nil {
 			failures++
+			if errors.Is(ctx.Err(), context.Canceled) {
+				break // The process stops, which says nothing about the server.
+			}
+			coordinator.recordRetiredFailure(ctx, credential.CredentialID)
 			continue
 		}
 		if err := coordinator.store.MarkRetiredNextcloudCredentialRevoked(ctx, credential.CredentialID); err != nil {
@@ -328,6 +333,16 @@ func (coordinator *Coordinator) cleanupRetired(ctx context.Context, connectorID 
 		}
 	}
 	return len(credentials), failures, nil
+}
+
+// recordRetiredFailure also counts an attempt that has used up the time of its
+// pass.
+func (coordinator *Coordinator) recordRetiredFailure(ctx context.Context, credentialID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupRecordTimeout)
+	defer cancel()
+	if err := coordinator.store.RecordRetiredNextcloudCredentialFailure(ctx, credentialID); err != nil {
+		coordinator.logger.Warn("record that a Nextcloud credential was not deleted", "credential_id", credentialID, "error", err)
+	}
 }
 
 func (coordinator *Coordinator) disposeCredential(ctx context.Context, server connection, credentials Credentials, reason,

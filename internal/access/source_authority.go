@@ -147,7 +147,7 @@ func lockSource(ctx context.Context, transaction pgx.Tx, assetID, libraryID, con
 		WHERE asset.asset_id = $1::uuid AND asset.library_id = $2::uuid
 		  AND asset.state = 'active' AND `+permittedSourceWhere+condition+`
 		FOR SHARE OF source_asset, source_object, source_binding, source_selection_decision,
-			source_owner, source_owner_membership
+			source_owner_membership
 	`, assetID, libraryID).Scan(&locked)
 	return sourceAuthority("lock source authority", locked, err)
 }

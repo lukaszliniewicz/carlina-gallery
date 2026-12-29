@@ -22,8 +22,8 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadMigrations() error = %v", err)
 	}
-	if len(migrations) != 161 {
-		t.Fatalf("len(migrations) = %d, want 161", len(migrations))
+	if len(migrations) != 165 {
+		t.Fatalf("len(migrations) = %d, want 165", len(migrations))
 	}
 	want := []struct {
 		version  int64
@@ -192,6 +192,10 @@ func TestLoadMigrations(t *testing.T) {
 		{159, "providers_that_describe_photos", "a68c7ed0a209602a24a36c91edefb060e2722ded486d91e53c0b2785ca9e0b88", "openai_compatible"},
 		{160, "problems_of_the_queue", "d0e06fec4162f4369963615bfcea2e0371bc55bea67b40ce9db988578a2a9c3a", "rests_until"},
 		{161, "no_trash_in_nextcloud", "add1e56b7a653974855caae71b0d9e03ac2cc97a3950549aa1d02acba6d313b9", "'source.no_trash'"},
+		{162, "switched_off_accounts_keep_photos", "09fc3a5ac2378f60600412cc678f50ac329026333411f4f6476c4521009fa14e", "asset_source_permitted"},
+		{163, "pauses_between_deletions", "4d8dc1477d5f040492484e1ee4a624ac638ee23aa1a08aaf65498b477e889d5b", "next_deletion_at"},
+		{164, "nextcloud_accounts_for_the_next_person", "bce96c6c6a846b29f071f971d27a87e9a9a73286bd3a9f9f8d04ec56cc68cf22", "external_identities_one_user"},
+		{165, "the_trash_of_nextcloud_itself", "51dce374e336949ab8319a544dd6977421302bbba77b948deea5b8ad6eff9606", "trash_emptied_at"},
 	}
 	for index, expected := range want {
 		migration := migrations[index]
@@ -213,8 +217,8 @@ func TestPlanMigrationsRejectsMigration30ForAnOlderBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(current) != 161 || current[160].Version != 161 {
-		t.Fatalf("current migration count = %d, want 161 ending at schema 161", len(current))
+	if len(current) != 165 || current[164].Version != 165 {
+		t.Fatalf("current migration count = %d, want 165 ending at schema 165", len(current))
 	}
 	legacyBinary := append([]Migration(nil), current[:29]...)
 	applied := make([]AppliedMigration, 0, len(current))

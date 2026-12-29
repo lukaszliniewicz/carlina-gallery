@@ -3,6 +3,7 @@
 package identity
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -242,6 +243,7 @@ func TestAnAccountIsSwitchedOnAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	test.wantRefused(t, "bea", firstPassword)
+	test.wantSignedIn(t, false, before)
 	if err := test.EnableUser(t.Context(), ada, test.bea.ID, "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -291,4 +293,67 @@ func TestSigningOutOtherDevices(t *testing.T) {
 	}
 	test.wantSignedIn(t, false, tablet, old)
 	test.wantSignedIn(t, true, other, here)
+}
+
+// Two owners of a library lose their accounts at the same moment, or one of them
+// the membership. Somebody who can sign in has to be left.
+func TestTheLastTwoOwnersAreNotSwitchedOffTogether(t *testing.T) {
+	for name, second := range map[string]func(test *accountsTest, libraryID, userID string) error{
+		"both are switched off": func(test *accountsTest, _, userID string) error {
+			return test.DisableUser(context.Background(), test.admin.ID, userID, "test")
+		},
+		"one is removed": func(test *accountsTest, libraryID, userID string) error {
+			return test.RevokeMembership(context.Background(), test.admin.ID, libraryID, userID, "test")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			test := newAccountsTest(t)
+			cem, err := test.CreateLocalUser(t.Context(), test.admin.ID, CreateLocalUserInput{
+				Username: "cem", DisplayName: "Cem", Password: []byte(firstPassword)}, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var libraryID string
+			if err := test.pool.QueryRow(t.Context(), `
+				WITH store AS (INSERT INTO carlina.stores (backend_key, kind) VALUES ('shared', 'local') RETURNING store_id)
+				INSERT INTO carlina.libraries (library_key, name, original_store_id) SELECT 'shared', 'Shared', store_id FROM store
+				RETURNING library_id::text`).Scan(&libraryID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := test.pool.Exec(t.Context(), `
+				INSERT INTO carlina.library_memberships (library_id, user_id, role)
+				VALUES ($1::uuid, $2::uuid, 'owner'), ($1::uuid, $3::uuid, 'owner')`, libraryID, test.bea.ID, cem.ID); err != nil {
+				t.Fatal(err)
+			}
+			// Both wait for the library, so that neither has a head start.
+			busy, err := test.pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer busy.Rollback(context.Background()) //nolint:errcheck
+			if _, err := busy.Exec(t.Context(), `SELECT FROM carlina.libraries FOR UPDATE`); err != nil {
+				t.Fatal(err)
+			}
+			results := make(chan error, 2)
+			go func() { results <- test.DisableUser(context.Background(), test.admin.ID, test.bea.ID, "test") }()
+			go func() { results <- second(test, libraryID, cem.ID) }()
+			for waiting := 0; waiting < 2; {
+				if len(results) > 0 {
+					t.Fatalf("one did not wait for the library: %v", <-results)
+				}
+				// Within a transaction, PostgreSQL would always give the first answer again.
+				if err := test.pool.QueryRow(t.Context(), `
+					SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := busy.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			first, other := <-results, <-results
+			if (first == nil) == (other == nil) || !errors.Is(errors.Join(first, other), ErrConflict) {
+				t.Fatalf("the two changes ended with %v and %v, want one of them refused", first, other)
+			}
+		})
+	}
 }

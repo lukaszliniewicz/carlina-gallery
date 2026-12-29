@@ -420,6 +420,9 @@ func (repository *Repository) acquirePasswordSlot(ctx context.Context) (func(), 
 	}
 }
 
+// DisableUser switches an account off: the person is signed out and cannot sign in.
+// Nothing else ends. Their photos stay in the libraries, and scans of their folders
+// wait until the account is switched on again.
 func (repository *Repository) DisableUser(ctx context.Context, actorUserID, targetUserID, requestID string) error {
 	if !uuidPattern.MatchString(actorUserID) || !uuidPattern.MatchString(targetUserID) {
 		return ErrInvalidInput
@@ -432,11 +435,16 @@ func (repository *Repository) DisableUser(ctx context.Context, actorUserID, targ
 		return fmt.Errorf("begin user disable: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := lockCanonicalNextcloudSourceBindings(ctx, transaction, targetUserID, nil); err != nil {
-		return err
-	}
 	if err := repository.requireAdminLocked(ctx, transaction, actorUserID); err != nil {
 		return err
+	}
+	// Whoever removes or switches off another owner at the same time waits here, and
+	// then sees that this one is the last.
+	if _, err := transaction.Exec(ctx, `
+		SELECT FROM carlina.libraries WHERE library_id IN (
+			SELECT library_id FROM carlina.library_memberships WHERE user_id = $1::uuid AND state = 'active')
+		ORDER BY library_id FOR NO KEY UPDATE`, targetUserID); err != nil {
+		return fmt.Errorf("lock the libraries of a user: %w", err)
 	}
 	var orphanedLibrary string
 	err = transaction.QueryRow(ctx, `
@@ -445,13 +453,14 @@ func (repository *Repository) DisableUser(ctx context.Context, actorUserID, targ
 		WHERE m.user_id = $1::uuid AND m.state = 'active' AND m.role = 'owner'
 		  AND NOT EXISTS (
 			SELECT 1 FROM carlina.library_memberships AS another
+			JOIN carlina.users AS person ON person.user_id = another.user_id AND person.state = 'active'
 			WHERE another.library_id = m.library_id AND another.user_id <> m.user_id
 			  AND another.state = 'active' AND another.role = 'owner'
 		  )
 		LIMIT 1
 		FOR UPDATE OF m`, targetUserID).Scan(&orphanedLibrary)
 	if err == nil {
-		return fmt.Errorf("%w: disabling this user would leave library %s without an active owner", ErrConflict, orphanedLibrary)
+		return fmt.Errorf("%w: disabling this user would leave library %s without an owner who can sign in", ErrConflict, orphanedLibrary)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("check disabled user's library ownership: %w", err)
@@ -467,59 +476,11 @@ func (repository *Repository) DisableUser(ctx context.Context, actorUserID, targ
 	if result.RowsAffected() == 0 {
 		return ErrConflict
 	}
-	now := repository.now().UTC()
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.sessions
 		SET revoked_at = $2, revocation_reason = 'user_disabled'
-		WHERE user_id = $1::uuid AND revoked_at IS NULL`, targetUserID, now); err != nil {
+		WHERE user_id = $1::uuid AND revoked_at IS NULL`, targetUserID, repository.now().UTC()); err != nil {
 		return fmt.Errorf("revoke disabled user sessions: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.library_memberships
-		SET state = 'revoked', membership_revision = membership_revision + 1,
-			updated_at = $2, revoked_at = $2
-		WHERE user_id = $1::uuid AND state = 'active'`, targetUserID, now); err != nil {
-		return fmt.Errorf("revoke disabled user memberships: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_grants AS g
-		SET state = 'revoked', grant_revision = grant_revision + 1,
-			updated_at = $2, revoked_at = $2
-		FROM carlina.connector_accounts AS c
-		WHERE g.connector_account_id = c.connector_account_id
-		  AND c.user_id = $1::uuid AND g.state = 'active'`, targetUserID, now); err != nil {
-		return fmt.Errorf("revoke disabled user source grants: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.source_objects AS o
-		SET state = 'missing', missing_at = $2, updated_at = $2
-		FROM carlina.connector_accounts AS c
-		WHERE o.connector_account_id = c.connector_account_id
-		  AND c.user_id = $1::uuid AND o.state = 'active'`, targetUserID, now); err != nil {
-		return fmt.Errorf("hide disabled user source objects: %w", err)
-	}
-	if err := refreshNextcloudPhotos(ctx, transaction, targetUserID, ""); err != nil {
-		return err
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.connector_credentials AS k
-		SET state = 'superseded', revoked_at = $2
-		FROM carlina.connector_accounts AS c
-		WHERE k.connector_account_id = c.connector_account_id
-		  AND c.user_id = $1::uuid AND k.state = 'active'`, targetUserID, now); err != nil {
-		return fmt.Errorf("retire disabled user connector credentials: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.connector_accounts
-		SET state = 'revoked', revoked_at = $2, updated_at = $2
-		WHERE user_id = $1::uuid AND state <> 'revoked'`, targetUserID, now); err != nil {
-		return fmt.Errorf("revoke disabled user connectors: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.external_identities
-		SET state = 'revoked', revoked_at = $2
-		WHERE user_id = $1::uuid AND state = 'linked'`, targetUserID, now); err != nil {
-		return fmt.Errorf("revoke disabled user external identities: %w", err)
 	}
 	if err := insertAudit(ctx, transaction, actorUserID, "", "identity.user_disabled", "user", targetUserID,
 		"success", requestID, map[string]any{}); err != nil {
@@ -673,20 +634,13 @@ func (repository *Repository) requireAdminLocked(ctx context.Context, transactio
 }
 
 // lockCanonicalNextcloudSourceBindings takes the first mutable source-domain
-// lock for membership and user revocation. Publication locks the canonical
+// lock for the end of a membership. Publication locks the canonical
 // binding before it share-locks source-owner and membership authority rows;
 // source-grant state changes invoke a trigger that updates that binding. This
 // order therefore prevents a revocation from holding authority while waiting
-// on publication's binding lock. A nil library ID covers every affected grant
-// for a disabled user; a non-nil ID narrows membership revocation to one
-// library. The ordered row scan keeps multi-grant revocations deterministic.
-func lockCanonicalNextcloudSourceBindings(ctx context.Context, transaction pgx.Tx,
-	userID string, libraryID *string,
-) error {
-	var libraryScope any
-	if libraryID != nil {
-		libraryScope = *libraryID
-	}
+// on publication's binding lock. The ordered row scan keeps multi-grant
+// revocations deterministic.
+func lockCanonicalNextcloudSourceBindings(ctx context.Context, transaction pgx.Tx, userID, libraryID string) error {
 	rows, err := transaction.Query(ctx, `
 		SELECT binding.source_binding_id::text
 		FROM carlina.source_bindings AS binding
@@ -697,11 +651,11 @@ func lockCanonicalNextcloudSourceBindings(ctx context.Context, transaction pgx.T
 		  ON connector.connector_account_id = source_grant.connector_account_id
 		WHERE connector.user_id = $1::uuid
 		  AND source_grant.state = 'active'
-		  AND ($2::uuid IS NULL OR source_grant.library_id = $2::uuid)
+		  AND source_grant.library_id = $2::uuid
 		  AND binding.kind = 'nextcloud_dav'
 		ORDER BY binding.source_binding_id
 		FOR UPDATE OF binding
-	`, userID, libraryScope)
+	`, userID, libraryID)
 	if err != nil {
 		return fmt.Errorf("lock canonical Nextcloud source bindings for revocation: %w", err)
 	}

@@ -218,6 +218,8 @@ func (client *Client) VerifyAccount(ctx context.Context, credentials Credentials
 	}, nil
 }
 
+// DeleteAppPassword deletes the password that it signs in with. If Nextcloud does
+// not know that password any more, there is nothing left to delete.
 func (client *Client) DeleteAppPassword(ctx context.Context, loginName string, appPassword []byte) error {
 	if err := validateIdentifier(loginName, 512); err != nil || len(appPassword) < 16 || len(appPassword) > 4096 {
 		return ErrInvalidResponse
@@ -233,9 +235,9 @@ func (client *Client) DeleteAppPassword(ctx context.Context, loginName string, a
 		return fmt.Errorf("delete Nextcloud app password: %w", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+	if response.StatusCode == http.StatusUnauthorized {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxFlowResponseBytes))
-		return ErrUnauthorized
+		return nil
 	}
 	if response.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxFlowResponseBytes))
@@ -272,7 +274,7 @@ func (client *Client) currentUser(ctx context.Context, loginName string, passwor
 		return currentUser{}, fmt.Errorf("read Nextcloud user: %w", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+	if response.StatusCode == http.StatusUnauthorized {
 		return currentUser{}, ErrUnauthorized
 	}
 	if response.StatusCode != http.StatusOK {
@@ -426,7 +428,7 @@ func (client *Client) probeDAV(ctx context.Context, userID, loginName string, pa
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxDAVResponseBytes))
-	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+	if response.StatusCode == http.StatusUnauthorized {
 		return ErrUnauthorized
 	}
 	if response.StatusCode != http.StatusMultiStatus {
@@ -484,8 +486,7 @@ func (client *Client) withinBasePath(candidate *url.URL) bool {
 	if !client.sameServerURL(candidate) {
 		return false
 	}
-	basePath := strings.TrimSuffix(client.baseURL.Path, "/")
-	return basePath == "" || candidate.Path == basePath || strings.HasPrefix(candidate.Path, basePath+"/")
+	return inFolder(client.baseURL.Path, candidate.Path)
 }
 
 func (client *Client) sameServerURL(candidate *url.URL) bool {

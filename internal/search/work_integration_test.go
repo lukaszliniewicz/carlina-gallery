@@ -86,7 +86,6 @@ func TestNothingLeavesAfterAChange(t *testing.T) {
 			}, ErrNotPermitted},
 			change{"who switched search on is no longer a manager", 0, external, set(demote, owner), ErrNotPermitted},
 			change{"who switched search on is disabled", 0, external, set(disable, owner), ErrNotPermitted},
-			change{"account of the source is disabled", 1, external, set(disable, manager), ErrNotPermitted},
 			change{"folder withdrawn", 1, external, set(`UPDATE carlina.source_grants SET state = 'revoked', revoked_at = now() WHERE source_grant_id = $1::uuid`,
 				func(f *searchFixture) string { return f.nextcloud.SourceGrantID }), ErrNotPermitted},
 			change{"file is gone", 1, external, set(`UPDATE carlina.source_objects SET state = 'missing', missing_at = now() WHERE source_object_id = $1::uuid`,
@@ -119,6 +118,7 @@ func TestNothingLeavesAfterAChange(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, ErrNotPermitted},
+		change{"who allowed the source is disabled", 1, true, set(disable, manager), ErrNotPermitted},
 		change{"who allowed the source is no longer a manager", 1, true, set(`
 			UPDATE carlina.library_memberships SET role = 'contributor' WHERE user_id = $1::uuid`, manager), ErrNotPermitted},
 	)

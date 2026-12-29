@@ -43,14 +43,6 @@ func TestRevocationLocksCanonicalSourceBindingsBeforeAuthority(t *testing.T) {
 			},
 			verify: assertBindingLockMembershipRevocation,
 		},
-		{
-			name: "user disable",
-			revoke: func(revocationContext context.Context, targetUserID string) error {
-				return repository.DisableUser(revocationContext, adminID, targetUserID,
-					"binding-lock-disable-"+suffix)
-			},
-			verify: assertBindingLockUserDisable,
-		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := insertBindingLockRevocationTarget(t, ctx, pool, libraryID, suffix+"."+test.name)
@@ -296,27 +288,6 @@ func assertBindingLockMembershipRevocation(t *testing.T, ctx context.Context, po
 	}
 	if membershipState != "revoked" || userState != "active" {
 		t.Fatalf("membership revocation authority state = membership %q user %q", membershipState, userState)
-	}
-	assertBindingLockGrantsRevoked(t, ctx, pool, grantIDs)
-}
-
-func assertBindingLockUserDisable(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
-	targetUserID string, grantIDs []string,
-) {
-	t.Helper()
-	var membershipState, userState string
-	if err := pool.QueryRow(ctx, `
-		SELECT membership.state, user_row.state
-		FROM carlina.library_memberships AS membership
-		JOIN carlina.users AS user_row ON user_row.user_id = membership.user_id
-		WHERE membership.user_id = $1::uuid
-		ORDER BY membership.library_id
-		LIMIT 1
-	`, targetUserID).Scan(&membershipState, &userState); err != nil {
-		t.Fatal(err)
-	}
-	if membershipState != "revoked" || userState != "disabled" {
-		t.Fatalf("disabled user authority state = membership %q user %q", membershipState, userState)
 	}
 	assertBindingLockGrantsRevoked(t, ctx, pool, grantIDs)
 }
