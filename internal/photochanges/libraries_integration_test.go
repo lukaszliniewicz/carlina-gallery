@@ -288,6 +288,64 @@ func TestTagsOfOneNameAreOneTag(t *testing.T) {
 	is(other, "[{"+tag+" Sea person}]")
 }
 
+// waiting waits until so many transactions wait for others.
+func (f *fixture) waiting(t *testing.T, want int) {
+	t.Helper()
+	got := 0
+	for range 500 {
+		if err := f.pool.QueryRow(t.Context(), `
+			SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got == want {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("%d transactions wait for others, want %d", got, want)
+}
+
+// Whoever changes the tags of photos holds their membership first, and the tags of the
+// library last. Whoever changes those must not have them while waiting for the membership.
+func TestTheTagsOfALibraryAndThoseOfPhotosChangeAtOnce(t *testing.T) {
+	f := open(t)
+	list, err := tags.NewRepository(f.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := list.TaxonomyStatus(t.Context(), tags.Actor(f.owner), f.LibraryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	animals := f.query(`SELECT node_id::text FROM carlina.active_tags WHERE label = 'Animals'`)
+	photos, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer photos.Rollback(t.Context()) //nolint:errcheck
+	if _, err := photos.Exec(t.Context(), `
+		SELECT FROM carlina.library_memberships WHERE library_id = $1::uuid AND user_id = $2::uuid FOR SHARE`, f.LibraryID, f.UserID); err != nil {
+		t.Fatal(err)
+	}
+	changed := make(chan error, 1)
+	go func() {
+		_, err := list.ApplyTaxonomy(t.Context(), tags.Actor(f.owner), tags.TaxonomyInput{LibraryID: f.LibraryID,
+			Operation: tags.TaxonomyCreate, ParentNodeID: animals, Label: "Owls", ExpectedGeneration: status.Generation, IdempotencyKey: "owls"})
+		changed <- err
+	}()
+	f.waiting(t, 1)
+	if _, err := photos.Exec(t.Context(), `
+		SELECT FROM carlina.taxonomy_states WHERE library_id = $1::uuid FOR SHARE NOWAIT`, f.LibraryID); err != nil {
+		t.Errorf("the two wait for each other: %v", err)
+	}
+	if err := photos.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-changed; err != nil {
+		t.Error(err)
+	}
+}
+
 // Whether a tag of a model counts depends on what is above it, if somebody has taken
 // that away from the photo. A model describes the photo while the tag moves there or
 // away from there. Whoever comes second has to see what the first one has done. If the
@@ -349,15 +407,6 @@ func TestATagMovesWhileAModelDescribesThePhoto(t *testing.T) {
 			move := func() {
 				moved <- change(tags.TaxonomyInput{Operation: tags.TaxonomyMove, NodeID: owls, ParentNodeID: to})
 			}
-			// settled waits until so many of them wait for others, or have done all they can.
-			settled := func(want string) {
-				for range 50 {
-					if f.query(`SELECT count(*)::text FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == want {
-						return
-					}
-					time.Sleep(20 * time.Millisecond)
-				}
-			}
 			holder, err := f.pool.Begin(t.Context())
 			if err != nil {
 				t.Fatal(err)
@@ -369,17 +418,17 @@ func TestATagMovesWhileAModelDescribesThePhoto(t *testing.T) {
 				}
 				described <- nil
 				go move()
-				settled("1")
+				f.waiting(t, 1)
 			} else {
 				if _, err := holder.Exec(t.Context(), `LOCK TABLE carlina.photo_tags IN SHARE MODE`); err != nil {
 					t.Fatal(err)
 				}
 				go move()
-				settled("1")
+				f.waiting(t, 1)
 				go func() {
 					described <- pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { return describe(tx, birds, owls, cats) })
 				}()
-				settled("2")
+				f.waiting(t, 2)
 			}
 			if err := holder.Commit(t.Context()); err != nil {
 				t.Fatal(err)
