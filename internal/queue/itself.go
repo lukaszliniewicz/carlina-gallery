@@ -77,6 +77,20 @@ func (service *Service) Jobs(ctx context.Context) ([]Job, error) {
 	return jobs, nil
 }
 
+// accountOn says whether the person for whom the gallery itself works can sign in. While
+// their account is switched off, they see no photo, but their photos wait and are not
+// skipped. A program needs their session instead.
+func (worker Worker) accountOn(ctx context.Context, transaction pgx.Tx, lock string) (on bool, err error) {
+	if worker.Provider == "" {
+		return true, nil
+	}
+	err = transaction.QueryRow(ctx, `SELECT TRUE FROM carlina.users WHERE user_id = $1::uuid AND state = 'active' `+lock, worker.UserID).Scan(&on)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("check the account of a queue: %w", err)
+	}
+	return on, nil
+}
+
 // passed remembers up to which position no photo of an entry is for its provider. If a
 // library allows only the last ones, not every claim has to go through all the others.
 type passed struct {

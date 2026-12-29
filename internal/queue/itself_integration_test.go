@@ -72,7 +72,7 @@ func TestTheGalleryDescribesPhotosItself(t *testing.T) {
 func TestTheQueueOfASwitchedOffAccountWaits(t *testing.T) {
 	f := open(t)
 	f.photos(1)
-	f.itself()
+	itself := f.itself()
 	f.allow(true, false)
 	id := f.add(order(atHome))
 	jobs := func(state string) int {
@@ -82,8 +82,18 @@ func TestTheQueueOfASwitchedOffAccountWaits(t *testing.T) {
 		return len(jobs)
 	}
 	f.same("work while the account is off", jobs("disabled"), 0)
+	// The gallery had looked for work before that.
+	f.same("photos while the account is off", len(f.next(itself, "", 1).Photos), 0)
 	f.same("work afterwards", jobs("active"), 1)
 	f.same("the entry", f.counts(id), "waiting 1: 0 done, 0 skipped, 0 failed")
+
+	batch := f.next(itself, "", 1)
+	jobs("disabled")
+	f.same("an answer while the account is off", f.handIn(itself, batch.Claim, says(1, "A garden")), "["+queue.Again+"]")
+	f.same("the entry after it", f.counts(id), "waiting 1: 0 done, 0 skipped, 0 failed")
+	jobs("active")
+	batch = f.next(itself, "", 1)
+	f.same("an answer afterwards", f.handIn(itself, batch.Claim, says(1, "A garden")), "["+queue.Stored+"]")
 }
 
 func TestAPauseEndsAProblem(t *testing.T) {
