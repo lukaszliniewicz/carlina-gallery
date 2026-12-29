@@ -16,6 +16,8 @@
   let ending = $state('');
   let busy = $state(false);
   let problem = $state('');
+  /** How often the list has been asked for. Only the latest answer counts. */
+  let asked = 0;
 
   const administrator = $derived(session.current?.user.system_role === 'admin');
   const time = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
@@ -24,11 +26,14 @@
   onMount(load);
 
   async function load() {
+    const turn = ++asked;
     try {
-      known = await programs();
+      const latest = await programs();
+      if (turn !== asked) return;
+      known = latest;
       problem = '';
     } catch {
-      problem = t.common.loadProblem;
+      if (turn === asked) problem = t.common.loadProblem;
     }
   }
 

@@ -4,6 +4,9 @@ import { svelteTesting } from '@testing-library/svelte/vite';
 import { defineConfig } from 'vitest/config';
 import { compilerOptions } from './vite.config';
 
+// The pages show times as in the place where somebody is, and the tests expect one place.
+process.env.TZ = 'UTC';
+
 /** Component tests run without SvelteKit, so its modules have stand-ins. */
 const standIn = (name: string) => fileURLToPath(new URL(`./src/test/${name}.ts`, import.meta.url));
 
