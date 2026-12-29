@@ -52,10 +52,13 @@ type OwnModel struct {
 
 // ownFetching is the download in the process that answers the pages.
 type ownFetching struct {
-	again   chan struct{} // somebody wants it now
-	mutex   sync.Mutex
-	stop    context.CancelFunc
-	problem searchmodel.Problem
+	again chan struct{} // somebody wants it now
+	// changing is for one StartOwnModel or RemoveOwnModel at a time. Otherwise the end of a
+	// removal could stop the download that somebody has started after it.
+	changing sync.Mutex
+	mutex    sync.Mutex
+	stop     context.CancelFunc
+	problem  searchmodel.Problem
 }
 
 func (fetching *ownFetching) set(problem searchmodel.Problem, stop context.CancelFunc) {
@@ -110,6 +113,8 @@ func (service *Service) StartOwnModel(ctx context.Context, actor settings.Actor,
 			return fmt.Errorf("%w: %w", searchmodel.NotPossible, err)
 		}
 	}
+	service.fetching.changing.Lock()
+	defer service.fetching.changing.Unlock()
 	own := search.OwnModel{Repository: service.search}
 	err = service.changeOwn(ctx, actor, func(ctx context.Context, transaction pgx.Tx, saved *record) error {
 		if saved.find(providers.OwnKey) < 0 {
@@ -149,6 +154,8 @@ func (service *Service) StartOwnModel(ctx context.Context, actor settings.Actor,
 // is off again where StartOwnModel has switched it on.
 func (service *Service) RemoveOwnModel(ctx context.Context, actor settings.Actor) error {
 	fetching := service.own.Check() != nil
+	service.fetching.changing.Lock()
+	defer service.fetching.changing.Unlock()
 	err := service.changeOwn(ctx, actor, func(ctx context.Context, transaction pgx.Tx, saved *record) error {
 		index := saved.find(providers.OwnKey)
 		if index < 0 {
