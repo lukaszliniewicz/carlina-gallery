@@ -754,6 +754,13 @@ func (coordinator *Coordinator) recordTrash(ctx context.Context, tx pgx.Tx, move
 // from the next file with its name.
 const leftIdentity = "trashed:"
 
+// settledHereSQL is about a move and a source with the same files: whether a scan of the
+// source can find out what has become of it. A folder on this server only opens what is in
+// it, so the moves in a folder beside it wait for a scan of that one.
+const settledHereSQL = `(source.kind = 'nextcloud_dav' OR NOT EXISTS (
+	SELECT FROM unnest(move.from_paths || move.to_paths) AS moved (path)
+	WHERE NOT starts_with(moved.path, rtrim(source.local_root_path, '/') || '/')))`
+
 // settleMoves ends what somebody has begun and not brought to an end, also through
 // another source about the same files, which can be gone by now.
 func (coordinator *Coordinator) settleMoves(ctx context.Context, sourceID, kind string, authority int64) error {
@@ -777,7 +784,10 @@ func (coordinator *Coordinator) settleMoves(ctx context.Context, sourceID, kind 
 		}
 		rows, err := tx.Query(ctx, `
 			UPDATE carlina.file_moves AS move SET until = clock_timestamp() + $2::interval
-			WHERE move.source_binding_id IN (SELECT carlina.same_files($1::uuid)) AND move.done_at IS NULL AND move.until < clock_timestamp()
+			FROM carlina.source_bindings AS source
+			WHERE source.source_binding_id = $1::uuid
+			  AND move.source_binding_id IN (SELECT carlina.same_files($1::uuid)) AND move.done_at IS NULL AND move.until < clock_timestamp()
+			  AND `+settledHereSQL+`
 			RETURNING move.move_id::text, move.source_binding_id::text, move.kind, move.from_paths, move.to_paths, move.via_paths, move.marks,
 				move.user_id::text, move.session_id::text, move.request_id, move.entry, move.until`, sourceID, work+late)
 		if err != nil {

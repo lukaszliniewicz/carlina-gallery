@@ -702,6 +702,48 @@ func TestAFolderMoveThatTakesTooLong(t *testing.T) {
 	})
 }
 
+// Somebody dies while a folder moves. A scan of the folder beside it cannot open that one,
+// and leaves the move to a scan that can.
+func TestAMoveInTheFolderBeside(t *testing.T) {
+	g := newChanging(t)
+	g.fill(map[string]string{"one/in/a.jpg": "a", "two/b.jpg": "b"})
+	if err := g.sources.RevokeBinding(t.Context(), g.session, g.server, "test"); err != nil {
+		t.Fatal(err)
+	}
+	one := g.gallery.inAnotherLibrary(t, "One", "/one")
+	g.gallery.inAnotherLibrary(t, "Two", "/two")
+	if _, err := g.sources.SetMayChange(t.Context(), g.session, one, true, "test"); err != nil {
+		t.Fatal(err)
+	}
+	g.source = one
+	g.work(t)
+	photos, folder := g.filesOf(one), g.at("one/in")
+	stopped := func(name string) {
+		t.Helper()
+		ctx, stop := context.WithCancel(t.Context())
+		g.before("UPDATE carlina.file_moves SET done_at", stop)
+		if _, err := g.sources.ChangeFolder(ctx, g.session, folder, name, "", "test"); err == nil {
+			t.Fatal("it did not stop")
+		}
+		g.overdue()
+	}
+
+	stopped("out")
+	g.scan(t)
+	g.wantOpenMoves("after a scan of both", 0)
+	g.samePhotos("moved", photos, map[string]string{"one/in/a.jpg": "one/out/a.jpg"})
+
+	stopped("in")
+	if err := g.sources.RevokeBinding(t.Context(), g.session, one, "test"); err != nil {
+		t.Fatal(err)
+	}
+	g.scan(t)
+	g.wantOpenMoves("after a scan of the folder beside", 1)
+	g.gallery.inAnotherLibrary(t, "All", "/")
+	g.scan(t)
+	g.wantOpenMoves("after a scan of the folder around it", 0)
+}
+
 func TestAFolderMovesDuringAScan(t *testing.T) {
 	moveDuringAScan(t, inOneFolder, folderSteps, func(g *changing) string { return g.at("in") }, placesIn)
 }
