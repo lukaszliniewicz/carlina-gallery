@@ -114,6 +114,14 @@ func (g *uploading) mustUpload(folder, name, key, content string) upload.Status 
 	return status
 }
 
+// canSignIn switches the account of the person on or off who has added the folder.
+func (g *uploading) canSignIn(on bool) {
+	g.Helper()
+	g.exec(g.T, `
+		UPDATE carlina.users SET state = CASE WHEN $2 THEN 'active' ELSE 'disabled' END, disabled_at = CASE WHEN NOT $2 THEN clock_timestamp() END
+		WHERE user_id = $1::uuid`, g.session.User.ID, on)
+}
+
 func TestUploadsIntoAFolder(t *testing.T) {
 	g := newUploading(t)
 	// Some disks and programs write é as two characters.
@@ -138,6 +146,16 @@ func TestUploadsIntoAFolder(t *testing.T) {
 	if _, err := g.uploads.Create(t.Context(), guest, g.request("/", "no.jpg", "no", "no"), strings.NewReader(jpegHeader+"no")); !errors.Is(err, upload.ErrForbidden) {
 		t.Errorf("a guest uploads: %v", err)
 	}
+	// A scan would never find it.
+	if _, err := g.upload("/", "photo", "no name", "photo"); !errors.Is(err, upload.ErrInvalidInput) {
+		t.Errorf("a name that does not say what it is: %v", err)
+	}
+	// While the person who has added the folder cannot sign in, it stays as it is.
+	g.canSignIn(false)
+	if destinations, err := g.uploads.ListDestinations(t.Context(), g.person); len(destinations) != 0 || err != nil {
+		t.Errorf("a folder of somebody who cannot sign in takes uploads: %+v, %v", destinations, err)
+	}
+	g.canSignIn(true)
 
 	status := g.mustUpload("/"+summer, "é.jpg", "first", "first")
 	files := map[string]string{summer + "/a.jpg": "a", summer + "/é.jpg": "first"}
@@ -329,6 +347,12 @@ func TestWhatHappensDuringAnUpload(t *testing.T) {
 		t.Errorf("a folder that may not change: %v", err)
 	}
 	g.allow()
+	// Or the account of the person who has added the folder.
+	if _, err := g.uploads.Create(t.Context(), g.person, g.request("/in", "orphan.jpg", "orphan", "orphan"),
+		io.MultiReader(strings.NewReader(jpegHeader+"orphan"), readerFunc(func() { g.canSignIn(false) }))); !errors.Is(err, upload.ErrForbidden) {
+		t.Errorf("a folder of somebody who cannot sign in any more: %v", err)
+	}
+	g.canSignIn(true)
 	g.wantFiles(files)
 
 	// Somebody takes away the right to write, and gives it back.

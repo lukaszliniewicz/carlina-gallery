@@ -230,7 +230,8 @@ func (repository *Repository) recordWritten(ctx context.Context, session identit
 		}
 		var mayChange bool
 		if err := tx.QueryRow(ctx, `
-			SELECT state = 'active' AND may_change FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR SHARE`,
+			SELECT source.may_change AND `+source.ReadableSourceSQL+` FROM carlina.source_bindings AS source
+			WHERE source.source_binding_id = $1::uuid FOR SHARE OF source`,
 			upload.target.SourceBindingID).Scan(&mayChange); err != nil {
 			return fmt.Errorf("check the folder of an upload: %w", err)
 		}

@@ -35,7 +35,7 @@ func (coordinator *Coordinator) FolderUploadDestinations(ctx context.Context, se
 			JOIN carlina.source_folders AS folder ON folder.source_binding_id = source.source_binding_id AND folder.parent_id IS NULL
 			JOIN carlina.libraries AS library ON library.library_id = source.library_id
 			JOIN carlina.library_memberships AS member ON member.library_id = library.library_id AND member.user_id = $1::uuid
-			WHERE source.kind = 'local_readonly' AND source.state = 'active' AND source.may_change
+			WHERE source.kind = 'local_readonly' AND source.may_change AND `+readableSource+`
 			  AND member.state = 'active' AND member.role IN ('owner', 'manager', 'contributor')
 			ORDER BY library.name, folder.path, folder.folder_id`, session.User.ID)
 		var destination UploadDestination
@@ -73,6 +73,10 @@ func (coordinator *Coordinator) lockFolderUpload(ctx context.Context, tx pgx.Tx,
 	sourceID, found := strings.CutPrefix(input.DestinationID, folderUploadPrefix)
 	if !found || !uuidPattern.MatchString(sourceID) || input.Filename == "" || len(input.Filename) > maximumLocalNameBytes ||
 		strings.Contains(input.Filename, "/") || input.Filename == trashFolder || strings.HasSuffix(input.Filename, partSuffix) {
+		return UploadTarget{}, nil, ErrInvalidInput
+	}
+	// In a folder, only its name says what a file is. A scan would leave this one out.
+	if _, known := imageformat.FromFilename(input.Filename); !known {
 		return UploadTarget{}, nil, ErrInvalidInput
 	}
 	if err := coordinator.repository.validateSession(ctx, tx, session); err != nil {

@@ -48,6 +48,9 @@ const (
 	// readableSource is true while the gallery may read from a source.
 	readableSource = ownedSource + ` AND ` + nextcloudsettings.ConnectedSourceSQL
 
+	// ReadableSourceSQL is the same for other packages.
+	ReadableSourceSQL = readableSource
+
 	// ownedSource: its owner may still add photos to the library, and can sign in.
 	// While their account is switched off, scans and imports wait.
 	ownedSource = `source.state = 'active' AND EXISTS (
