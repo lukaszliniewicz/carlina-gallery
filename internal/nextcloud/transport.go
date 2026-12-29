@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -155,7 +156,7 @@ func belongsToServer(baseURL, candidate *url.URL) bool {
 }
 
 func inFolder(folder, path string) bool {
-	return folder == "" || path == folder || strings.HasPrefix(path, folder+"/") && !strings.Contains(path, "/..")
+	return folder == "" || path == folder || strings.HasPrefix(path, folder+"/") && !slices.Contains(strings.Split(path, "/"), "..")
 }
 
 func minDuration(first, second time.Duration) time.Duration {

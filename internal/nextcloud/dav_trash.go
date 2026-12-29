@@ -403,6 +403,7 @@ func parseDAVTrashListing(document []byte, client *Client, trashRoot *url.URL) (
 		return nil, ErrInvalidResponse
 	}
 	entries := make([]DAVTrashEntry, 0, len(payload.Responses))
+	places := make(map[string]int, len(payload.Responses))
 	for _, item := range payload.Responses {
 		var property davTrashProperty
 		successes := 0
@@ -424,6 +425,14 @@ func parseDAVTrashListing(document []byte, client *Client, trashRoot *url.URL) (
 		}
 		if entry.Unreadable && successes == 1 {
 			entry.FileID, _ = davFileID(property.FileID)
+		}
+		if err == nil {
+			// Of two items at the same address, nobody can tell which one a restore would bring back.
+			if first, twice := places[href]; twice {
+				entry = DAVTrashEntry{Unreadable: true, FileID: entry.FileID}
+				entries[first] = DAVTrashEntry{Unreadable: true, FileID: entries[first].FileID}
+			}
+			places[href] = len(entries)
 		}
 		entries = append(entries, entry)
 	}
