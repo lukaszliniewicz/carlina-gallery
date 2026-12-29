@@ -103,6 +103,13 @@ func TestWhatAProgramUploadsIsInTheLog(t *testing.T) {
 	if known := prepare(); known.Photo != sent.AssetID || known.Address != "" {
 		t.Errorf("a file that is there: %+v, want %s", known, sent.AssetID)
 	}
+
+	// Somebody has put another file in its place, which is not the program's to take away.
+	own := gallery.query(t, `SELECT current_revision_id::text FROM carlina.assets WHERE asset_id = '`+sent.AssetID+`'`)
+	gallery.ReplaceOriginal(t, sent.AssetID, testsupport.Original{Name: "Zielone łąki.png", ObjectKey: "originals/other", SHA256: strings.Repeat("b", 64)})
+	undo("nothing of this can be taken back")
+	log(entry + "possible")
+	testsupport.Exec(t, gallery.pool, `UPDATE carlina.assets SET current_revision_id = $2::uuid WHERE asset_id = $1::uuid`, sent.AssetID, own)
 	undo(`{"changed":1}`)
 	log(entry + "done")
 	if gone := prepare(); gone.Photo != "" || gone.Address == "" {
