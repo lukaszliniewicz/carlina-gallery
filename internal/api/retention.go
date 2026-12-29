@@ -17,7 +17,7 @@ const (
 
 // registerRetentionRoutes exposes only the policy and hold projections. It
 // intentionally has no purge, delete, scheduler, job, or remote side effect.
-func registerRetentionRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerRetentionRoutes(mux *routes, dependencies Dependencies) {
 	policyPath := "/api/v1/libraries/{libraryID}/retention-policy"
 	mux.HandleFunc("GET "+policyPath, func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)

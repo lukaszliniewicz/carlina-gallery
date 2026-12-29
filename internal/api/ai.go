@@ -25,7 +25,7 @@ type AISettings interface {
 // Large enough for the key file of a Google service account.
 const maximumAISettingsBodyBytes = 64 << 10
 
-func registerAISettingsRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerAISettingsRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/admin/settings/ai", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if _, ok := requireAdministrator(writer, request, dependencies); !ok {

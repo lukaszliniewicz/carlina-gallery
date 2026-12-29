@@ -14,7 +14,7 @@ import (
 
 const uploadIdempotencyHeader = "Idempotency-Key"
 
-func registerUploadRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerUploadRoutes(mux *routes, dependencies Dependencies) {
 	concurrency := dependencies.Config.BrowserUploadConcurrency
 	if concurrency < 1 {
 		concurrency = 1

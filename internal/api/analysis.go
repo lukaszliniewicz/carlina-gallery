@@ -13,7 +13,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
 
-func registerAnalysisRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerAnalysisRoutes(mux *routes, dependencies Dependencies) {
 	slots := make(chan struct{}, 8)
 	mux.HandleFunc("POST /api/v1/analysis/{operation}", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)

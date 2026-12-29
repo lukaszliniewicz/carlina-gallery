@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -115,15 +114,16 @@ func (repository *Repository) AuthenticateLocal(ctx context.Context, rawUsername
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
 
-	row := transaction.QueryRow(ctx, `
-		SELECT u.user_id::text, u.username, u.display_name, u.email, u.state, u.system_role,
-			u.auth_revision, u.created_at, u.updated_at, u.disabled_at,
-			c.password_hash, c.failed_attempts, c.locked_until
+	var user User
+	var passwordHash string
+	var failedAttempts int
+	var lockedUntil *time.Time
+	scanErr := transaction.QueryRow(ctx, `
+		SELECT `+userColumns+`, c.password_hash, c.failed_attempts, c.locked_until
 		FROM carlina.users AS u
 		JOIN carlina.local_credentials AS c ON c.user_id = u.user_id
 		WHERE u.username = $1
-		FOR UPDATE OF u, c`, username)
-	user, passwordHash, failedAttempts, lockedUntil, scanErr := scanCredentialUser(row)
+		FOR UPDATE OF u, c`, username).Scan(append(user.columns(), &passwordHash, &failedAttempts, &lockedUntil)...)
 	if errors.Is(scanErr, pgx.ErrNoRows) {
 		_, _ = repository.passwords.Verify(password, repository.dummyHash)
 		return IssuedSession{}, ErrInvalidCredentials
@@ -200,25 +200,9 @@ func (repository *Repository) ResolveSession(ctx context.Context, token string) 
 		return Session{}, ErrUnauthenticated
 	}
 	now := repository.now().UTC()
-	row := repository.pool.QueryRow(ctx, `
-		SELECT s.session_id::text, s.csrf_hash, s.created_at, s.last_seen_at,
-			s.idle_expires_at, s.absolute_expires_at,
-			u.user_id::text, u.username, u.display_name, u.email, u.state, u.system_role,
-			u.auth_revision, u.created_at, u.updated_at, u.disabled_at
-		FROM carlina.sessions AS s
-		JOIN carlina.users AS u ON u.user_id = s.user_id
-		WHERE s.token_hash = $1
-		  AND s.revoked_at IS NULL
-		  AND s.auth_revision = u.auth_revision
-		  AND u.state = 'active'
-		  AND s.idle_expires_at > $2
-		  AND s.absolute_expires_at > $2`, hashSecret(token), now)
-	session, err := scanSession(row)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Session{}, ErrUnauthenticated
-	}
+	session, err := repository.resolve(ctx, "browser", token, now)
 	if err != nil {
-		return Session{}, fmt.Errorf("resolve browser session: %w", err)
+		return Session{}, err
 	}
 	if now.Sub(session.LastSeenAt) < sessionTouchInterval {
 		return session, nil
@@ -240,6 +224,39 @@ func (repository *Repository) ResolveSession(ctx context.Context, token string) 
 			return Session{}, ErrUnauthenticated
 		}
 		return Session{}, fmt.Errorf("refresh browser session: %w", err)
+	}
+	return session, nil
+}
+
+// resolve finds the live session of a browser or of a program.
+func (repository *Repository) resolve(ctx context.Context, kind, secret string, now time.Time) (Session, error) {
+	var session Session
+	var program Program
+	var name *string
+	err := repository.pool.QueryRow(ctx, `
+		SELECT s.session_id::text, s.csrf_hash, s.created_at, s.last_seen_at, s.idle_expires_at, s.absolute_expires_at,
+			p.name, p.scopes, `+userColumns+`
+		FROM carlina.sessions AS s
+		JOIN carlina.users AS u ON u.user_id = s.user_id
+		LEFT JOIN carlina.programs AS p ON p.session_id = s.session_id
+		WHERE s.token_hash = $1 AND s.kind = $2
+		  AND s.revoked_at IS NULL
+		  AND s.auth_revision = u.auth_revision
+		  AND u.state = 'active'
+		  AND s.idle_expires_at > $3
+		  AND s.absolute_expires_at > $3
+		  AND (s.kind = 'browser' OR `+mayConnectPrograms+`)`, hashSecret(secret), kind, now).
+		Scan(append([]any{&session.ID, &session.CSRFHash, &session.CreatedAt, &session.LastSeenAt, &session.IdleExpiresAt,
+			&session.AbsoluteExpiresAt, &name, &program.Scopes}, session.User.columns()...)...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Session{}, ErrUnauthenticated
+	}
+	if err != nil {
+		return Session{}, fmt.Errorf("resolve the session of a %s: %w", kind, err)
+	}
+	if kind == "program" {
+		program.ID, program.Name = session.ID, *name
+		session.Program = &program
 	}
 	return session, nil
 }
@@ -328,10 +345,7 @@ func (repository *Repository) ListUsers(ctx context.Context, actorUserID string)
 		return nil, err
 	}
 	rows, err := transaction.Query(ctx, `
-		SELECT user_id::text, username, display_name, email, state, system_role, auth_revision,
-			created_at, updated_at, disabled_at
-		FROM carlina.users
-		ORDER BY created_at, user_id`)
+		SELECT `+userColumns+` FROM carlina.users AS u ORDER BY u.created_at, u.user_id`)
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}
@@ -521,87 +535,22 @@ type rowScanner interface {
 	Scan(...any) error
 }
 
+// The columns of a User u, in the order of User.columns.
+const (
+	mayConnectPrograms = `(u.programs OR u.system_role = 'admin')`
+	userColumns        = `u.user_id::text, u.username, u.display_name, u.email, u.state, u.system_role, ` + mayConnectPrograms + `,
+		u.auth_revision, u.created_at, u.updated_at, u.disabled_at`
+)
+
+func (user *User) columns() []any {
+	return []any{&user.ID, &user.Username, &user.DisplayName, &user.Email, &user.State, &user.SystemRole, &user.Programs,
+		&user.AuthRevision, &user.CreatedAt, &user.UpdatedAt, &user.DisabledAt}
+}
+
 func scanUser(row rowScanner) (User, error) {
 	var user User
-	var username, email pgtype.Text
-	var disabledAt pgtype.Timestamptz
-	err := row.Scan(&user.ID, &username, &user.DisplayName, &email, &user.State, &user.SystemRole,
-		&user.AuthRevision, &user.CreatedAt, &user.UpdatedAt, &disabledAt)
-	if err != nil {
-		return User{}, err
-	}
-	if username.Valid {
-		value := username.String
-		user.Username = &value
-	}
-	if email.Valid {
-		value := email.String
-		user.Email = &value
-	}
-	if disabledAt.Valid {
-		value := disabledAt.Time
-		user.DisabledAt = &value
-	}
-	return user, nil
-}
-
-func scanCredentialUser(row rowScanner) (User, string, int, *time.Time, error) {
-	var user User
-	var username, email pgtype.Text
-	var disabledAt, lockedUntil pgtype.Timestamptz
-	var passwordHash string
-	var failedAttempts int
-	err := row.Scan(&user.ID, &username, &user.DisplayName, &email, &user.State, &user.SystemRole,
-		&user.AuthRevision, &user.CreatedAt, &user.UpdatedAt, &disabledAt,
-		&passwordHash, &failedAttempts, &lockedUntil)
-	if err != nil {
-		return User{}, "", 0, nil, err
-	}
-	if username.Valid {
-		value := username.String
-		user.Username = &value
-	}
-	if email.Valid {
-		value := email.String
-		user.Email = &value
-	}
-	if disabledAt.Valid {
-		value := disabledAt.Time
-		user.DisabledAt = &value
-	}
-	var locked *time.Time
-	if lockedUntil.Valid {
-		value := lockedUntil.Time
-		locked = &value
-	}
-	return user, passwordHash, failedAttempts, locked, nil
-}
-
-func scanSession(row rowScanner) (Session, error) {
-	var session Session
-	var username, email pgtype.Text
-	var disabledAt pgtype.Timestamptz
-	err := row.Scan(&session.ID, &session.CSRFHash, &session.CreatedAt, &session.LastSeenAt,
-		&session.IdleExpiresAt, &session.AbsoluteExpiresAt,
-		&session.User.ID, &username, &session.User.DisplayName, &email, &session.User.State,
-		&session.User.SystemRole, &session.User.AuthRevision, &session.User.CreatedAt,
-		&session.User.UpdatedAt, &disabledAt)
-	if err != nil {
-		return Session{}, err
-	}
-	if username.Valid {
-		value := username.String
-		session.User.Username = &value
-	}
-	if email.Valid {
-		value := email.String
-		session.User.Email = &value
-	}
-	if disabledAt.Valid {
-		value := disabledAt.Time
-		session.User.DisabledAt = &value
-	}
-	return session, nil
+	err := row.Scan(user.columns()...)
+	return user, err
 }
 
 func insertLocalUser(ctx context.Context, transaction pgx.Tx, username, displayName, email, role, passwordHash string) (User, error) {
@@ -609,15 +558,12 @@ func insertLocalUser(ctx context.Context, transaction pgx.Tx, username, displayN
 		WITH inserted AS (
 			INSERT INTO carlina.users (username, display_name, email, system_role)
 			VALUES ($1, $2, NULLIF($3, ''), $4)
-			RETURNING user_id, username, display_name, email, state, system_role, auth_revision,
-				created_at, updated_at, disabled_at
+			RETURNING *
 		), credential AS (
 			INSERT INTO carlina.local_credentials (user_id, password_hash)
 			SELECT user_id, $5 FROM inserted
 		)
-		SELECT user_id::text, username, display_name, email, state, system_role, auth_revision,
-			created_at, updated_at, disabled_at
-		FROM inserted`, username, displayName, email, role, passwordHash)
+		SELECT `+userColumns+` FROM inserted AS u`, username, displayName, email, role, passwordHash)
 	user, err := scanUser(row)
 	if err != nil {
 		var postgresError *pgconn.PgError

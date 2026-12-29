@@ -27,7 +27,7 @@ func (firstAdministratorRequest) GoString() string { return "api.firstAdministra
 
 // registerSetupRoutes serves a new gallery, before anybody can sign in. Both
 // routes are open to everyone, and creating the administrator works only once.
-func registerSetupRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerSetupRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/setup", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if dependencies.FirstAdministrator == nil {

@@ -38,12 +38,14 @@ const (
 
 // User is the non-secret projection of one Carlina principal.
 type User struct {
-	ID           string     `json:"id"`
-	Username     *string    `json:"username,omitempty"`
-	DisplayName  string     `json:"display_name"`
-	Email        *string    `json:"email,omitempty"`
-	State        string     `json:"state"`
-	SystemRole   string     `json:"system_role"`
+	ID          string  `json:"id"`
+	Username    *string `json:"username,omitempty"`
+	DisplayName string  `json:"display_name"`
+	Email       *string `json:"email,omitempty"`
+	State       string  `json:"state"`
+	SystemRole  string  `json:"system_role"`
+	// Programs says whether this person may connect programs.
+	Programs     bool       `json:"programs"`
 	AuthRevision int64      `json:"-"`
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`
@@ -119,11 +121,13 @@ type OnboardingService interface {
 	CreateInitialLibrary(context.Context, Session, CreateInitialLibraryInput, string) (OnboardingLibraryResult, error)
 }
 
-// Session is a validated browser session. CSRFHash is kept server-side and is
-// intentionally excluded from JSON responses.
+// Session is a validated session of a browser or of a program. CSRFHash is kept
+// server-side and is intentionally excluded from JSON responses.
 type Session struct {
-	ID                string    `json:"id"`
-	User              User      `json:"user"`
+	ID   string `json:"id"`
+	User User   `json:"user"`
+	// Program has the name and the scopes, and is nil for a browser.
+	Program           *Program  `json:"-"`
 	CSRFHash          string    `json:"-"`
 	CreatedAt         time.Time `json:"created_at"`
 	LastSeenAt        time.Time `json:"last_seen_at"`
@@ -167,6 +171,7 @@ type SessionPolicy struct {
 // implements this interface against PostgreSQL.
 type Service interface {
 	Accounts
+	Programs
 	AuthenticateLocal(context.Context, string, []byte, string, string) (IssuedSession, error)
 	ResolveSession(context.Context, string) (Session, error)
 	RefreshCSRF(context.Context, Session) (string, error)

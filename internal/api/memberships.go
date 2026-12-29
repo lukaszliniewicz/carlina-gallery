@@ -11,7 +11,7 @@ type membershipRequest struct {
 	LocationPrecision identity.LocationPrecision `json:"location_precision"`
 }
 
-func registerMembershipAdministrationRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerMembershipAdministrationRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/admin/libraries", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		session, ok := requireAdministrator(writer, request, dependencies)

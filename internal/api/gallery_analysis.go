@@ -6,7 +6,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 )
 
-func registerGalleryAnalysisRoute(mux *http.ServeMux, dependencies Dependencies) {
+func registerGalleryAnalysisRoute(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/gallery/assets/{assetID}/analysis", func(w http.ResponseWriter, r *http.Request) {
 		noStore(w)
 		session, ok := requireSession(w, r, dependencies)

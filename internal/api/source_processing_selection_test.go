@@ -43,8 +43,7 @@ func (stub *stubProcessingSelectionService) ActivateProcessingSelection(_ contex
 	return source.ProcessingSelectionActivationResult{}, stub.err
 }
 func processingSelectionTestHandler(service source.Service) http.Handler {
-	mux := http.NewServeMux()
-	registerSourceProcessingSelectionRoutes(mux, Dependencies{Config: config.Config{Environment: "test"}, Identity: authenticatedStub(identity.SystemRoleUser), Sources: service, Now: func() time.Time { return authTestNow }})
+	mux := New(Dependencies{Config: config.Config{Environment: "test"}, Identity: authenticatedStub(identity.SystemRoleUser), Sources: service, Now: func() time.Time { return authTestNow }})
 	return mux
 }
 

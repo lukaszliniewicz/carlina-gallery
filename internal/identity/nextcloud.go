@@ -1303,8 +1303,7 @@ func scanConnectorAccount(row rowScanner) (ConnectorAccount, error) {
 
 func loadUserForSession(ctx context.Context, transaction pgx.Tx, sessionID, userID string, now time.Time) (User, error) {
 	row := transaction.QueryRow(ctx, `
-		SELECT u.user_id::text, u.username, u.display_name, u.email, u.state, u.system_role,
-			u.auth_revision, u.created_at, u.updated_at, u.disabled_at
+		SELECT `+userColumns+`
 		FROM carlina.users AS u
 		JOIN carlina.sessions AS s ON s.user_id = u.user_id
 		WHERE s.session_id = $1::uuid AND u.user_id = $2::uuid
@@ -1323,9 +1322,8 @@ func loadUserForSession(ctx context.Context, transaction pgx.Tx, sessionID, user
 
 func loadActiveUser(ctx context.Context, transaction pgx.Tx, userID string) (User, error) {
 	row := transaction.QueryRow(ctx, `
-		SELECT user_id::text, username, display_name, email, state, system_role,
-			auth_revision, created_at, updated_at, disabled_at
-		FROM carlina.users WHERE user_id = $1::uuid AND state = 'active' FOR SHARE`, userID)
+		SELECT `+userColumns+`
+		FROM carlina.users AS u WHERE u.user_id = $1::uuid AND u.state = 'active' FOR SHARE`, userID)
 	user, err := scanUser(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrUnauthenticated

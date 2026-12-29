@@ -8,7 +8,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
 
-func registerTimeZoneRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerTimeZoneRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/libraries/{libraryID}/time-zone", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		session, ok := requireSession(writer, request, dependencies)

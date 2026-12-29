@@ -20,7 +20,7 @@ type nextcloudPollRequest struct {
 	BrowserSecret string `json:"browser_secret"`
 }
 
-func registerNextcloudRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerNextcloudRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/connectors", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if !requireNextcloudService(writer, request, dependencies) {

@@ -18,7 +18,7 @@ const maximumManagedPurgeCommandBodyBytes = 2048
 // irreversible managed-original deletion. Confirmation and execution remain
 // separate service operations; this layer never sees a worker plan or store
 // witness.
-func registerManagedPurgeRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerManagedPurgeRoutes(mux *routes, dependencies Dependencies) {
 	confirmationPath := "/api/v1/gallery/assets/{assetID}/managed-purge/confirmations"
 	mux.HandleFunc("POST "+confirmationPath, func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)

@@ -49,8 +49,7 @@ func TestGalleryAnalysisRouteSessionValidationAndPrivacy(t *testing.T) {
 			if test.available {
 				d.Analysis = service
 			}
-			mux := http.NewServeMux()
-			registerGalleryAnalysisRoute(mux, d)
+			mux := New(d)
 			req := httptest.NewRequest(http.MethodGet, path+test.query, nil)
 			if test.authenticated {
 				req = authenticatedRequest(http.MethodGet, path+test.query, "", false)

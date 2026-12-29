@@ -16,6 +16,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
 func TestParseSingleByteRange(t *testing.T) {
@@ -379,6 +380,38 @@ func TestGalleryDeliveryRejectsMalformedRangeWithoutInventingLength(t *testing.T
 	}
 }
 
+// Somebody goes on with a download that has broken off. If the photo has another
+// file by then, the end of that does not fit to the beginning of the old one.
+func TestTheRestOfAnOriginalOnlyFitsToTheSameFile(t *testing.T) {
+	t.Parallel()
+	const present = `"sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`
+	for name, test := range map[string]struct {
+		begun, rest string
+		status      int
+		body        string
+	}{
+		"the same file":              {present, "bytes=6-", http.StatusPartialContent, "6789"},
+		"another file":               {`"sha256-bbbb"`, "bytes=6-", http.StatusOK, "0123456789"},
+		"a shorter file":             {`"sha256-bbbb"`, "bytes=12-", http.StatusOK, "0123456789"},
+		"a weak comparison":          {"W/" + present, "bytes=6-", http.StatusOK, "0123456789"},
+		"only a date":                {"Sat, 26 Dec 2026 10:00:00 GMT", "bytes=6-", http.StatusOK, "0123456789"},
+		"no part, only a comparison": {present, "", http.StatusOK, "0123456789"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gallery := &stubGalleryService{body: []byte("0123456789"), filename: "photo.jpg"}
+			request := authenticatedRequest(http.MethodGet, "/api/v1/gallery/assets/"+authTestUUID(14)+"/original", "", false)
+			request.Header.Set("If-Range", test.begun)
+			request.Header.Set("Range", test.rest)
+			response := httptest.NewRecorder()
+			galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery).ServeHTTP(response, request)
+			if response.Code != test.status || response.Body.String() != test.body ||
+				(response.Header().Get("Content-Range") != "") != (test.status == http.StatusPartialContent) {
+				t.Errorf("status %d, %q, %v", response.Code, response.Body.String(), response.Header())
+			}
+		})
+	}
+}
+
 type stubGalleryService struct {
 	// Methods that a test does not need.
 	catalog.GalleryService
@@ -401,6 +434,9 @@ type stubGalleryService struct {
 }
 
 func (service *stubGalleryService) OpenOriginal(_ context.Context, _, _ string, requested catalog.ByteRange) (catalog.Delivery, error) {
+	if requested.Present && !requested.Suffix && requested.Start >= int64(len(service.body)) {
+		return catalog.Delivery{}, storage.ErrRangeNotSatisfiable
+	}
 	return service.delivery(requested, true), nil
 }
 

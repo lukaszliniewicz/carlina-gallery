@@ -21,7 +21,7 @@ type NextcloudSettings interface {
 	SaveServer(context.Context, settings.Actor, nextcloudsettings.Server) (nextcloudsettings.Server, error)
 }
 
-func registerNextcloudSettingsRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerNextcloudSettingsRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/admin/settings/nextcloud", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if _, ok := requireAdministrator(writer, request, dependencies); !ok {

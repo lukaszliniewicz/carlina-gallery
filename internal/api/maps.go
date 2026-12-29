@@ -16,7 +16,7 @@ type MapSettings interface {
 	SaveMap(context.Context, settings.Actor, mapsettings.Map) error
 }
 
-func registerMapRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerMapRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/maps/config", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if _, ok := requireSession(writer, request, dependencies); !ok {

@@ -13,7 +13,7 @@ import (
 
 const maxOnboardingLibraryBodyBytes = 1024
 
-func registerOnboardingRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerOnboardingRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("POST /api/v1/onboarding/library", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		session, ok := requireAdministrator(writer, request, dependencies)

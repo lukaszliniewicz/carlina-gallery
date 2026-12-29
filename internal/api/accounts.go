@@ -8,7 +8,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
 
-func registerAccountRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerAccountRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("POST /api/v1/account/password", changeAccount(dependencies, false, "change a password",
 		func(ctx context.Context, session identity.Session, request *http.Request, body struct {
 			Present string `json:"present"`

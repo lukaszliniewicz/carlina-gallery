@@ -31,7 +31,7 @@ type createUserRequest struct {
 	Password    string `json:"password"`
 }
 
-func registerIdentityRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerIdentityRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("POST /api/v1/auth/login", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if dependencies.Identity == nil {
@@ -192,7 +192,12 @@ func registerIdentityRoutes(mux *http.ServeMux, dependencies Dependencies) {
 
 }
 
+// resolveOptionalSession asks the database every time, so that a long download can
+// find out that the session has ended.
 func resolveOptionalSession(request *http.Request, dependencies Dependencies) (identity.Session, error) {
+	if key := programKey(request); key != "" {
+		return dependencies.Identity.ResolveKey(request.Context(), key, programClient(request))
+	}
 	cookie, err := request.Cookie(sessionCookieName(dependencies.Config.AuthCookieSecure))
 	if err != nil || cookie.Value == "" {
 		return identity.Session{}, identity.ErrUnauthenticated
@@ -201,6 +206,13 @@ func resolveOptionalSession(request *http.Request, dependencies Dependencies) (i
 }
 
 func requireSession(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) (identity.Session, bool) {
+	if session, ok := request.Context().Value(programSession{}).(identity.Session); ok {
+		return session, true // the gate has just asked
+	}
+	return askForSession(writer, request, dependencies)
+}
+
+func askForSession(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) (identity.Session, bool) {
 	if dependencies.Identity == nil {
 		writeError(writer, request, http.StatusServiceUnavailable, "authentication_unavailable", "authentication is not configured")
 		return identity.Session{}, false
@@ -211,14 +223,19 @@ func requireSession(writer http.ResponseWriter, request *http.Request, dependenc
 		return identity.Session{}, false
 	}
 	if err != nil {
-		dependencies.Logger.Error("resolve browser session", "request_id", requestID(request), "error", err)
+		dependencies.Logger.Error("resolve session", "request_id", requestID(request), "error", err)
 		writeError(writer, request, http.StatusInternalServerError, "session_failed", "the current session could not be loaded")
 		return identity.Session{}, false
 	}
 	return session, true
 }
 
+// requireUnsafeAuthorization is content with a program, because no browser sends its
+// key without being asked. The gate has looked where the request comes from.
 func requireUnsafeAuthorization(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, session identity.Session) bool {
+	if session.Program != nil {
+		return true
+	}
 	if !allowUnsafeRequest(request, dependencies.Config.PublicURL) {
 		writeError(writer, request, http.StatusForbidden, "cross_site_request_blocked", "cross-site requests are not permitted")
 		return false

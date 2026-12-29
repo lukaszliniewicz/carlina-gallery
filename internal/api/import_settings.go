@@ -15,7 +15,7 @@ type ImportSettings interface {
 	SaveLimits(context.Context, settings.Actor, importsettings.Limits) error
 }
 
-func registerImportSettingsRoutes(mux *http.ServeMux, dependencies Dependencies) {
+func registerImportSettingsRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/admin/settings/importing", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if _, ok := requireAdministrator(writer, request, dependencies); !ok {
