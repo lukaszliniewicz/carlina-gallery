@@ -151,6 +151,7 @@ type stubTagsService struct {
 	taxonomyApplyCalls int
 	taxonomyActor      tags.Actor
 	taxonomyInput      tags.TaxonomyInput
+	takenBack          string
 }
 
 func (service *stubTagsService) TaxonomyStatus(_ context.Context, actor tags.Actor, _ string) (tags.TaxonomyStatus, error) {

@@ -36,6 +36,8 @@ func (stub *stubChangeLog) Find(_ context.Context, actor changelog.Actor, id str
 		return changelog.Entry{ID: "photos", About: changelog.Photos}, stub.err
 	case authTestUUID(61):
 		return changelog.Entry{ID: "album", About: changelog.Album}, stub.err
+	case authTestUUID(63):
+		return changelog.Entry{ID: "tag", About: changelog.Tag}, stub.err
 	}
 	return changelog.Entry{}, photolist.ErrNotFound
 }
@@ -53,25 +55,26 @@ func TestTheLogOfPrograms(t *testing.T) {
 		"the list":             {"GET", "/api/v1/changes", "", nil, 200, `{"changes":[{"id":"` + authTestUUID(60) + `","at":"0001-01-01T00:00:00Z","program":{"id":"","name":""},"photos":3,"refused":0,"sample":[],"undo":"possible","about":"photos","change":{"add_tags":["t"]},"names":{"t":"Sea"}}]}`, ""},
 		"photos":               {"POST", photos, "{}", nil, 200, `{"changed":2,"unchanged":0,"refused":[],"refused_total":0,"pending":false}`, "take back photos in " + authTestUUID(1)},
 		"an album":             {"POST", album, "{}", nil, 200, `{"changed":0,"unchanged":0,"refused":[],"refused_total":0,"pending":false}`, `take back album with "PROGRAM"`},
+		"a tag":                {"POST", "/api/v1/changes/" + authTestUUID(63) + undo, "{}", nil, 200, `{"changed":0,"unchanged":0,"refused":[],"refused_total":0,"pending":false}`, "tag"},
 		"somebody else":        {"POST", "/api/v1/changes/" + authTestUUID(62) + undo, "{}", nil, 404, `"not_found"`, ""},
 		"changed since":        {"POST", photos, "{}", changelog.ErrChangedSince, 409, `"changed_since"`, ""},
 		"a key that has ended": {"POST", album, "{}", changelog.ErrEnded, 401, `"authentication_required"`, ""},
 		"more than nothing":    {"POST", photos, `{"photos":[]}`, nil, 400, `"invalid_json"`, ""},
 	} {
 		for _, program := range []string{"", authTestUUID(1)} {
-			log, albums, changes := &stubChangeLog{err: test.err}, &stubAlbums{}, &stubPhotoChanges{}
+			log, albums, changes, tags := &stubChangeLog{err: test.err}, &stubAlbums{}, &stubPhotoChanges{}, &stubTagsService{}
 			request := authenticatedRequest(test.method, test.address, test.body, true)
 			if program != "" {
 				request = programRequest(test.method, test.address, test.body)
 			}
 			response := httptest.NewRecorder()
-			New(Dependencies{Identity: programStub(identity.SystemRoleAdmin, identity.ScopeOrganise), ChangeLog: log, Albums: albums, PhotoChanges: changes,
+			New(Dependencies{Identity: programStub(identity.SystemRoleAdmin, identity.ScopeOrganise), ChangeLog: log, Albums: albums, PhotoChanges: changes, Tags: tags,
 				Logger: slog.New(slog.DiscardHandler)}).ServeHTTP(response, request)
 			if response.Code != test.status || !strings.Contains(response.Body.String(), test.answer) {
 				t.Errorf("%s: status %d, %s", name, response.Code, response.Body)
 			}
-			if last := strings.ReplaceAll(test.last, "PROGRAM", program); albums.last+changes.last != last {
-				t.Errorf("%s: %q, want %q", name, albums.last+changes.last, last)
+			if last := strings.ReplaceAll(test.last, "PROGRAM", program); albums.last+changes.last+tags.takenBack != last {
+				t.Errorf("%s: %q, want %q", name, albums.last+changes.last+tags.takenBack, last)
 			}
 			if test.status != http.StatusBadRequest && log.asked != (changelog.Actor{UserID: authTestUUID(4), ProgramID: program}) {
 				t.Errorf("%s: %+v has asked", name, log.asked)

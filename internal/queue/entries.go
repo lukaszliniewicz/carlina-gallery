@@ -414,10 +414,10 @@ func (service *Service) Results(ctx context.Context, userID, id, state, after st
 // are its results.
 func (results *Results) describe(ctx context.Context, transaction pgx.Tx, entry string, ids []string) error {
 	rows, _ := transaction.Query(ctx, `
-		WITH tag AS MATERIALIZED (SELECT node_id, label FROM carlina.active_tags)
+		WITH tag AS MATERIALIZED (SELECT node_id, counts_as, label FROM carlina.active_tags)
 		SELECT DISTINCT ON (seen.asset_id, seen.detail) seen.asset_id::text, seen.detail, seen.text, seen.proposed,
-			ARRAY(SELECT tag.node_id::text FROM tag WHERE tag.node_id = ANY(seen.tag_ids) ORDER BY tag.label, tag.node_id),
-			ARRAY(SELECT tag.label FROM tag WHERE tag.node_id = ANY(seen.tag_ids) ORDER BY tag.label, tag.node_id)
+			ARRAY(SELECT tag.counts_as::text FROM tag WHERE tag.node_id = ANY(seen.tag_ids) GROUP BY tag.label, tag.counts_as ORDER BY tag.label, tag.counts_as),
+			ARRAY(SELECT tag.label FROM tag WHERE tag.node_id = ANY(seen.tag_ids) GROUP BY tag.label, tag.counts_as ORDER BY tag.label, tag.counts_as)
 		FROM carlina.photo_descriptions AS seen
 		JOIN carlina.queue_entries AS entry ON entry.entry_id = $1::uuid AND seen.detail = ANY(entry.details)
 		WHERE seen.asset_id = ANY($2::uuid[]) AND (seen.entry_id = entry.entry_id OR seen.shown)

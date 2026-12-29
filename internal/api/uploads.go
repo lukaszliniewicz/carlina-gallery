@@ -117,6 +117,19 @@ func registerUploadRoutes(mux *routes, dependencies Dependencies) {
 		writeJSON(writer, http.StatusAccepted, status)
 	})
 
+	mux.HandleFunc("POST /api/v1/uploads/known", func(writer http.ResponseWriter, request *http.Request) {
+		var body struct {
+			Library string   `json:"library"`
+			SHA256  []string `json:"sha256"`
+		}
+		session, ok := readAboutPhotos(writer, request, dependencies, &body)
+		if !ok {
+			return
+		}
+		photos, err := dependencies.Photos.Files(request.Context(), session.User.ID, body.Library, body.SHA256)
+		writeAboutPhotos(writer, request, dependencies, map[string]any{"photos": photos}, err)
+	})
+
 	mux.HandleFunc("GET /api/v1/uploads/{uploadID}", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if request.URL.RawQuery != "" {

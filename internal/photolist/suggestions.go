@@ -308,7 +308,7 @@ func (search *search) things(ctx context.Context, condition, sql string, argumen
 // tags that it has. The keywords of files are only on their photos.
 func (search *search) tags(ctx context.Context) ([]thing, error) {
 	rows, _ := search.transaction.Query(ctx, `
-		SELECT array_agg(tag_id::text ORDER BY from_file, tag_id), (array_agg(name ORDER BY from_file, tag_id))[1], NOT bool_and(from_file)
+		SELECT array_agg(tag_id::text ORDER BY from_file, deprecated, tag_id), (array_agg(name ORDER BY from_file, deprecated, tag_id))[1], NOT bool_and(from_file)
 		FROM `+phototags.NamesSQL+` AS tag WHERE library_id = ANY($1::uuid[]) GROUP BY called ORDER BY called`, search.libraries())
 	var things []thing
 	var ids []string

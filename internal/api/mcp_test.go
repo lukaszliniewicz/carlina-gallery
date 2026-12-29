@@ -25,9 +25,11 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
 )
 
 // injected is the name of a photo that wants to speak to the model itself.
@@ -89,8 +91,9 @@ func mcpDependencies(scopes ...identity.Scope) Dependencies {
 	person := programStub(identity.SystemRoleUser, scopes...)
 	person.memberships = []identity.Membership{{LibraryID: "l", Role: identity.MembershipRoleOwner}}
 	return Dependencies{Identity: person, Photos: &wholeLists{}, Albums: &stubAlbums{}, Gallery: &wholeGallery{},
-		PhotoChanges: &stubPhotoChanges{id: "c"}, ChangeLog: &stubChangeLog{}, Queue: &stubQueue{}, AISettings: &stubAISettings{}, Consents: &stubConsents{},
-		Logger: slog.New(slog.DiscardHandler), Config: config.Config{PublicURL: "https://photos.example.com"}}
+		PhotoChanges: &stubPhotoChanges{id: "c"}, ChangeLog: &stubChangeLog{}, Queue: &stubQueue{}, Tags: &stubTagsService{taxonomy: someTags(), taxonomyApply: someTags()}, AISettings: &stubAISettings{}, Consents: &stubConsents{},
+		Uploads: &stubUploadService{destinations: []upload.Destination{{Library: "l"}}}, ImportSettings: &stubImportSettings{limits: importsettings.Limits{LargestFileBytes: 1024}},
+		Logger: slog.New(slog.DiscardHandler), Config: config.Config{PublicURL: "https://photos.example.com", BrowserUploadConcurrency: 3}}
 }
 
 // withKey sends a key with every request, as clients do that have it in a header.
@@ -148,7 +151,8 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 		scopes []identity.Scope
 		tools  []string
 	}{
-		{[]identity.Scope{identity.ScopeTagList}, nil},
+		{[]identity.Scope{identity.ScopeAdmin}, nil},
+		{[]identity.Scope{identity.ScopeTagList}, []string{"change_tag_list", "undo_change"}},
 		{[]identity.Scope{identity.ScopeDescribe}, []string{"keep_photos", "next_photos", "queue_status", "submit_results"}},
 		{[]identity.Scope{identity.ScopeQueue}, []string{"change_queue", "queue_photos", "queue_status"}},
 		{[]identity.Scope{identity.ScopeView}, []string{"find_photos", "get_photos", "look_up", "sum_up_photos"}},
@@ -156,7 +160,7 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 		{[]identity.Scope{identity.ScopeOriginals, identity.ScopeAdmin}, []string{"download_photos"}},
 		{[]identity.Scope{identity.ScopeOrganise}, []string{"change_album", "change_photos", "undo_change"}},
 		{[]identity.Scope{identity.ScopeCorrect}, []string{"change_photos", "undo_change"}},
-		{[]identity.Scope{identity.ScopeFiles}, []string{"change_photos", "undo_change"}},
+		{[]identity.Scope{identity.ScopeFiles}, []string{"change_photos", "prepare_upload", "undo_change"}},
 		{identity.Scopes, slices.Sorted(maps.Keys(tools))},
 	} {
 		session := connect(t, New(mcpDependencies(test.scopes...)), authTestKey)
@@ -169,8 +173,8 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 			names = append(names, tool.Name)
 			kind := changes
 			switch tool.Name {
-			case "change_album", "change_photos", "undo_change", "queue_photos", "change_queue":
-			case "next_photos": // who calls it twice gets twice as many
+			case "change_album", "change_photos", "undo_change", "queue_photos", "change_queue", "change_tag_list":
+			case "next_photos", "prepare_upload": // who calls it twice gets twice as many
 				kind = works
 			case "submit_results", "keep_photos":
 				kind = worksAgain
@@ -245,6 +249,22 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 			func() ([]mcp.Content, error) { return editAlbum(visit, albumInput{Album: "a", Photos: photo}) },
 			func() ([]mcp.Content, error) { return editAlbum(visit, albumInput{Album: "a", Delete: true}) },
 		},
+		"change_tag_list": {
+			func() ([]mcp.Content, error) { return changeTagList(visit, tagListInput{Library: "l"}) },
+			func() ([]mcp.Content, error) {
+				return changeTagList(visit, tagListInput{Library: "l", Changes: []tagChange{{Tag: "Żaba", Hidden: new(false)}}})
+			},
+		},
+		"prepare_upload": {
+			func() ([]mcp.Content, error) {
+				return prepareUpload(visit, uploadInput{Files: []uploadFile{{Name: "a.jpg", SHA256: strings.Repeat("a", 64)}}})
+			},
+			// The program sends the files itself.
+			func() ([]mcp.Content, error) {
+				asked["POST /api/v1/uploads"], asked["GET /api/v1/uploads/{uploadID}"] = true, true
+				return nil, nil
+			},
+		},
 		"next_photos":    {func() ([]mcp.Content, error) { return nextPhotos(visit, nextInput{Model: "m"}) }},
 		"submit_results": {func() ([]mcp.Content, error) { return submitResults(visit, submitInput{Claim: "c"}) }},
 		"keep_photos":    {func() ([]mcp.Content, error) { return keepPhotos(visit, keepInput{Claim: "c"}) }},
@@ -318,6 +338,7 @@ func TestWhatToolsAnswer(t *testing.T) {
 		"the latest changes":              {"undo_change", map[string]any{}, `"about":"photos","change":{"add_tags":["t"]},"names":{"t":"Sea"},"photos":3,"undo":"possible"}`, false},
 		"a change taken back":             {"undo_change", map[string]any{"change": authTestUUID(60)}, `{"changed":2}`, false},
 		"a change of an album taken back": {"undo_change", map[string]any{"change": authTestUUID(61)}, "This has been taken back.", false},
+		"a change of a tag taken back":    {"undo_change", map[string]any{"change": authTestUUID(63)}, "This has been taken back.", false},
 		"a change of somebody else":       {"undo_change", map[string]any{"change": authTestUUID(62)}, "this is gone, or you may not see it", true},
 		"a new album":                     {"change_album", map[string]any{"name": "Trees", "selection": map[string]any{"tag": "t"}}, `"name":"Holiday"`, false},
 		"a big picture":                   {"view_photos", map[string]any{"photos": []string{one, two, one}, "size": "large"}, "up to 2 large ones", true},

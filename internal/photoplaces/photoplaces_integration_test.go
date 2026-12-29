@@ -98,6 +98,18 @@ func TestWhereAPhotoIsOnTheMap(t *testing.T) {
 	say(new("SRID=4326;POINT(151.2 -33.9)"), "exact")
 	is("far away from every town", "manual exact 151.2 -33.9 nowhere")
 
+	// Two photos at the same place, of which others may only know the region of one.
+	first := photo
+	say(new("SRID=4326;POINT(19.5 50.1)"), "exact")
+	photo = gallery.AddPhoto(t, testsupport.Original{})
+	say(new("SRID=4326;POINT(19.5 50.1)"), "coarse")
+	testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return photoplaces.Refresh(ctx, tx, []string{first.AssetID, photo.AssetID})
+	})
+	is("rounded, together with another,", "manual coarse 19.5 50.1 Region")
+	photo = first
+	is("together with a rounded one,", "manual exact 19.5 50.1 Other town")
+
 	for _, statement := range []string{
 		`UPDATE carlina.asset_revision_location_facts SET source_revision = 'rewritten-v1'`,
 		`UPDATE carlina.asset_location_authority_revisions SET release_policy = 'hidden'`,

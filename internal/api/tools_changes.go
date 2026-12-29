@@ -77,7 +77,7 @@ func undoChange(visit *visit, input undoInput) ([]mcp.Content, error) {
 	if err := visit.ask(http.MethodPost, "/api/v1/changes/"+url.PathEscape(input.Change)+"/undo", struct{}{}, &result); err != nil {
 		return nil, err
 	}
-	if result.Changed+result.Unchanged == 0 { // it was about an album
+	if result.Changed+result.Unchanged == 0 { // it was about an album or a tag
 		return []mcp.Content{&mcp.TextContent{Text: "This has been taken back."}}, nil
 	}
 	return data(outcomeOf(result))
