@@ -492,12 +492,20 @@ type settingsInput struct {
 func changeSettings(visit *visit, input settingsInput) ([]mcp.Content, error) {
 	const settings = "/api/v1/admin/settings/"
 	done := []string{}
+	stopped := func(name string, err error) error {
+		if len(done) > 0 {
+			return fmt.Errorf("%s: %w. This is done: %s", name, err, strings.Join(done, ", "))
+		}
+		return fmt.Errorf("%s: %w. Nothing has changed", name, err)
+	}
 	change := func(name, method, address string, body any) error {
 		if _, err := visit.fetch(method, settings+address, body); err != nil {
-			if len(done) > 0 {
-				return fmt.Errorf("%s: %w. This is done: %s", name, err, strings.Join(done, ", "))
+			var refused refusal
+			if errors.As(err, &refused) && refused.status < http.StatusInternalServerError {
+				return stopped(name, err)
 			}
-			return fmt.Errorf("%s: %w. Nothing has changed", name, err)
+			return fmt.Errorf("%s: %w. It may have changed all the same, which check_setup shows. What comes before it is done: %s",
+				name, err, cmp.Or(strings.Join(done, ", "), "nothing"))
 		}
 		done = append(done, name)
 		return nil
@@ -533,7 +541,7 @@ func changeSettings(visit *visit, input settingsInput) ([]mcp.Content, error) {
 	if input.LargestFileMB != nil || input.TemporarySpaceMB != nil || input.RescanMinutes != nil || input.Pace != "" {
 		var limits importsettings.Limits
 		if err := visit.ask(http.MethodGet, settings+"importing", nil, &limits); err != nil {
-			return nil, err
+			return nil, stopped("importing", err)
 		}
 		if input.LargestFileMB != nil {
 			limits.LargestFileBytes = megabytes(*input.LargestFileMB)
@@ -552,7 +560,7 @@ func changeSettings(visit *visit, input settingsInput) ([]mcp.Content, error) {
 	if input.PreviewFormat != "" || input.PreviewQuality != "" || input.LargeInAdvance != nil {
 		var chosen previews.Status
 		if err := visit.ask(http.MethodGet, settings+"previews", nil, &chosen); err != nil {
-			return nil, err
+			return nil, stopped("previews", err)
 		}
 		if err := change("previews", http.MethodPut, "previews", map[string]any{
 			"format": cmp.Or(input.PreviewFormat, chosen.Format), "quality": cmp.Or(input.PreviewQuality, chosen.Quality),

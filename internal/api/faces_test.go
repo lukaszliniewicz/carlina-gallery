@@ -21,6 +21,7 @@ type stubFaces struct {
 	actor  settings.Actor
 	status faces.Status
 	err    error
+	topUp  error
 }
 
 func (stub *stubFaces) call(name string, actor settings.Actor) error {
@@ -52,7 +53,7 @@ func (stub *stubFaces) DeleteAll(_ context.Context, actor settings.Actor) error 
 
 func (stub *stubFaces) TopUp(context.Context) (bool, error) {
 	stub.calls = append(stub.calls, "top up")
-	return false, nil
+	return false, stub.topUp
 }
 
 func faceHandler(role string, stub *stubFaces, log io.Writer) http.Handler {

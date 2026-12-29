@@ -67,7 +67,7 @@ func TestAProgramSetsUpTheGalleryWithTools(t *testing.T) {
 			`"preview_format":"jxl","preview_quality":"balanced","large_previews_in_advance":false,"faces"`,
 			`UPDATE carlina.settings SET value = value || '{"round":8}' WHERE topic = 'previews'`},
 		{"change_settings", object{"faces": true}, `"faces":false`, `"faces":true`, `UPDATE carlina.settings SET value = '{"enabled":false}' WHERE topic = 'faces'`},
-		{"change_settings", object{"map_style": "https://maps.example.com/a.json?key=hidden"}, `"map_style":""`, `"map_style":"https://maps.example.com/a.json?..."`,
+		{"change_settings", object{"map_style": "https://maps.example.com/a.json?key=hidden"}, `"map_style":""`, `"map_style":"https://maps.example.com/..."`,
 			`UPDATE carlina.settings SET value = '{"style_url":"/map.json"}' WHERE topic = 'map'`},
 		{"change_settings", object{"nextcloud": "https://cloud.example.com"}, `"nextcloud":""`, `"nextcloud":"https://cloud.example.com"`,
 			`UPDATE carlina.settings SET value = '{"url":"https://other.example.com","own_network":false}' WHERE topic = 'nextcloud'`},

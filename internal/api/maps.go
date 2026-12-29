@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
@@ -63,11 +64,23 @@ func writeMap(writer http.ResponseWriter, request *http.Request, dependencies De
 		writeMapUnavailable(writer, request, dependencies, err)
 		return
 	}
-	if address, key, _ := strings.Cut(chosen.StyleURL, "?"); session.Program != nil && key != "" {
-		// Services for maps have their keys here, and programs see none.
-		chosen.StyleURL = address + "?..."
+	if session.Program != nil {
+		chosen.StyleURL = withoutKey(chosen.StyleURL)
 	}
 	writeJSON(writer, http.StatusOK, chosen)
+}
+
+// withoutKey says only whose map it is. Services for maps have their keys in such an
+// address, some of them in its path, and programs see none.
+func withoutKey(address string) string {
+	style, err := url.Parse(address)
+	switch {
+	case err != nil:
+		return "..."
+	case style.Host != "":
+		return style.Scheme + "://" + style.Host + "/..."
+	}
+	return style.Path // on this server
 }
 
 func writeMapUnavailable(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, err error) {

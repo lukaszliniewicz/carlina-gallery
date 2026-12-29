@@ -100,7 +100,7 @@ func mcpDependencies(scopes ...identity.Scope) Dependencies {
 	person.memberships = []identity.Membership{{LibraryID: "l", Role: identity.MembershipRoleOwner}}
 	pictures := &stubPreviews{status: previews.Status{PreviewEncoding: media.PreviewEncoding{Format: media.PreviewJPEG, Quality: media.QualityBalanced}, Photos: 9}}
 	return Dependencies{
-		MapSettings: &stubMapSettings{chosen: mapsettings.Map{StyleURL: "https://maps.example.com/style.json?key=secret-key"}}, FaceSettings: &stubFaces{}, PreviewSettings: pictures,
+		MapSettings: &stubMapSettings{chosen: mapsettings.Map{StyleURL: "https://maps.example.com/secret-path/style.json?key=secret-key"}}, FaceSettings: &stubFaces{}, PreviewSettings: pictures,
 		NextcloudSettings: &stubNextcloudSettings{server: nextcloudsettings.Server{URL: "https://photos.example.com/cloud"}}, LibrarySearch: &stubLibrarySearch{}, TimeZones: stubTimeZones{},
 		Admin: &stubAdministration{directories: []identity.LibraryDirectory{{LibraryID: authTestUUID(8), Name: "Photos", Members: []identity.LibraryMember{
 			{UserID: authTestUUID(4), Role: identity.MembershipRoleOwner, LocationPrecision: identity.LocationExact}}}}},

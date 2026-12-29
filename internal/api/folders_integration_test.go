@@ -78,6 +78,7 @@ func TestAProgramLooksAfterTheFoldersWithTools(t *testing.T) {
 	rules, names := []object{{"action": "exclude", "matcher": "prefix", "pattern": "/Garage"}}, []string{"screen*"}
 	check("change_folder", object{"rules": rules, "names": names, "try": []string{"/2024/sea.jpg", "/Phone/Screenshots/two.png"}},
 		`"/2024/sea.jpg":"include (no rule fits)"`, `"/Phone/Screenshots/two.png":"exclude (rule 2, regex (?i).*/screen[^/]*(/.*)?)"`)
+	check("change_folder", object{"names": []string{"Screen*"}, "ignore_case": true, "try": []string{"/Phone/SCREENSHOTS/two.png"}}, `two.png":"exclude`)
 	check("change_folder", object{"in": "archive", "path": "/", "names": []string{"2024/Hel"}}, "is not a name")
 	check("change_folder", object{"in": "archive", "path": "/", "rules": []object{{"action": "exclude", "matcher": "regex", "pattern": "("}}}, "regex pattern is invalid")
 	added := check("change_folder", object{"in": "archive", "path": "/", "rules": rules, "names": names}, "The folder is added")

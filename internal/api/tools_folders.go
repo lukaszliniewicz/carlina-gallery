@@ -214,6 +214,9 @@ func (input folderInput) definition() (*source.SelectionDefinition, error) {
 		if name = norm.NFC.String(strings.TrimSpace(name)); name == "" || strings.Contains(name, "/") {
 			return nil, fmt.Errorf("%q is not a name. A path belongs into the rules", name)
 		}
+		if input.IgnoreCase {
+			name = source.FoldSelection(name) // Such rules may have no capital letters.
+		}
 		// The page knows this form, and shows the name.
 		pattern := strings.NewReplacer(`\?`, `[^/]`, `\*`, `[^/]*`).Replace(regexp.QuoteMeta(name))
 		definition.Rules = append(definition.Rules, source.SelectionRule{
@@ -364,7 +367,7 @@ func (visit *visit) removeFolder(address string, input folderInput) ([]mcp.Conte
 	}
 	// While photos still come in, there are a few more with every call.
 	photos, growing := folders[index].Photos, folders[index].Waiting > 0
-	if input.Expected == nil || *input.Expected != photos && (!growing || *input.Expected > photos) {
+	if input.Expected == nil || *input.Expected != photos && (!growing || *input.Expected < 0 || *input.Expected > photos) {
 		return saying("Nothing has changed yet. %d photos of this folder would leave the gallery. The files stay where they are. If this is right, call this again with expected: %d.", photos, photos), nil
 	}
 	if _, err := visit.fetch(http.MethodDelete, address, nil); err != nil {

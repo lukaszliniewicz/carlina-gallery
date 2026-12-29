@@ -211,13 +211,17 @@ func (visit *visit) fetch(method, address string, body any) ([]byte, error) {
 		if err := json.Unmarshal(answer.body.Bytes(), &refused); err != nil || refused.Error.Message == "" {
 			return nil, fmt.Errorf("the gallery answers with the status %d", answer.status)
 		}
+		refused.Error.status = answer.status
 		return nil, refused.Error
 	}
 	return answer.body.Bytes(), nil
 }
 
 // refusal is how the gallery says no.
-type refusal struct{ Code, Message string }
+type refusal struct {
+	Code, Message string
+	status        int
+}
 
 func (refusal refusal) Error() string { return refusal.Message }
 

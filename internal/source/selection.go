@@ -264,7 +264,7 @@ func (selection *CompiledSelection) Decide(candidate string) (SelectionDecision,
 func (selection *CompiledSelection) comparable(path string) string {
 	path = norm.NFC.String(path)
 	if selection.definition.CaseMode == SelectionCaseFolded {
-		path = foldSelectionString(path)
+		path = FoldSelection(path)
 	}
 	return path
 }
@@ -331,7 +331,7 @@ func compileSelectionRule(input SelectionRule, ordinal int, caseMode SelectionCa
 		return SelectionRule{}, compiledSelectionRule{}, err
 	}
 	if caseMode == SelectionCaseFolded {
-		folded := foldSelectionString(pattern)
+		folded := FoldSelection(pattern)
 		if matcher == SelectionMatchRegex && folded != pattern {
 			// Folding raw regex text could rewrite an RE2 operator (for example,
 			// \\P), so only a fold-stable expression is safe to compile.
@@ -453,7 +453,8 @@ func containsSelectionControl(value string) bool {
 	return false
 }
 
-func foldSelectionString(value string) string {
+// FoldSelection makes one text of all that differ only in capital and small letters.
+func FoldSelection(value string) string {
 	// Do not share a Caser/Transformer between callers. Each evaluation gets an
 	// independent locale-free Unicode default-fold transformer.
 	return cases.Fold().String(value)
