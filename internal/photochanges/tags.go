@@ -107,6 +107,21 @@ func (service *Service) findTags(ctx context.Context, actor Actor, ids, names []
 	return known, nil
 }
 
+// Tag returns the tag of a name or an ID in each library of the photos in which the
+// person may give them tags. If a library has none, it gets a new one, or is left
+// out if this person may not make tags there.
+func (service *Service) Tag(ctx context.Context, actor Actor, ids []string, name string) (map[string]string, error) {
+	known, err := service.findTags(ctx, actor, ids, []string{name}, true)
+	if err != nil {
+		return nil, err
+	}
+	tags := map[string]string{}
+	for library, wanted := range known {
+		tags[library] = wanted[0].id
+	}
+	return tags, nil
+}
+
 // tagNamed finds the tags of a name in a library. A photo can get the one that
 // somebody has asked for by its ID, or one that is still offered.
 func (service *Service) tagNamed(ctx context.Context, library, name, id string) (wantedTag, error) {

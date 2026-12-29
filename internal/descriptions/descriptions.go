@@ -80,3 +80,47 @@ func refresh(ctx context.Context, transaction pgx.Tx, photos []string) error {
 	}
 	return phototags.Refresh(ctx, transaction, photos)
 }
+
+// Discard takes away the results of an entry for some photos, and shows the newest
+// of the others again. The caller has locked the photos.
+func Discard(ctx context.Context, transaction pgx.Tx, entry string, photos []string) error {
+	if _, err := transaction.Exec(ctx, `
+		DELETE FROM carlina.photo_descriptions WHERE asset_id = ANY($1::uuid[]) AND entry_id = $2::uuid`, photos, entry); err != nil {
+		return fmt.Errorf("discard what a model has seen: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.photo_descriptions AS result SET shown = TRUE
+		FROM (
+			SELECT DISTINCT ON (asset_id, detail) asset_id, detail, entry_id FROM carlina.photo_descriptions
+			WHERE asset_id = ANY($1::uuid[]) ORDER BY asset_id, detail, shown DESC, made_at DESC
+		) AS newest
+		WHERE NOT result.shown AND result.asset_id = newest.asset_id AND result.detail = newest.detail
+		  AND result.entry_id IS NOT DISTINCT FROM newest.entry_id`, photos); err != nil {
+		return fmt.Errorf("show former results again: %w", err)
+	}
+	return refresh(ctx, transaction, photos)
+}
+
+// Settle ends a proposal of models in some photos. They get the tag of their library
+// that is in tags, unless it is empty. The caller has locked the photos.
+func Settle(ctx context.Context, transaction pgx.Tx, name string, tags map[string]string, photos []string) error {
+	libraries, ids := make([]string, 0, len(tags)), make([]string, 0, len(tags))
+	for library, tag := range tags {
+		if tag != "" {
+			libraries, ids = append(libraries, library), append(ids, tag)
+		}
+	}
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.photo_descriptions AS result SET
+			proposed = ARRAY(SELECT name FROM unnest(result.proposed) AS name WHERE lower(normalize(name, NFC)) <> lower(normalize($1, NFC))),
+			tag_ids = result.tag_ids || ARRAY(
+				SELECT given.tag_id FROM unnest($2::uuid[], $3::uuid[]) AS given (library_id, tag_id)
+				WHERE given.library_id = asset.library_id AND given.tag_id <> ALL(result.tag_ids))
+		FROM carlina.assets AS asset
+		WHERE result.asset_id = ANY($4::uuid[]) AND asset.asset_id = result.asset_id
+		  AND lower(normalize($1, NFC)) IN (SELECT lower(normalize(name, NFC)) FROM unnest(result.proposed) AS name)`,
+		name, libraries, ids, photos); err != nil {
+		return fmt.Errorf("settle a proposed tag: %w", err)
+	}
+	return refresh(ctx, transaction, photos)
+}

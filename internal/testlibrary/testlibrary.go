@@ -11,6 +11,7 @@ import (
 	"crypto/md5"
 	_ "embed"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,9 @@ var script string
 
 //go:embed vectors.sql
 var vectors string
+
+// CSRFHash belongs to the session of every person.
+const CSRFHash = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
 // Library is a filled database that is dropped after the test.
 type Library struct {
@@ -51,10 +55,33 @@ func New(t testing.TB, size int) *Library {
 	if _, err := photos.Repair(t.Context(), pool); err != nil {
 		t.Fatalf("list the photos of the library: %v", err)
 	}
-	if _, err := pool.Exec(t.Context(), `VACUUM ANALYZE carlina.listed_photos`); err != nil {
-		t.Fatal(err)
-	}
+	library.Tidy(t)
 	return library
+}
+
+// Tidy makes the tables ready for a count of pages. VACUUM leaves pages for later while
+// PostgreSQL looks at some other table by itself, so this repeats it until few are left.
+func (library *Library) Tidy(t testing.TB) {
+	t.Helper()
+	statement := `VACUUM ANALYZE`
+	for range 60 {
+		if _, err := library.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+		rows, _ := library.Pool.Query(t.Context(), `
+			SELECT oid::regclass::text FROM pg_class
+			WHERE relkind = 'r' AND relnamespace = 'carlina'::regnamespace AND relpages > 50 AND relallvisible < 0.97 * relpages`)
+		untidy, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(untidy) == 0 {
+			return
+		}
+		statement = `VACUUM ` + strings.Join(untidy, ", ")
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatalf("tables cannot be tidied: %s", statement)
 }
 
 // AddVectors lets a search model know all photos, with 768 numbers for each.
@@ -71,9 +98,7 @@ func (library *Library) AddPlaces(t testing.TB) {
 	if err := placenames.Fill(t.Context(), library.Pool); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := library.Pool.Exec(t.Context(), `VACUUM ANALYZE carlina.asset_locations, carlina.places`); err != nil {
-		t.Fatal(err)
-	}
+	library.Tidy(t)
 }
 
 // run uses a connection of its own, because a script leaves settings and

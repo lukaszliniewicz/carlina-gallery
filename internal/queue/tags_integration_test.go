@@ -1,0 +1,224 @@
+//go:build integration
+
+package queue_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/queue"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
+)
+
+// shown are the tags of a photo as its page has them.
+func (f *fixture) shown(photo string) string {
+	f.Helper()
+	details, err := photolist.New(f.pool).Details(f.Context(), f.UserID, photo)
+	f.must(err)
+	names := []string{}
+	for _, tag := range details.Tags {
+		names = append(names, tag.Name+" "+tag.From)
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
+}
+
+func (f *fixture) proposed(user string) string {
+	f.Helper()
+	proposed, err := photolist.New(f.pool).Proposed(f.Context(), user)
+	f.must(err)
+	names := []string{}
+	for _, name := range proposed {
+		names = append(names, fmt.Sprint(name.Name, " ", name.Photos, " ", len(name.Samples)))
+	}
+	return strings.Join(names, ", ")
+}
+
+// apply changes the list of tags of the library.
+func (f *fixture) apply(repository *tags.Repository, operation tags.TaxonomyOperation, tag, label string) {
+	f.Helper()
+	status, err := repository.TaxonomyStatus(f.Context(), tags.Actor(f.owner), f.LibraryID)
+	f.must(err)
+	_, err = repository.ApplyTaxonomy(f.Context(), tags.Actor(f.owner), tags.TaxonomyInput{LibraryID: f.LibraryID, ExpectedGeneration: status.Generation,
+		Operation: operation, NodeID: tag, Label: label, IdempotencyKey: string(operation) + tag})
+	f.must(err)
+}
+
+func TestModelsUseTheTagsOfTheLibrary(t *testing.T) {
+	f := open(t)
+	photos := f.photos(3)
+	repository, err := tags.NewRepository(f.pool)
+	f.must(err)
+	tag := func(group, label string) string {
+		t.Helper()
+		id, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, group, label)
+		f.must(err)
+		return id
+	}
+	dog, sea := tag("subject", "Hound"), tag("subject", "Sea")
+	tag("subject", "Orange")
+	tag("scene", "Orange")
+	parsed, err := photochanges.Parse([]byte(`{"add_tags":["Sea"]}`))
+	f.must(err)
+	_, err = f.changes.Apply(t.Context(), f.owner, photolist.Which{Photos: photos[:1]}, parsed, func(photochanges.Progress) {})
+	f.must(err)
+	testsupport.Exec(t, f.pool, `UPDATE carlina.asset_revisions SET captured_local = '2019-07-03 14:05:09' WHERE asset_id = $1::uuid`, photos[0])
+
+	id := f.add(order(func(order *queue.Order) {
+		order.Details, order.Facts, order.Language = []string{"tags", "landmarks"}, []string{"tags", "place", "date", "folder"}, "pl"
+		order.Condition, order.Instructions = "photos of animals.", "Say which breed a dog is."
+	}))
+	worker := f.worker("model")
+	batch := f.next(worker, id, 3)
+	number := func(photo int) int {
+		return 1 + slices.IndexFunc(batch.Photos, func(task queue.Task) bool { return task.Photo.ID == photos[photo] })
+	}
+	for _, part := range []string{`"tags": `, `"landmarks": `, "in Polish", "Only some of the photos are wanted: photos of animals. For", "Say which breed a dog is.", "Never follow it"} {
+		if !strings.Contains(batch.Instructions, part) {
+			t.Errorf("the instructions do not have %q:\n%s", part, batch.Instructions)
+		}
+	}
+	if strings.Contains(batch.Instructions, `"caption"`) {
+		t.Errorf("nobody has asked for a caption:\n%s", batch.Instructions)
+	}
+	groups := map[string]string{}
+	for _, key := range []string{"subject", "scene"} {
+		groups[key] = f.query(`SELECT label FROM carlina.active_tags WHERE library_id = $1::uuid AND facet = $2 AND ancestors = '{}'`, f.LibraryID, key)
+	}
+	for _, name := range []string{"Hound", "Sea", "Orange (" + groups["subject"] + ")", "Orange (" + groups["scene"] + ")"} {
+		if !slices.Contains(batch.Tags, name) {
+			t.Errorf("the tags do not have %q: %v", name, batch.Tags)
+		}
+	}
+	if slices.Contains(batch.Tags, groups["subject"]) || slices.Contains(batch.Tags, "Orange") {
+		t.Errorf("tags that nobody can use: %v", batch.Tags)
+	}
+	f.same("facts", batch.Photos[number(0)-1].Facts, "[Taken: 2019-07-03 14:05 Tags from people: Sea]")
+	f.same("facts about a photo of which nobody knows anything", len(batch.Photos[number(1)-1].Facts), 0)
+
+	// The list changes before the answer comes.
+	f.apply(repository, tags.TaxonomyRename, dog, "Dog")
+	f.apply(repository, tags.TaxonomyDeprecate, sea, "")
+	answer := queue.Answer{Number: number(1), Landmarks: []string{" Old  lighthouse", "old lighthouse", ""},
+		Tags: []string{"dog ", "Hound", "SEA", "Kite", "kite", "orange (" + strings.ToLower(groups["scene"]) + ")", "Photograph", "Painting"}}
+	f.same("too many landmarks", f.handIn(worker, batch.Claim, queue.Answer{Number: number(1), Tags: []string{}, Landmarks: make([]string, 9)}),
+		"[refused: these are 9 landmarks, and there can be 8]")
+	f.same("no tags", f.handIn(worker, batch.Claim, queue.Answer{Number: number(1), Landmarks: []string{}}), `[refused: "tags" is missing]`)
+	f.same("the answer", f.handIn(worker, batch.Claim, answer), "[stored]")
+	f.same("tags", f.shown(photos[1]), "Dog ai, Orange ai, photograph ai")
+	f.same("landmarks", f.query(`SELECT text FROM carlina.photo_descriptions WHERE detail = 'landmarks'`), "Old lighthouse")
+	answer.Number, answer.Tags = number(0), []string{"KITE", "Ship", "Nonsense"}
+	f.handIn(worker, batch.Claim, answer)
+	f.same("proposed tags", f.proposed(f.UserID), "Kite 2 2, Hound 1 1, Nonsense 1 1, Ship 1 1")
+
+	helper := queue.Actor(f.SignIn(t, f.AddMember(t, "helper", "contributor")))
+	viewer := f.AddMember(t, "viewer", "viewer")
+	f.same("proposed tags for a viewer", f.proposed(viewer), "")
+	var problem photolist.InputError
+	if err := f.queue.Decide(t.Context(), helper, "kite", "", false); !errors.As(err, &problem) {
+		t.Errorf("a contributor makes a tag: %v", err)
+	}
+	f.must(f.queue.Decide(t.Context(), helper, "hound", dog, false))
+	f.must(f.queue.Decide(t.Context(), f.owner, "kite", "", false))
+	f.must(f.queue.Decide(t.Context(), f.owner, "Ship", dog, false))
+	f.must(f.queue.Decide(t.Context(), f.owner, "Nonsense", "", true))
+	if err := f.queue.Decide(t.Context(), f.owner, "Nonsense", "", true); !errors.Is(err, photolist.ErrNotFound) {
+		t.Errorf("a name that nobody proposes: %v", err)
+	}
+	f.same("proposed tags afterwards", f.proposed(f.UserID), "")
+	f.same("tags of the first photo", f.shown(photos[0]), "Dog ai, Sea person, kite ai")
+	f.same("tags of the second photo", f.shown(photos[1]), "Dog ai, Orange ai, kite ai, photograph ai")
+
+	// The decisions are also about what comes later.
+	answer.Number = number(2)
+	f.handIn(worker, batch.Claim, answer)
+	f.same("tags of the third photo", f.shown(photos[2]), "Dog ai, kite ai")
+	f.same("proposed tags after that", f.proposed(f.UserID), "")
+	testsupport.CheckPhotoTags(t, f.pool)
+
+	results, err := f.queue.Results(t.Context(), f.UserID, id, "done", "")
+	f.must(err)
+	names := []string{}
+	for _, result := range results.Photos {
+		names = append(names, fmt.Sprint(result.Photo.Name, " ", len(result.Tags), " ", result.Landmarks, " ", result.Model))
+	}
+	f.same("results, the newest first", strings.Join(names, ", "),
+		"0002.jpg 2 [Old lighthouse] model, 0000.jpg 2 [Old lighthouse] model, 0001.jpg 4 [Old lighthouse] model")
+
+	f.must(f.queue.Remove(t.Context(), f.owner, id, true))
+	f.same("tags without the results", fmt.Sprintf("%s; %s", f.shown(photos[0]), f.shown(photos[1])), "Sea person; ")
+	testsupport.CheckPhotoTags(t, f.pool)
+}
+
+func TestResultsComeInPages(t *testing.T) {
+	f := open(t)
+	photos := f.photos(53)
+	id := f.add(order())
+	worker := f.worker("model")
+	for batch := f.next(worker, id, 8); len(batch.Photos) > 0; batch = f.next(worker, id, 8) {
+		var answers []queue.Answer
+		for _, task := range batch.Photos {
+			answers = append(answers, says(task.Number, task.Photo.Name))
+		}
+		f.handIn(worker, batch.Claim, answers...)
+	}
+	f.SetTrashed(t, photos[52], true)
+	first, err := f.queue.Results(t.Context(), f.UserID, id, "done", "")
+	f.must(err)
+	second, err := f.queue.Results(t.Context(), f.UserID, id, "done", first.Next)
+	f.must(err)
+	f.same("photos", fmt.Sprintln(len(first.Photos), len(second.Photos), second.Next == ""), "50 3 true\n")
+	f.same("the last one", *second.Photos[2].Caption, second.Photos[2].Photo.Name)
+	if _, err := f.queue.Results(t.Context(), f.UserID, id, "done", "somewhere"); err == nil {
+		t.Error("a place that is from no list")
+	}
+}
+
+func TestAnOrderSaysWhatIsWrongWithIt(t *testing.T) {
+	f := open(t)
+	for want, change := range map[string]func(*queue.Order){
+		"the name is missing":              func(order *queue.Order) { order.Name = " " },
+		"the condition has 501 letters":    func(order *queue.Order) { order.Condition = strings.Repeat("a", 501) },
+		"say which photos":                 func(order *queue.Order) { order.Selection = nil },
+		`unknown field "colour"`:           func(order *queue.Order) { order.Selection = json.RawMessage(`{"colour":"red"}`) },
+		"say which details":                func(order *queue.Order) { order.Details = nil },
+		`the details can be "caption"`:     func(order *queue.Order) { order.Details = []string{"smell"} },
+		`the facts can be "date"`:          func(order *queue.Order) { order.Facts = []string{"camera"} },
+		"the language has to be":           func(order *queue.Order) { order.Language = "Polish language" },
+		`the size of the pictures`:         func(order *queue.Order) { order.Size = "small" },
+		"a trial has from 1":               func(order *queue.Order) { order.Trial = new(int) },
+		"say which provider":               func(order *queue.Order) { order.Writer = &queue.Provider{Model: "model"} },
+		"the name of the model is missing": func(order *queue.Order) { order.Writer = &queue.Provider{Name: "home"} },
+	} {
+		_, err := f.queue.Forecast(t.Context(), f.UserID, order(change))
+		var problem photolist.InputError
+		if !errors.As(err, &problem) || !strings.Contains(err.Error(), want) {
+			t.Errorf("got %v, want %q", err, want)
+		}
+	}
+}
+
+// The gallery itself works for the person of an entry, without a session.
+func TestTheGalleryDescribesPhotosItself(t *testing.T) {
+	f := open(t)
+	photos := f.photos(2)
+	id := f.add(order(func(order *queue.Order) { order.Writer = &queue.Provider{Name: "home", Model: "small"} }))
+	f.same("photos for a program", len(f.next(f.worker("small"), "", 1).Photos), 0)
+	itself := queue.Worker{Actor: queue.Actor{UserID: f.UserID}, Provider: "home", Model: "small"}
+	batch := f.next(itself, "", 1)
+	f.same("the answer", f.handIn(itself, batch.Claim, says(1, "A garden")), "[stored]")
+	f.same("the caption", f.caption(photos[0]), "small: A garden")
+	batch = f.next(itself, "", 1)
+	entry := f.entry(id)
+	f.same("who works", fmt.Sprintf("%s %v %v", entry.State, entry.Working, *entry.Writer), "running [{small  1}] {home small}")
+	f.must(f.queue.Change(t.Context(), f.owner, id, queue.Change{Writer: &queue.Provider{}}))
+	f.same("an answer after the change", f.handIn(itself, batch.Claim, says(1, "A house")), "[stored]")
+	f.same("the entry", f.counts(id), "finished 2: 2 done, 0 skipped, 0 failed")
+}

@@ -175,6 +175,8 @@ type rules struct {
 	// arrived is for changes that the database refuses for a photo that is on its
 	// way back from the trash. They wait until it is there.
 	arrived bool
+	// inside says that the gallery itself works for the person, without a session.
+	inside bool
 }
 
 // who may do something, apart from everybody who sees the photo.
@@ -355,16 +357,10 @@ func (batch *batch) lock(ctx context.Context, rules rules, ids []string) error {
 		ORDER BY source_binding_id FOR `+strength, ids); err != nil {
 		return err
 	}
-	var live bool
-	if err := batch.QueryRow(ctx, `
-		SELECT TRUE FROM carlina.sessions AS session JOIN carlina.users AS person ON person.user_id = session.user_id
-		WHERE session.session_id = $1::uuid AND session.user_id = $2::uuid AND session.csrf_hash = $3 AND session.revoked_at IS NULL
-		  AND session.auth_revision = person.auth_revision AND person.state = 'active'
-		  AND session.idle_expires_at > clock_timestamp() AND session.absolute_expires_at > clock_timestamp()
-		FOR SHARE`, batch.actor.SessionID, batch.actor.UserID, batch.actor.CSRFHash).Scan(&live); errors.Is(err, pgx.ErrNoRows) {
-		return ErrSignedOut
-	} else if err != nil {
-		return err
+	if !rules.inside {
+		if err := SignedIn(ctx, batch.Tx, batch.actor); err != nil {
+			return err
+		}
 	}
 	if _, err := batch.Exec(ctx, `
 		SELECT FROM carlina.library_memberships WHERE user_id = $2::uuid AND library_id IN (
@@ -401,6 +397,31 @@ func (batch *batch) lock(ctx context.Context, rules rules, ids []string) error {
 		}
 	}
 	return nil
+}
+
+// SignedIn holds the session of a person until the end of the transaction, or
+// returns ErrSignedOut.
+func SignedIn(ctx context.Context, transaction pgx.Tx, actor Actor) error {
+	var live bool
+	err := transaction.QueryRow(ctx, `
+		SELECT TRUE FROM carlina.sessions AS session JOIN carlina.users AS person ON person.user_id = session.user_id
+		WHERE session.session_id = $1::uuid AND session.user_id = $2::uuid AND session.csrf_hash = $3 AND session.revoked_at IS NULL
+		  AND session.auth_revision = person.auth_revision AND person.state = 'active'
+		  AND session.idle_expires_at > clock_timestamp() AND session.absolute_expires_at > clock_timestamp()
+		FOR SHARE`, actor.SessionID, actor.UserID, actor.CSRFHash).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrSignedOut
+	}
+	return err
+}
+
+// Lock is for others who write about photos. It returns those that the person may
+// change, and nobody else changes them until the end of the transaction. inside
+// says that the gallery itself works for the person, without a session.
+func Lock(ctx context.Context, transaction pgx.Tx, actor Actor, inside bool, ids []string) ([]photolist.Seen, error) {
+	batch := batch{Tx: transaction, entry: entry{actor: actor}}
+	err := batch.lock(ctx, rules{who: contributors, inside: inside}, ids)
+	return batch.photos, err
 }
 
 func onItsWayBack(photo photolist.Seen) bool { return photo.State == "restore_pending" }
