@@ -43,7 +43,11 @@ type samplePicture struct {
 }
 
 // sampleSet has the pictures of one photo, by the name in their addresses.
-type sampleSet map[string]samplePicture
+type sampleSet struct {
+	photo    string
+	pictures map[string]samplePicture
+	end      *time.Timer
+}
 
 // keptSamples has the last pictures of every person in memory.
 type keptSamples struct {
@@ -51,26 +55,31 @@ type keptSamples struct {
 	sets  map[string]*sampleSet // by the person
 }
 
-func (kept *keptSamples) keep(person string, set sampleSet) {
+func (kept *keptSamples) keep(person, photo string, pictures map[string]samplePicture) {
 	kept.mutex.Lock()
 	defer kept.mutex.Unlock()
-	kept.sets[person] = &set
-	time.AfterFunc(samplesKept, func() {
+	if before := kept.sets[person]; before != nil {
+		before.end.Stop() // It would keep the pictures in memory for the rest of the hour.
+	}
+	set := &sampleSet{photo: photo, pictures: pictures}
+	set.end = time.AfterFunc(samplesKept, func() {
 		kept.mutex.Lock()
 		defer kept.mutex.Unlock()
-		if kept.sets[person] == &set {
+		if kept.sets[person] == set {
 			delete(kept.sets, person)
 		}
 	})
+	kept.sets[person] = set
 }
 
-func (kept *keptSamples) find(person, name string) (picture samplePicture, found bool) {
+func (kept *keptSamples) find(person, name string) (photo string, picture samplePicture, found bool) {
 	kept.mutex.Lock()
 	defer kept.mutex.Unlock()
 	if set := kept.sets[person]; set != nil {
-		picture, found = (*set)[name]
+		photo = set.photo
+		picture, found = set.pictures[name]
 	}
-	return picture, found
+	return photo, picture, found
 }
 
 type shownSample struct {
@@ -160,7 +169,7 @@ func registerPreviewSampleRoutes(mux *routes, dependencies Dependencies) {
 			writeError(writer, request, http.StatusInternalServerError, "preview_samples_failed", "the samples could not be made")
 			return
 		}
-		pictures := sampleSet{}
+		pictures := map[string]samplePicture{}
 		add := func(quality media.PreviewQuality, mediaType string, contents []byte) shownSample {
 			name := rand.Text()
 			pictures[name] = samplePicture{mediaType, contents}
@@ -170,7 +179,7 @@ func registerPreviewSampleRoutes(mux *routes, dependencies Dependencies) {
 		for _, quality := range media.Qualities {
 			answer.Samples = append(answer.Samples, add(quality, "image/"+string(wanted.Format), made.Pictures[quality]))
 		}
-		kept.keep(session.User.ID, pictures)
+		kept.keep(session.User.ID, photo, pictures)
 		writeJSON(writer, http.StatusOK, answer)
 	})
 
@@ -180,7 +189,16 @@ func registerPreviewSampleRoutes(mux *routes, dependencies Dependencies) {
 		if !ok {
 			return
 		}
-		picture, found := kept.find(session.User.ID, request.PathValue("name"))
+		photo, picture, found := kept.find(session.User.ID, request.PathValue("name"))
+		if found {
+			// Since the pictures were made, the person may have lost the library or the photo.
+			_, _, err := dependencies.PreviewSettings.PhotoToCompare(request.Context(), session.User.ID, photo, nil, 1)
+			if found = err == nil; err != nil && !errors.Is(err, previews.ErrNotFound) {
+				dependencies.Logger.Error("show a sample", "request_id", requestID(request), "photo", photo, "error", observability.Cause(err))
+				writeError(writer, request, http.StatusInternalServerError, "preview_samples_failed", "the sample could not be shown")
+				return
+			}
+		}
 		if !found {
 			writeError(writer, request, http.StatusNotFound, "sample_not_found", "this sample is not there any more")
 			return
