@@ -291,7 +291,7 @@ func TestTheQueueMakesNewTagsOnlyWithTheRightTo(t *testing.T) {
 			t.Errorf("%s: %d %s, %s new tags", as, response.Code, response.Body, made)
 		}
 	}
-	if response := gallery.send(more, http.MethodPost, "/api/v1/queue/tags", `{"name":"kite","as":"new"}`); response.Code != http.StatusNoContent || gallery.query(t, tags) != "1" {
+	if response := gallery.send(more, http.MethodPost, "/api/v1/queue/tags", `{"name":"kite","as":"\u006eew"}`); response.Code != http.StatusNoContent || gallery.query(t, tags) != "1" {
 		t.Errorf("with the right to: %d %s", response.Code, response.Body)
 	}
 }

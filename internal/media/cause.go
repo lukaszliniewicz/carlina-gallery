@@ -11,8 +11,9 @@ import (
 const causeLimit = 200
 
 // pathOrFileName matches a quoted path, or a word with a folder or with a file
-// name extension.
-var pathOrFileName = regexp.MustCompile(`"[^"\n]*[/\\][^"\n]*"|[^\s"'():=,]*[/\\][^\s"'():,\[\]]*|[^\s"'():=,\[\]]+\.[A-Za-z][A-Za-z0-9]{0,4}\b`)
+// name extension. A path from the root can have quotes in it, so it ends with the last
+// one.
+var pathOrFileName = regexp.MustCompile(`["']/[^\n]*["']|"[^"\n]*[/\\][^"\n]*"|'[^'\n]*[/\\][^'\n]*'|[^\s"'():=,]*[/\\][^\s"'():,\[\]]*|[^\s"'():=,\[\]]+\.[A-Za-z][A-Za-z0-9]{0,4}\b`)
 
 // toolFailure is a failure together with what the tool said about it. That is
 // for the log of the operator only: the job keeps the code and the message.
