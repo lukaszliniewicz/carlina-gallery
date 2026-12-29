@@ -138,7 +138,6 @@ func register(dependencies Dependencies) *routes {
 	registerPhotoRoutes(mux, dependencies)
 	registerTaxonomyRoutes(mux, dependencies)
 	registerAnalysisRoutes(mux, dependencies)
-	registerGalleryAnalysisRoute(mux, dependencies)
 	registerDirectAnalysisRoutes(mux, dependencies)
 	registerAlbumRoutes(mux, dependencies)
 	registerQueueRoutes(mux, dependencies)

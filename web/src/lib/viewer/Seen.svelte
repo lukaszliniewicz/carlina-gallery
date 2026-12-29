@@ -1,66 +1,39 @@
 <!-- What a model has seen in a photo. Its tags are among the others, and a caption takes the place of its description. -->
 <script lang="ts">
-  import type { Photo } from '../photos/api';
+  import type { Details } from '../photos/api';
+  import type { Change } from '../photos/changes';
   import { locale, t } from '../text';
-  import { correct, seenIn, type Corrections, type Seen } from './seen';
 
-  let { photo, description, readonly }: { photo: Photo; description: string; readonly: boolean } = $props();
+  let { details, may, onchange }: { details: Details; may: boolean; onchange: (change: Change) => Promise<void> } = $props();
 
-  let open = $state(false);
-  let known = $state.raw<Seen>();
   let draft = $state<string>();
   let busy = $state(false);
-  let problem = $state('');
 
-  const seen = $derived(known?.asset_id === photo.id ? known : undefined);
-  const may = $derived(!readonly && seen?.can_review === true);
-  const text = $derived((seen?.components.ocr?.status === 'ok' && seen.components.ocr.data?.text) || '');
-  const landmarks = $derived([...new Set(
-    seen?.components.landmarks?.status === 'ok' ? seen.components.landmarks.data?.candidates.map(({ name }) => name) : []
-  )]);
-  const by = $derived(seen?.provenance.caption);
+  const text = $derived(details.text?.text ?? '');
+  const landmarks = $derived(details.landmarks?.names ?? []);
+  /** The parts can come from different models. The last one is named. */
+  const by = $derived([details.description, details.text, details.landmarks]
+    .flatMap((part) => (part?.model && part.at ? [{ model: part.model, at: part.at }] : []))
+    .sort((one, other) => other.at.localeCompare(one.at))[0]);
   const day = new Intl.DateTimeFormat(locale, { dateStyle: 'long' });
 
-  $effect(() => {
-    if (!open || seen) return;
-    const under = new AbortController();
-    draft = undefined;
-    problem = '';
-    void load(under.signal);
-    return () => under.abort();
-  });
-
-  async function load(signal?: AbortSignal) {
-    try {
-      known = await seenIn(photo, signal);
-    } catch {
-      if (!signal?.aborted) problem = t.common.loadProblem;
-    }
-  }
-
-  async function change(what: Partial<Corrections>) {
-    if (!seen || busy) return;
+  async function change(what: Change) {
     busy = true;
-    problem = '';
-    try {
-      await correct(photo, seen, what);
-      draft = undefined;
-      await load();
-    } catch {
-      problem = t.common.saveProblem;
-    }
+    await onchange(what);
     busy = false;
   }
 
-  function save(event: SubmitEvent) {
+  async function save(event: SubmitEvent) {
     event.preventDefault();
-    void change({ text_override: draft?.trim() ?? '' });
+    const written = draft?.trim() ?? '';
+    if (written !== text) await change({ text: written });
+    draft = undefined;
   }
 </script>
 
-<details bind:open>
+<details>
   <summary>{t.photo.description}</summary>
-  <p>{description}</p>
+  {#if details.description}<p>{details.description.text}</p>{/if}
   {#if landmarks.length}
     <h3>{t.seen.landmarks}</h3>
     <ul>
@@ -68,7 +41,7 @@
         <li>
           {name}
           {#if may}
-            <button type="button" disabled={busy} aria-label={t.seen.removeName(name)} onclick={() => change({ blocked_landmark_names: [...(seen?.review.input.blocked_landmark_names ?? []), name] })}>{t.seen.remove}</button>
+            <button type="button" disabled={busy} aria-label={t.seen.removeName(name)} onclick={() => change({ landmarks: landmarks.filter((other) => other !== name) })}>{t.seen.remove}</button>
           {/if}
         </li>
       {/each}
@@ -88,8 +61,7 @@
     <h3>{t.seen.text} {#if may}<button type="button" aria-label={t.seen.changeText} onclick={() => (draft = text)}>{t.photo.change}</button>{/if}</h3>
     <p class="text">{text}</p>
   {/if}
-  {#if by}<p class="by">{t.seen.by(by.model, day.format(new Date(by.published_at)))}</p>{/if}
-  {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
+  {#if by}<p class="by">{t.seen.by(by.model, day.format(new Date(by.at)))}</p>{/if}
 </details>
 
 <style>

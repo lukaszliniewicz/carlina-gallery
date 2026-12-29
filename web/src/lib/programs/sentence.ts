@@ -14,5 +14,7 @@ export function sentence(deed: Deed): string {
   if ('taken' in change) return t.done.date(photos);
   if ('location' in change) return t.done.place(photos);
   if ('caption' in change) return t.done.caption(photos);
+  if ('text' in change) return t.done.text(photos);
+  if ('landmarks' in change) return t.done.landmarks(photos);
   return 'trash' in change ? t.done.trash(photos) : t.done.restore(photos);
 }

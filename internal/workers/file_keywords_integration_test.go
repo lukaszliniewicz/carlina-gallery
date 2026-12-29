@@ -3,16 +3,16 @@
 package workers
 
 import (
-	"fmt"
+	"context"
 	"maps"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photodetails"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
@@ -41,11 +41,6 @@ func (f *previewFixture) readAgain(t *testing.T, photo testsupport.Photo, detail
 func TestKeywordsAndStarsOfAFileStayApartFromThoseOfPeople(t *testing.T) {
 	f := newPreviewFixture(t)
 	ctx := t.Context()
-	person := f.SignIn(t, f.UserID)
-	descriptions, err := analysis.NewRepository(f.pool)
-	if err != nil {
-		t.Fatal(err)
-	}
 	photo := f.readAgain(t, f.unseenPhoto(t), photodetails.Details{Keywords: [][]string{{"Places", "Berlin"}, {"Holiday"}}, Rating: new(4)})
 	f.readAgain(t, f.unseenPhoto(t), photodetails.Details{Keywords: [][]string{{"places", "berlin"}}, Rating: new(-1)})
 
@@ -81,33 +76,33 @@ func TestKeywordsAndStarsOfAFileStayApartFromThoseOfPeople(t *testing.T) {
 	count("both keywords", `{"all":[`+holiday+`,`+placesBelow+`]}`, 1)
 	count("a word", `{"words":"places"}`, 2)
 
-	fileTags := func() (labels []string, blocked int) {
+	fileTags := func() (labels []string) {
 		t.Helper()
-		details, err := descriptions.AssetAnalysis(ctx, analysis.HumanActor(person), analysis.ReviewTarget{AssetID: photo.AssetID, RevisionID: photo.RevisionID})
+		details, err := photolist.New(f.pool).Details(ctx, f.UserID, photo.AssetID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, tag := range details.Tags {
-			if tag.Source == "file" {
-				labels = append(labels, fmt.Sprint(tag.Path))
-			}
+			labels = append(labels, tag.Name+" from the "+tag.From)
 		}
 		slices.Sort(labels)
-		return labels, len(details.BlockedTags)
+		return labels
 	}
-	if labels, _ := fileTags(); !slices.Equal(labels, []string{"[Holiday]", "[Places Berlin]"}) {
+	if labels := fileTags(); !slices.Equal(labels, []string{"Berlin from the file", "Holiday from the file"}) {
 		t.Errorf("tags of the photo = %q", labels)
 	}
 	// Somebody removes a keyword. It stays away when the file changes.
-	if _, err := descriptions.WriteReview(ctx, analysis.HumanActor(person), analysis.ReviewInput{
-		AssetID: photo.AssetID, RevisionID: photo.RevisionID, RequestKey: "remove", BlockedNodeIDs: []string{ids["Places/Berlin"]},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Change(t, f.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO carlina.photo_corrections (asset_id, hidden_tags, changed_by) VALUES ($1::uuid, ARRAY[$2::uuid], $3::uuid)`,
+			photo.AssetID, ids["Places/Berlin"], f.UserID); err != nil {
+			return err
+		}
+		return phototags.Refresh(ctx, tx, []string{photo.AssetID})
+	})
 	count("the removed keyword", berlin, 1)
 	photo = f.readAgain(t, photo, photodetails.Details{Keywords: [][]string{{"Places", "Berlin"}, {"Places", "Potsdam"}}, Rating: new(5)})
-	if labels, blocked := fileTags(); !slices.Equal(labels, []string{"[Places Potsdam]"}) || blocked != 1 {
-		t.Errorf("tags after the file changed = %q and %d removed", labels, blocked)
+	if labels := fileTags(); !slices.Equal(labels, []string{"Potsdam from the file"}) {
+		t.Errorf("tags after the file changed = %q", labels)
 	}
 	count("a keyword that is gone", holiday, 0)
 	testsupport.CheckPhotoTags(t, f.pool)

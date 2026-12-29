@@ -153,17 +153,15 @@ func TestDirectHumanCursorAndMembership(t *testing.T) {
 	if err != nil || first.NextCursor == "" {
 		t.Fatalf("page=%+v err=%v", first, err)
 	}
-	replacement := "corrected distinct caption"
-	_, err = f.repo.WriteReview(f.ctx, f.human(), ReviewInput{AssetID: first.Items[0].AssetID, RevisionID: first.Items[0].RevisionID, RequestKey: "direct-review", CaptionOverride: &replacement})
-	if err != nil {
+	var tag string
+	if err = f.pool.QueryRow(f.ctx, `SELECT node_id::text FROM carlina.taxonomy_stable_nodes WHERE library_id=$1::uuid AND node_key='media.painting'`, f.fx.LibraryID).Scan(&tag); err != nil {
+		t.Fatal(err)
+	}
+	if err = testsupport.GiveTags(f.ctx, f.pool, f.fx.Actor.UserID, f.fx.Actor.SessionID, first.Items[0].AssetID, tag); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.Results(f.ctx, f.human(), ResultsInput{RunID: run.ID, Limit: 1, Cursor: first.NextCursor}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale cursor = %v", err)
-	}
-	hits, err := s.Search(f.ctx, f.human(), SearchInput{RunID: run.ID, Query: "corrected"})
-	if err != nil || len(hits.Hits) != 1 {
-		t.Fatalf("override search=%+v err=%v", hits, err)
 	}
 	_, err = f.pool.Exec(f.ctx, `UPDATE carlina.library_memberships SET state='revoked',revoked_at=clock_timestamp() WHERE library_id=$1::uuid AND user_id=$2::uuid`, f.fx.LibraryID, f.fx.Actor.UserID)
 	if err != nil {

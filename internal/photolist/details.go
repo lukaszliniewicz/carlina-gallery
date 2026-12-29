@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/descriptions"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
@@ -26,9 +27,14 @@ type Details struct {
 	Camera      *Camera   `json:"camera,omitempty"`
 	File        File      `json:"file"`
 	// Caption is what a person wrote, or else what the file says.
-	Caption     string       `json:"caption,omitempty"`
-	Description *Description `json:"description,omitempty"`
-	Tags        []Tag        `json:"tags"`
+	Caption string `json:"caption,omitempty"`
+	// Description is the caption of a model.
+	Description *SeenText `json:"description,omitempty"`
+	// Text is what can be read in the photo. It and the landmarks are empty if a model
+	// or a person has said that there are none.
+	Text      *SeenText      `json:"text,omitempty"`
+	Landmarks *SeenLandmarks `json:"landmarks,omitempty"`
+	Tags      []Tag          `json:"tags"`
 	// Albums has no smart ones. They come and go by themselves.
 	Albums  []AlbumName `json:"albums"`
 	AddedBy string      `json:"added_by,omitempty"`
@@ -79,9 +85,23 @@ type InPath struct {
 	Path string `json:"path"`
 }
 
-type Description struct {
+type SeenText struct {
 	Text string `json:"text"`
-	From string `json:"from"`
+	SeenBy
+}
+
+type SeenLandmarks struct {
+	Names []string `json:"names"`
+	SeenBy
+}
+
+// SeenBy says which model has seen something in a photo, and when. Corrected means
+// that a person has said something else, which is shown, or that only a person has
+// said something.
+type SeenBy struct {
+	Model     string     `json:"model,omitempty"`
+	At        *time.Time `json:"at,omitempty"`
+	Corrected bool       `json:"corrected,omitempty"`
 }
 
 type Tag struct {
@@ -138,7 +158,7 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 	var latitude, longitude *float64
 	var located Location
 	var folder InPath
-	var source, description string
+	var source string
 	var placeWithheld bool
 	if err := transaction.QueryRow(ctx, `
 		SELECT CASE photo.taken_from WHEN 'correction' THEN 'person' WHEN 'corrected day' THEN 'person' WHEN 'day in name' THEN 'name' WHEN 'import' THEN '' ELSE photo.taken_from END,
@@ -148,10 +168,7 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 			COALESCE(taken_with.camera_make, ''), COALESCE(taken_with.camera_model, ''), COALESCE(taken_with.lens, ''), taken_with.focal_length_mm,
 			taken_with.focal_length_35mm, taken_with.aperture, taken_with.exposure_seconds, taken_with.iso,
 			revision.media_type, revision.byte_length, COALESCE(top.path, ''), COALESCE(folder.folder_id::text, ''), COALESCE(folder.path, ''),
-			COALESCE(review.snapshot->>'caption_override', taken_with.description, taken_with.title, ''),
-			COALESCE((
-				SELECT text FROM carlina.photo_descriptions AS seen
-				WHERE seen.asset_id = photo.asset_id AND seen.revision_id = photo.revision_id AND seen.detail = 'caption' AND seen.shown), ''),
+			COALESCE(said.caption, taken_with.description, taken_with.title, ''),
 			COALESCE((
 				SELECT person.display_name FROM carlina.upload_intents AS upload JOIN carlina.users AS person ON person.user_id = upload.actor_user_id
 				WHERE upload.asset_id = photo.asset_id LIMIT 1),
@@ -169,12 +186,11 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 		LEFT JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = source_asset.source_binding_id
 		LEFT JOIN carlina.source_folders AS folder ON folder.folder_id = photo.folder_id
 		LEFT JOIN carlina.source_folders AS top ON top.source_binding_id = folder.source_binding_id AND top.parent_id IS NULL
-		LEFT JOIN carlina.analysis_review_states AS review_state ON review_state.asset_id = photo.asset_id
-		LEFT JOIN carlina.analysis_review_revisions AS review ON review.review_revision_id = review_state.head_id
+		LEFT JOIN carlina.photo_corrections AS said ON said.asset_id = photo.asset_id
 		WHERE photo.asset_id = $1::uuid`, details.Photo.ID, userID).Scan(
 		&details.TakenFrom, &details.CameraTaken, &latitude, &longitude, &located.Exact, &located.From, &located.Place,
 		&camera.Make, &camera.Model, &camera.Lens, &camera.FocalLength, &camera.FocalLength35mm, &camera.Aperture, &camera.Exposure, &camera.ISO,
-		&details.File.Type, &details.File.Size, &source, &folder.ID, &folder.Path, &details.Caption, &description,
+		&details.File.Type, &details.File.Size, &source, &folder.ID, &folder.Path, &details.Caption,
 		&details.AddedBy, &details.May.Change, &details.May.Correct, &details.May.Trash, &placeWithheld); err != nil {
 		return err
 	}
@@ -214,8 +230,8 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 		folder.Path = strings.Trim(strings.TrimPrefix(folder.Path, source), "/")
 		details.File.Source, details.File.Folder = folderName(source), &folder
 	}
-	if description != "" {
-		details.Description = &Description{description, "ai"}
+	if err := details.readSeen(ctx, transaction); err != nil {
+		return err
 	}
 	rows, _ := transaction.Query(ctx, `
 		SELECT (array_agg(tag_id::text ORDER BY tag.from_file, tag_id))[1], (array_agg(tag.name ORDER BY tag.from_file, tag_id))[1],
@@ -233,6 +249,38 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 		WHERE member.asset_id = $1::uuid AND `+VisibleAlbumSQL+` ORDER BY lower(album.name), album.album_id`, details.Photo.ID, userID)
 	albums, err := pgx.CollectRows(rows, pgx.RowToStructByPos[AlbumName])
 	details.Tags, details.Albums = append(details.Tags, tags...), append(details.Albums, albums...)
+	return err
+}
+
+// readSeen adds what a model has seen, with the corrections of people. The caption of
+// a person does not take the place of that of a model here, because both are shown.
+func (details *Details) readSeen(ctx context.Context, transaction pgx.Tx) error {
+	rows, _ := transaction.Query(ctx, `
+		SELECT given.detail, COALESCE(given.said, seen.text), COALESCE(seen.model, ''), seen.made_at, given.said IS NOT NULL
+		FROM carlina.assets AS asset
+		LEFT JOIN carlina.photo_corrections AS said ON said.asset_id = asset.asset_id
+		CROSS JOIN LATERAL (VALUES ('caption', NULL), ('text', said.text), ('landmarks', said.landmarks)) AS given (detail, said)
+		LEFT JOIN carlina.photo_descriptions AS seen
+		  ON seen.asset_id = asset.asset_id AND seen.revision_id = asset.current_revision_id AND seen.detail = given.detail AND seen.shown
+		WHERE asset.asset_id = $1::uuid AND COALESCE(given.said, seen.text) IS NOT NULL`, details.Photo.ID)
+	var detail, text string
+	var by SeenBy
+	_, err := pgx.ForEachRow(rows, []any{&detail, &text, &by.Model, &by.At, &by.Corrected}, func() error {
+		if by.At != nil {
+			by.At = new(by.At.UTC())
+		}
+		switch detail {
+		case descriptions.Caption:
+			if text != "" {
+				details.Description = &SeenText{text, by}
+			}
+		case descriptions.Text:
+			details.Text = &SeenText{text, by}
+		case descriptions.Landmarks:
+			details.Landmarks = &SeenLandmarks{descriptions.Names(text), by}
+		}
+		return nil
+	})
 	return err
 }
 

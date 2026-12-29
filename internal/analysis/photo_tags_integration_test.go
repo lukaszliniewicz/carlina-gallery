@@ -30,12 +30,11 @@ func TestPhotoTagsFollowEveryChange(t *testing.T) {
 	}
 	subject, food, animal, plant := node("subject"), node("subject.food"), node("subject.animal"), node("subject.plant")
 	photograph, painting := node("media.photograph"), node("media.painting")
-	photo := ReviewTarget{AssetID: f.assets[0], RevisionID: f.revisions[0]}
 	assertTags := func(want map[string]string) {
 		t.Helper()
 		testsupport.CheckPhotoTags(t, f.pool)
 		got := make(map[string]string)
-		rows, err := f.pool.Query(f.ctx, `SELECT tag_id::text, origin FROM carlina.photo_tags WHERE asset_id = $1::uuid`, photo.AssetID)
+		rows, err := f.pool.Query(f.ctx, `SELECT tag_id::text, origin FROM carlina.photo_tags WHERE asset_id = $1::uuid`, f.assets[0])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,24 +89,18 @@ func TestPhotoTagsFollowEveryChange(t *testing.T) {
 	assertTags(map[string]string{food: "person", animal: "ai", photograph: "ai"})
 	must(tag(painting))
 	assertTags(map[string]string{food: "ai", animal: "ai", painting: "person"})
-	review := ReviewInput{AssetID: photo.AssetID, RevisionID: photo.RevisionID, RequestKey: "hide", BlockedNodeIDs: []string{animal}}
-	_, err = f.repo.WriteReview(f.ctx, f.human(), review)
-	must(err)
+	f.hide(t, animal)
 	assertTags(map[string]string{food: "ai", painting: "person"})
 
 	// Whoever hides a tag hides what is below it, also after the tag has moved.
-	review.RequestKey, review.ExpectedGeneration, review.BlockedNodeIDs = "hide-branch", 1, []string{subject}
-	_, err = f.repo.WriteReview(f.ctx, f.human(), review)
-	must(err)
+	f.hide(t, subject)
 	assertTags(map[string]string{painting: "person"})
 	scene := node("scene")
 	_, err = tagged.ApplyTaxonomy(f.ctx, actor, tags.TaxonomyInput{LibraryID: f.fx.LibraryID, ExpectedGeneration: 1,
 		Operation: tags.TaxonomyMove, NodeID: animal, ParentNodeID: scene, IdempotencyKey: "move"})
 	must(err)
 	assertTags(map[string]string{painting: "person", animal: "ai"})
-	review.RequestKey, review.ExpectedGeneration, review.BlockedNodeIDs = "hide-nothing", 2, []string{}
-	_, err = f.repo.WriteReview(f.ctx, f.human(), review)
-	must(err)
+	f.hide(t)
 	must(tag(plant))
 	assertTags(map[string]string{food: "ai", animal: "ai", photograph: "ai", plant: "person"})
 
@@ -115,7 +108,7 @@ func TestPhotoTagsFollowEveryChange(t *testing.T) {
 	holder, err := f.pool.Begin(f.ctx)
 	must(err)
 	defer holder.Rollback(f.ctx) //nolint:errcheck
-	_, err = holder.Exec(f.ctx, `SELECT FROM carlina.library_analysis_projection_epochs FOR UPDATE`)
+	_, err = holder.Exec(f.ctx, `LOCK TABLE carlina.photo_tags IN SHARE MODE`)
 	must(err)
 	waiting := func(want int) {
 		t.Helper()

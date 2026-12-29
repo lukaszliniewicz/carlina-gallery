@@ -91,6 +91,9 @@ export async function photosOfMonth(question: Question, month: string, signal?: 
   return question.oldestFirst ? photos.reverse() : photos;
 }
 
+/** The model that has looked at a photo, and when. `corrected` means that a person has said what is shown. */
+type SeenBy = { model?: string; at?: string; corrected?: boolean };
+
 /** What the gallery knows about one photo. Parts that are not known are left out. */
 export type Details = {
   photo: Photo;
@@ -111,7 +114,10 @@ export type Details = {
   };
   file: { type: string; size: number; source?: string; folder?: { id: string; path: string } };
   caption?: string;
-  description?: { text: string };
+  /** What a model has seen. A part is missing if nobody has looked for it, and empty if there is nothing of the kind. */
+  description?: { text: string } & SeenBy;
+  text?: { text: string } & SeenBy;
+  landmarks?: { names: string[] } & SeenBy;
   tags: { id: string; name: string; from: 'person' | 'ai' }[];
   albums: { id: string; name: string }[];
   /** From left to right. Only those who may give names see faces without one. */

@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/descriptions"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 )
 
@@ -17,7 +18,6 @@ import (
 // comes from the undo of a Result.
 type Change struct {
 	name string
-	text []byte
 	// asked is the change without the second key.
 	asked json.RawMessage
 	kind  kind
@@ -39,7 +39,7 @@ func Parse(text []byte) (Change, error) {
 	if json.Unmarshal(text, &given) != nil {
 		return Change{}, photolist.InputError(`"change" is an object with what to change`)
 	}
-	change := Change{text: text}
+	var change Change
 	for name := range given {
 		if !slices.Contains([]string{"as_before", "instead_of", "positions", "cover"}, name) {
 			if change.name != "" {
@@ -86,9 +86,9 @@ func parse(name string, given map[string]json.RawMessage) (kind, error) {
 	case "location":
 		placing := &location{}
 		parsed, target = placing, placing
-	case "caption":
-		writing := &caption{}
-		parsed, target = writing, &writing.text
+	case descriptions.Caption, descriptions.Text, descriptions.Landmarks:
+		writing := &correction{detail: name}
+		parsed, target = writing, writing
 	case "trash", "restore":
 		moving := &move{restore: name == "restore"}
 		parsed, target = moving, &moving.yes
@@ -96,7 +96,7 @@ func parse(name string, given map[string]json.RawMessage) (kind, error) {
 		return nil, photolist.InputError(fmt.Sprintf("there is no change %.40q", name))
 	}
 	wrong := photolist.InputError(fmt.Sprintf("the change %q does not have the right form", name))
-	nullable := slices.Contains([]string{"rating", "taken", "location", "caption"}, name)
+	nullable := slices.Contains([]string{"rating", "taken", "location", "caption", "text", "landmarks"}, name)
 	if !nullable && string(value) == "null" {
 		return nil, wrong
 	}

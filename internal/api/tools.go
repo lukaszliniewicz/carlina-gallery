@@ -26,7 +26,7 @@ var tools = map[string]func(*visit, *mcp.Server, string){
 	"find_photos":     offerTool(looks, "Lists photos, the newest first. sum_up_photos counts them.", findPhotos),
 	"look_up":         offerTool(looks, "Finds the tags, albums, folders, places, people and cameras of the photos, each with its condition for a selection.", lookUp),
 	"sum_up_photos":   offerTool(looks, "Counts photos, all together or by month, tag, album or area.", sumUpPhotos),
-	"get_photos":      offerTool(looks, "Says everything about up to 20 photos: date, place, camera, file, caption, description, tags, albums, and what you may do with them.", getPhotos),
+	"get_photos":      offerTool(looks, "Says everything about up to 20 photos: date, place, camera, file, caption, description, text in it, landmarks, tags, albums, and what you may do with them.", getPhotos),
 	"view_photos":     offerTool(looks, "Shows up to 8 photos.", viewPhotos),
 	"download_photos": offerTool(looks, "Gives you the address of an original file, or of a ZIP file with several. Fetch it with the same Authorization header as this server.", downloadPhotos),
 	"change_photos":   offerTool(changes, "Changes up to 10,000 photos in the same way. It goes on if you stop waiting. undo_change takes it back.", applyChange),

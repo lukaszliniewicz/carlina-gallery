@@ -321,12 +321,11 @@ type ResultsInput struct {
 }
 
 type AssetResult struct {
-	ItemID           string                        `json:"item_id"`
-	AssetID          string                        `json:"asset_id"`
-	RevisionID       string                        `json:"revision_id"`
-	Components       map[Component]ComponentResult `json:"components"`
-	UserTags         []UserTag                     `json:"user_tags"`
-	ReviewGeneration int64                         `json:"review_generation"`
+	ItemID     string                        `json:"item_id"`
+	AssetID    string                        `json:"asset_id"`
+	RevisionID string                        `json:"revision_id"`
+	Components map[Component]ComponentResult `json:"components"`
+	UserTags   []UserTag                     `json:"user_tags"`
 }
 
 type ResultPage struct {
@@ -357,31 +356,6 @@ type RunCommand struct {
 	RunID string `json:"run_id"`
 }
 
-type ReviewTarget struct {
-	AssetID    string `json:"asset_id"`
-	RevisionID string `json:"revision_id"`
-}
-
-// ReviewInput replaces the complete human review snapshot. Nil text/landmark
-// overrides mean inherit; a present empty value intentionally suppresses output.
-// Blocked tag concepts mask machine assertions at that node and descendants.
-type ReviewInput struct {
-	AssetID              string    `json:"asset_id"`
-	RevisionID           string    `json:"revision_id"`
-	ExpectedGeneration   int64     `json:"expected_generation"`
-	RequestKey           string    `json:"request_key"`
-	BlockedNodeIDs       []string  `json:"blocked_node_ids"`
-	BlockedLandmarkNames []string  `json:"blocked_landmark_names"`
-	CaptionOverride      *string   `json:"caption_override"`
-	TextOverride         *string   `json:"text_override"`
-	LandmarkOverride     *[]string `json:"landmark_override"`
-}
-
-type Review struct {
-	Generation int64       `json:"generation"`
-	Input      ReviewInput `json:"input"`
-}
-
 type Service interface {
 	Context(context.Context, Actor) (AccessContext, error)
 	ListAssets(context.Context, Actor, AssetListInput) (AssetPage, error)
@@ -396,6 +370,4 @@ type Service interface {
 	Results(context.Context, Actor, ResultsInput) (ResultPage, error)
 	Search(context.Context, Actor, SearchInput) (SearchPage, error)
 	Cancel(context.Context, Actor, RunCommand) (Run, error)
-	ReadReview(context.Context, HumanActor, ReviewTarget) (Review, error)
-	WriteReview(context.Context, HumanActor, ReviewInput) (Review, error)
 }

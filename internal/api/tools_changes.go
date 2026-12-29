@@ -22,7 +22,7 @@ type changeInput struct {
 	Photos    []string  `json:"photos,omitempty" jsonschema:"their IDs"`
 	Selection selection `json:"selection,omitempty" jsonschema:"or as for find_photos"`
 	Expected  *int      `json:"expected,omitempty" jsonschema:"how many photos the selection has, from sum_up_photos"`
-	Change    selection `json:"change" jsonschema:"One of {\"favourite\":true}, {\"rating\":4}, {\"caption\":\"text\"}, {\"add_tags\":[\"ID or name\"]}, {\"remove_tags\":[\"ID or name\"]}, {\"add_to_album\":\"ID\"}, {\"remove_from_album\":\"ID\"}, {\"taken\":{\"at\":\"2024-07-19T14:03\"}} or without the time, {\"taken\":{\"shift_minutes\":-60}}, {\"location\":{\"latitude\":54.6,\"longitude\":18.8}}, {\"location\":{\"place\":7}}, {\"location\":{\"none\":true}}, {\"trash\":true}, {\"restore\":true}. With null, a rating goes, and a caption, taken or location is that of the file again."`
+	Change    selection `json:"change" jsonschema:"One of {\"favourite\":true}, {\"rating\":4}, {\"caption\":\"text\"}, {\"text\":\"what can be read in it\"}, {\"landmarks\":[\"name\"]}, {\"add_tags\":[\"ID or name\"]}, {\"remove_tags\":[\"ID or name\"]}, {\"add_to_album\":\"ID\"}, {\"remove_from_album\":\"ID\"}, {\"taken\":{\"at\":\"2024-07-19T14:03\"}} or without the time, {\"taken\":{\"shift_minutes\":-60}}, {\"location\":{\"latitude\":54.6,\"longitude\":18.8}}, {\"location\":{\"place\":7}}, {\"location\":{\"none\":true}}, {\"trash\":true}, {\"restore\":true}. With null, a rating goes, a caption, taken or location is that of the file again, and text and landmarks are what a model has seen."`
 }
 
 // outcome is what a model needs to know about a change of photos.

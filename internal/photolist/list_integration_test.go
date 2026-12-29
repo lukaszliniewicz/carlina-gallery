@@ -200,10 +200,12 @@ func TestEveryConditionFindsWhatItSays(t *testing.T) {
 		t.Fatal(err)
 	}
 	const (
-		shown = `(SELECT taken_at FROM carlina.listed_photos WHERE asset_id = asset.asset_id AND taken_from <> 'import')`
-		mine  = `(SELECT %s FROM carlina.asset_preference_states WHERE asset_id = asset.asset_id AND scope_user_id = $1::uuid)`
-		point = `(SELECT %s(point) FROM carlina.asset_locations WHERE revision_id = revision.revision_id)`
-		tags  = `asset.asset_id IN (SELECT asset_id FROM carlina.photo_tags JOIN carlina.active_tags AS tag ON tag.node_id = tag_id WHERE %s)`
+		shown   = `(SELECT taken_at FROM carlina.listed_photos WHERE asset_id = asset.asset_id AND taken_from <> 'import')`
+		mine    = `(SELECT %s FROM carlina.asset_preference_states WHERE asset_id = asset.asset_id AND scope_user_id = $1::uuid)`
+		point   = `(SELECT %s(point) FROM carlina.asset_locations WHERE revision_id = revision.revision_id)`
+		tags    = `asset.asset_id IN (SELECT asset_id FROM carlina.photo_tags JOIN carlina.active_tags AS tag ON tag.node_id = tag_id WHERE %s)`
+		caption = `COALESCE((SELECT caption FROM carlina.photo_corrections WHERE asset_id = asset.asset_id),
+			(SELECT text FROM carlina.photo_descriptions WHERE revision_id = revision.revision_id), '')`
 	)
 	name := `lower(revision.source_filename)`
 	for _, test := range []struct{ selection, condition string }{
@@ -248,10 +250,11 @@ func TestEveryConditionFindsWhatItSays(t *testing.T) {
 		{`{"rating":{"min":2}}`, "COALESCE(" + fmt.Sprintf(mine, "rating") + ", details.rating) >= 2"},
 		{`{"name":"IMG_2019"}`, name + ` LIKE 'img\_2019%'`},
 		{`{"name":"cr2 dsc"}`, name + " LIKE 'dsc%cr2'"},
-		{`{"words":"garden red"}`, `revision.revision_id IN (SELECT revision_id FROM carlina.photo_descriptions
-			WHERE text = 'A red garden' OR text LIKE '% red %' AND file.path LIKE '% Garden %/%')`},
-		{`{"words":"\"red garden\""}`, `revision.revision_id IN (SELECT revision_id FROM carlina.photo_descriptions WHERE text = 'A red garden')`},
-		{`{"words":"garden cr2"}`, `(file.path LIKE '% Garden %/%' OR revision.revision_id IN (SELECT revision_id FROM carlina.photo_descriptions WHERE text LIKE '%garden')) AND ` + name + ` LIKE '%cr2'`},
+		{`{"words":"garden red"}`, caption + " = 'A red garden' OR " + caption + " LIKE '% red %' AND file.path LIKE '% Garden %/%'"},
+		{`{"words":"\"red garden\""}`, caption + " = 'A red garden'"},
+		{`{"words":"garden cr2"}`, "(file.path LIKE '% Garden %/%' OR " + caption + " LIKE '%garden') AND " + name + " LIKE '%cr2'"},
+		{`{"words":"\"our garden\""}`, caption + " = 'Our garden'"},
+		{`{"words":"welcome lighthouse"}`, "asset.asset_id IN (SELECT asset_id FROM carlina.photo_corrections WHERE text = 'Welcome' AND landmarks = 'Old lighthouse')"},
 		{`{"words":"archive"}`, "file.path LIKE '%/Archive/%'"},
 		{`{"described":{"model":"example-large"}}`, `revision.revision_id IN (SELECT revision_id FROM carlina.photo_descriptions WHERE model = 'example-large')`},
 		{`{"words":"\"tag 7\""}`, fmt.Sprintf(tags, "label LIKE 'Tag 7%'")},

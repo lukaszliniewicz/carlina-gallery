@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
@@ -285,8 +284,9 @@ func (batch *batch) changeTags(ctx context.Context, known libraryTags, change fu
 	if err != nil {
 		return err
 	}
-	var ids []string
-	own, hidden := map[string][]string{}, map[string][]string{}
+	var ids, hiding []string
+	var hidden []*string
+	own := map[string][]string{}
 	for _, photo := range batch.photos {
 		if _, ok := known[photo.Library]; !ok {
 			batch.refuse(photo.ID, NewTag)
@@ -299,17 +299,13 @@ func (batch *batch) changeTags(ctx context.Context, known libraryTags, change fu
 			batch.unchanged++
 			continue
 		}
-		if onItsWayBack(photo) && !slices.Equal(given.hidden, hiddenBefore) {
-			batch.again = append(batch.again, photo.ID) // as with a caption
-			continue
-		}
 		batch.done(photo.ID, undo...)
 		ids = append(ids, photo.ID)
 		if !maps.Equal(given.own, ownBefore) {
 			own[photo.ID] = slices.Collect(maps.Keys(given.own))
 		}
 		if !slices.Equal(given.hidden, hiddenBefore) {
-			hidden[photo.ID] = given.hidden
+			hiding, hidden = append(hiding, photo.ID), append(hidden, new("{"+strings.Join(given.hidden, ",")+"}"))
 		}
 	}
 	if len(own) > 0 {
@@ -317,10 +313,8 @@ func (batch *batch) changeTags(ctx context.Context, known libraryTags, change fu
 			return err
 		}
 	}
-	if len(hidden) > 0 {
-		if err := analysis.HideTags(ctx, batch.Tx, analysis.HumanActor(batch.actor), batch.key, batch.digest, hidden); err != nil {
-			return err
-		}
+	if err := batch.correct(ctx, "hidden_tags", "uuid[]", hiding, hidden); err != nil {
+		return err
 	}
 	if len(ids) == 0 {
 		return nil
@@ -338,9 +332,7 @@ func (batch *batch) readTags(ctx context.Context) (map[string]*photoTags, error)
 			ARRAY(SELECT unnest(seen.tag_ids)::text FROM carlina.photo_descriptions AS seen
 				WHERE seen.asset_id = asset.asset_id AND seen.revision_id = asset.current_revision_id AND seen.detail = 'tags' AND seen.shown
 				UNION ALL SELECT keyword_id::text FROM carlina.revision_keywords WHERE revision_id = asset.current_revision_id),
-			ARRAY(SELECT jsonb_array_elements_text(NULLIF(entry.snapshot->'blocked_node_ids', 'null'::jsonb)) FROM carlina.analysis_review_states AS state
-				JOIN carlina.analysis_review_revisions AS entry ON entry.review_revision_id = state.head_id
-				WHERE state.asset_id = asset.asset_id)
+			ARRAY(SELECT unnest(hidden_tags)::text FROM carlina.photo_corrections WHERE asset_id = asset.asset_id)
 		FROM carlina.assets AS asset WHERE asset.asset_id = ANY($1::uuid[])`, batch.ids())
 	found := map[string]*photoTags{}
 	var id string

@@ -107,8 +107,10 @@ func (f *fixture) everything(ids ...string) map[string]string {
 			'own ' || COALESCE((SELECT string_agg(tag.label, ', ' ORDER BY tag.label) FROM carlina.user_tag_states AS state
 				JOIN carlina.user_tag_revision_members AS member ON member.user_tag_revision_id = state.active_user_tag_revision_id
 				JOIN carlina.active_tags AS tag ON tag.node_id = member.node_id WHERE state.asset_id = asset.asset_id), ''),
-			'hidden ' || COALESCE((SELECT string_agg(id, ' ' ORDER BY id) FROM jsonb_array_elements_text(NULLIF(review.snapshot->'blocked_node_ids', 'null')) AS id), ''),
-			'caption ' || quote_nullable(review.snapshot->>'caption_override'),
+			'hidden ' || COALESCE((SELECT string_agg(id::text, ' ' ORDER BY id) FROM unnest(said.hidden_tags) AS id), ''),
+			'caption ' || quote_nullable(said.caption),
+			'text ' || quote_nullable(said.text),
+			'landmarks ' || quote_nullable(said.landmarks),
 			'date ' || concat_ws(' ', photo.taken_at, photo.taken_offset, photo.taken_from),
 			'place ' || concat_ws(' ', COALESCE(place.coordinate_mode, 'source'), ST_AsText(place.manual_point), COALESCE(place.release_policy, 'exact'),
 				'shown', (SELECT concat_ws(' ', ST_AsText(point), release_policy, source) FROM carlina.asset_locations WHERE revision_id = asset.current_revision_id)),
@@ -116,8 +118,7 @@ func (f *fixture) everything(ids ...string) map[string]string {
 				FROM carlina.album_photos AS member JOIN carlina.albums AS album USING (album_id) WHERE member.asset_id = asset.asset_id), ''))
 		FROM carlina.assets AS asset
 		LEFT JOIN carlina.listed_photos AS photo ON photo.asset_id = asset.asset_id
-		LEFT JOIN carlina.analysis_review_states AS review_state ON review_state.asset_id = asset.asset_id
-		LEFT JOIN carlina.analysis_review_revisions AS review ON review.review_revision_id = review_state.head_id
+		LEFT JOIN carlina.photo_corrections AS said ON said.asset_id = asset.asset_id
 		LEFT JOIN carlina.asset_location_authority_states AS place_state ON place_state.asset_id = asset.asset_id
 		LEFT JOIN carlina.asset_location_authority_revisions AS place ON place.authority_revision_id = place_state.head_authority_revision_id
 		WHERE cardinality($1::uuid[]) = 0 OR asset.asset_id = ANY($1::uuid[])`, append([]string{}, ids...))
@@ -201,6 +202,8 @@ func (f *fixture) differentPhotos() (ids []string, tag map[string]string) {
 	f.apply(f.owner, `{"favourite":true}`, ids[2])
 	f.apply(f.owner, `{"rating":4}`, ids[2], ids[3])
 	f.apply(f.owner, `{"caption":"Before the storm"}`, ids[2])
+	f.apply(f.owner, `{"text":"Ahoy"}`, ids[3])
+	f.apply(f.owner, `{"landmarks":["Tower"]}`, ids[2], ids[3])
 	f.apply(f.owner, `{"taken":{"at":"1999-12-31T23:59:30","offset":-300}}`, ids[2])
 	f.apply(f.owner, `{"location":{"latitude":54.123456789,"longitude":-18.5}}`, ids[2])
 	return ids, tag
@@ -248,22 +251,23 @@ func TestEveryChangeLeadsBack(t *testing.T) {
 		{`{"location":{"place":11}}`, 4, 0, "shown POINT(18.8 54.6) exact manual"},
 		{`{"location":{"none":true}}`, 4, 0, "place source hidden shown"},
 		{`{"location":null}`, 1, 3, ""},
-		{`{"caption":""}`, 2, 0, "caption ''"},
-		{`{"caption":"Sea"}`, 2, 0, "caption 'Sea'"},
-		{`{"caption":null}`, 1, 1, ""},
+		{`{"caption":""}`, 4, 0, "caption ''"},
+		{`{"caption":"Sea"}`, 4, 0, "caption 'Sea'"},
+		{`{"caption":null}`, 1, 3, ""},
+		{`{"text":"Fish\nmarket"}`, 4, 0, "text 'Fish\nmarket'"},
+		{`{"text":null}`, 1, 3, ""},
+		{`{"landmarks":["Old  Lighthouse","","Tower","Tower"]}`, 4, 0, "landmarks 'Old Lighthouse\nTower'"},
+		{`{"landmarks":["Tower"]}`, 2, 2, "landmarks 'Tower'"},
+		{`{"landmarks":[]}`, 4, 0, "landmarks ''"},
+		{`{"landmarks":null}`, 2, 2, ""},
 		{`{"trash":true}`, 4, 0, "trash_pending"},
 	} {
-		photos := ids
-		if strings.Contains(test.change, "caption") {
-			// A caption asks again what the AI service has said, which is nothing here.
-			photos = []string{ids[0], ids[2]}
-		}
-		before := f.everything(photos...)
-		result := f.apply(f.owner, test.change, photos...)
+		before := f.everything(ids...)
+		result := f.apply(f.owner, test.change, ids...)
 		if result.Changed != test.changed || result.Unchanged != test.unchanged || result.RefusedTotal != 0 || result.Pending != (test.change == `{"trash":true}`) {
 			t.Errorf("%s: %+v", test.change, result)
 		}
-		after := f.everything(photos...)
+		after := f.everything(ids...)
 		different := 0
 		for id := range after {
 			if after[id] != before[id] {

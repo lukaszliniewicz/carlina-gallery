@@ -202,7 +202,9 @@
       </div>
     {/if}
   </dl>
-  {#if details?.description}<Seen {photo} description={details.description.text} {readonly} />{/if}
+  {#if details && (details.description || details.text?.text || details.landmarks?.names.length)}
+    {#key photo.id}<Seen {details} may={may?.change === true} {onchange} />{/key}
+  {/if}
   {#if problem}<p class="form-message error" role="alert">{t.common.loadProblem}</p>{/if}
 </aside>
 {#if naming}<Naming groups={[naming]} onchange={() => names++} onclose={() => (naming = undefined)} />{/if}

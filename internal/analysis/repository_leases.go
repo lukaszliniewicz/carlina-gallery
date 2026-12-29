@@ -640,11 +640,6 @@ func (r *Repository) Submit(ctx context.Context, actor Actor, input SubmitInput)
 	if e = descriptions.Store(ctx, tx, ready); e != nil {
 		return Submission{}, safeDB(e)
 	}
-	for _, item := range selected {
-		if e = refreshGalleryProjection(ctx, tx, g.LibraryID, ReviewTarget{AssetID: item.i.AssetID, RevisionID: item.i.RevisionID}); e != nil {
-			return Submission{}, e
-		}
-	}
 	if e = commit(ctx, tx); e != nil {
 		return Submission{}, e
 	}

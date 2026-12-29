@@ -18,7 +18,6 @@ type analysisRouteStub struct {
 	analysis.Service
 	calls int
 	actor analysis.Actor
-	human analysis.HumanActor
 	err   error
 }
 
@@ -31,11 +30,6 @@ func (s *analysisRouteStub) Input(context.Context, analysis.Actor, analysis.Inpu
 	s.calls++
 	return analysis.Image{ItemID: "opaque-item", SHA256: strings.Repeat("a", 64), Width: 32, Height: 24, Data: []byte("jpeg-test-bytes")}, s.err
 }
-func (s *analysisRouteStub) WriteReview(_ context.Context, a analysis.HumanActor, in analysis.ReviewInput) (analysis.Review, error) {
-	s.calls++
-	s.human = a
-	return analysis.Review{Generation: 1, Input: in}, s.err
-}
 
 const analysisTestToken = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
@@ -45,7 +39,7 @@ func analysisRequest(path, body string) *http.Request {
 	r.Header.Set("Content-Type", "application/json")
 	return r
 }
-func TestAnalysisRoutesSeparateBearerAndBrowserAuthority(t *testing.T) {
+func TestAnalysisRoutesTakeOnlyTheirOwnKeys(t *testing.T) {
 	service := &analysisRouteStub{}
 	handler := New(Dependencies{Analysis: service, Identity: authenticatedStub(identity.SystemRoleUser)})
 	response := httptest.NewRecorder()
@@ -71,32 +65,6 @@ func TestAnalysisRoutesSeparateBearerAndBrowserAuthority(t *testing.T) {
 				t.Fatalf("status=%d calls=%d", w.Code, service.calls)
 			}
 		})
-	}
-	asset := authTestUUID(90)
-	revision := authTestUUID(91)
-	path := "/api/v1/gallery/assets/" + asset + "/analysis-review"
-	body := `{"revision_id":"` + revision + `","expected_generation":0,"request_key":"review-1","blocked_node_ids":[],"blocked_landmark_names":[]}`
-	for _, csrf := range []bool{false, true} {
-		r := authenticatedRequest(http.MethodPut, path, body, csrf)
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, r)
-		want := 403
-		if csrf {
-			want = 200
-		}
-		if w.Code != want {
-			t.Fatalf("csrf=%t status=%d body=%s", csrf, w.Code, w.Body.String())
-		}
-	}
-	if service.human.UserID == "" || service.human.SessionID == "" || service.human.CSRFHash == "" || service.human.RequestID == "" {
-		t.Fatal("incomplete human authority")
-	}
-	r := analysisRequest(path, body)
-	r.Method = http.MethodPut
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, r)
-	if w.Code != 401 {
-		t.Fatalf("bearer review status=%d", w.Code)
 	}
 }
 func TestAnalysisRoutesRejectNonExactBodiesAndHideErrors(t *testing.T) {
