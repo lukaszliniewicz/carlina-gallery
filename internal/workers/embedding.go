@@ -320,6 +320,10 @@ func readPicture(
 	if err != nil {
 		return nil, &embeddingFailure{code: "embedding.object_conversion", again: true}
 	}
+	if int64(len(converted)) > maximum { // A JPEG is larger.
+		clear(converted)
+		return nil, &embeddingFailure{code: "embedding.input_size"}
+	}
 	return converted, nil
 }
 

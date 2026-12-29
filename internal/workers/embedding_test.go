@@ -168,12 +168,17 @@ func TestAPictureIsSentAfterACheckAndForgotten(t *testing.T) {
 func TestModelsGetAJPEGOfAJPEGXL(t *testing.T) {
 	testsupport.PicturesProgram(t)
 	worker, stub := newEmbeddingStub(t)
-	for format, want := range map[media.PreviewFormat]string{media.PreviewJPEG: "a preview", media.PreviewJXL: "a JPEG of a preview"} {
+	for _, format := range []media.PreviewFormat{media.PreviewJPEG, media.PreviewJXL} {
+		want := map[media.PreviewFormat]string{media.PreviewJPEG: "a preview", media.PreviewJXL: "a JPEG of a preview"}[format]
 		stub.picture.Format = format
 		data, err := readPicture(t.Context(), worker.stores, media.NewConverter(0), stub.picture, 1000)
 		if err != nil || string(data) != want {
 			t.Errorf("%s = %q, %v, want %q", format, data, err, want)
 		}
+	}
+	var failure *embeddingFailure
+	if _, err := readPicture(t.Context(), worker.stores, media.NewConverter(0), stub.picture, 10); !errors.As(err, &failure) || failure.code != "embedding.input_size" || failure.again {
+		t.Errorf("a picture that is too large as a JPEG: %v", err)
 	}
 }
 
