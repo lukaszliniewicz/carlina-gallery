@@ -16,7 +16,7 @@
   let busy = $state(false);
   let problem = $state('');
   let frame = $state<HTMLElement>();
-  /** Photos that were here already. */
+  /** Photos that were here already, as many as the server takes. */
   let seen: string[] = [];
   let request = 0;
   /** The gallery makes the pictures of one photo at a time. */
@@ -43,7 +43,7 @@
       if (mine !== request) return;
       const another = made.asset_id !== samples?.asset_id;
       samples = made;
-      seen = [...new Set([...seen, made.asset_id])];
+      seen = [...new Set([...seen, made.asset_id])].slice(-1000);
       if (another) requestAnimationFrame(() => frame?.scrollTo((made.width / scale - frame.clientWidth) / 2, (made.height / scale - frame.clientHeight) / 2));
     } catch (error) {
       if (mine !== request) return;
