@@ -343,6 +343,33 @@ func TestTryingOutRulesWritesNothing(t *testing.T) {
 	}
 }
 
+// Whoever has added a folder can have left the library since then.
+func TestARemovedFolderBelongsToWhoeverAddsItAgain(t *testing.T) {
+	g := newGallery(t)
+	g.save(t, "a.jpg", "a", 0)
+	g.work(t)
+	photo := g.photoIn(t, g.server)
+	other := g.person(t, "another", "admin", "manager")
+	if err := g.sources.RevokeBinding(t.Context(), other, g.server, "test"); err != nil {
+		t.Fatal(err)
+	}
+	g.exec(t, `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = clock_timestamp() WHERE user_id = $1::uuid`, g.session.User.ID)
+	again, err := g.sources.CreateLocalBinding(t.Context(), other, source.CreateLocalBindingInput{LibraryID: g.library, RootID: "photos", RootPath: "/"}, "test")
+	if err != nil || !again.Created || again.Binding.ID != g.server {
+		t.Fatalf("the folder again: %+v, %v", again, err)
+	}
+	if listed, err := g.sources.ListBindings(t.Context(), other); err != nil || len(listed) != 1 || listed[0].ID != g.server {
+		t.Errorf("they see %+v, %v", listed, err)
+	}
+	g.work(t)
+	if back := g.photoIn(t, g.server); back != photo {
+		t.Errorf("the photo %s is now %q", photo, back)
+	}
+	if _, err := g.pool.Exec(t.Context(), `UPDATE carlina.source_bindings SET created_by = $1::uuid WHERE source_binding_id = $2::uuid`, g.session.User.ID, g.server); err == nil {
+		t.Error("a folder that is there belongs to somebody else now")
+	}
+}
+
 // A new photo is there, or not, according to the rules of that moment.
 func TestNewPhotosFollowTheRules(t *testing.T) {
 	g := newGallery(t)
