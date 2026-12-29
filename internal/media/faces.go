@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"os"
 	"path/filepath"
@@ -33,6 +34,9 @@ const (
 	// faces can turn it upright and still has pixels in every corner.
 	cutOutFace   = 256
 	cutOutMargin = 0.5
+	// A cut-out is a JPEG by libvips, whatever the previews are: models read it, and
+	// it is small.
+	cutOutOptions = "[Q=85,keep=none,optimize-coding=true]"
 )
 
 // CertainFace is the score from which a find counts as a face: in groups, for
@@ -195,7 +199,7 @@ func (renderer *Renderer) cutOut(
 // sRGB, which it is.
 func cut(from, to string, area image.Rectangle, face float64) []string {
 	longest := max(1, int(math.Round(float64(max(area.Dx(), area.Dy()))*min(1, cutOutFace/face))))
-	return []string{from, to + "[" + jpegOptions + "]", fmt.Sprintf("%d,%d,%d,%d,%d", longest, area.Min.X, area.Min.Y, area.Dx(), area.Dy())}
+	return []string{from, to + cutOutOptions, fmt.Sprintf("%d,%d,%d,%d,%d", longest, area.Min.X, area.Min.Y, area.Dx(), area.Dy())}
 }
 
 // describeFace also returns the pixels to cut out. The box of a face at the edge ends
@@ -225,10 +229,19 @@ func part(area, photo image.Rectangle) Box {
 		Width: float64(area.Dx()) / width, Height: float64(area.Dy()) / height}
 }
 
-// rgb is a picture with three bytes for each pixel.
+// rgb is a picture in sRGB with three bytes for each pixel.
 type rgb struct {
 	width, height int
 	pixels        []byte
+}
+
+func (rgb) ColorModel() color.Model { return color.RGBAModel }
+
+func (picture rgb) Bounds() image.Rectangle { return image.Rect(0, 0, picture.width, picture.height) }
+
+func (picture rgb) At(x, y int) color.Color {
+	pixel := picture.pixels[3*(y*picture.width+x):]
+	return color.RGBA{R: pixel[0], G: pixel[1], B: pixel[2], A: 255}
 }
 
 // half is a picture with half the width and height.
@@ -249,15 +262,18 @@ func (picture rgb) half() rgb {
 	return half
 }
 
-// readRGB reads a file of libvips in sRGB with 8 bits for each colour: 64 bytes that
-// describe the picture, then the pixels. Transparent parts become white, as in the
-// previews.
+// largestRGB is the longer side of the small preview of a panorama. All other
+// pictures for readRGB are smaller.
+const largestRGB = 1080
+
+// readRGB reads a small picture that scripts/pictures.c has made, in the format of
+// libvips: 64 bytes that describe it, then the pixels.
 func readRGB(path string) (rgb, error) {
 	contents, err := os.ReadFile(path)
 	if err != nil {
 		return rgb{}, previewStorageFailure()
 	}
-	unexpected := renderFailure("media.faces_failed", "the picture to search for faces is not as expected", true)
+	unexpected := renderFailure("media.preview_output", "the pixels of a picture are not as expected", true)
 	if len(contents) < 64 || binary.BigEndian.Uint32(contents) != 0xb6a6f208 {
 		return rgb{}, unexpected
 	}
@@ -265,20 +281,10 @@ func readRGB(path string) (rgb, error) {
 	picture := rgb{width: number(4), height: number(8)}
 	bands, format, coding := number(12), number(20), number(24)
 	contents = contents[64:]
-	if picture.width < 1 || picture.width > faceSearchEdge || picture.height < 1 || picture.height > faceSearchEdge ||
-		bands != 3 && bands != 4 || format != 0 || coding != 0 || len(contents) < picture.width*picture.height*bands {
+	if picture.width < 1 || picture.width > largestRGB || picture.height < 1 || picture.height > largestRGB ||
+		bands != 3 || format != 0 || coding != 0 || len(contents) < 3*picture.width*picture.height {
 		return rgb{}, unexpected
 	}
-	contents = contents[:picture.width*picture.height*bands]
-	if bands == 3 {
-		picture.pixels = contents
-		return picture, nil
-	}
-	picture.pixels = make([]byte, 0, 3*picture.width*picture.height)
-	for pixel := range slices.Chunk(contents, 4) {
-		for _, colour := range pixel[:3] {
-			picture.pixels = append(picture.pixels, byte((int(colour)*int(pixel[3])+255*(255-int(pixel[3]))+127)/255))
-		}
-	}
+	picture.pixels = contents[:3*picture.width*picture.height]
 	return picture, nil
 }

@@ -165,7 +165,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			return len(albums), err
 		}, 45},
 		{"previews for a page of photos", 4500, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
-			browser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{store})
+			browser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{store}, nil)
 			if err != nil {
 				return 0, err
 			}

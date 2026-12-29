@@ -102,7 +102,7 @@ func runEmbeddingWorker(args []string, stdout io.Writer, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
-	worker, err := workers.NewEmbedding(dependencies.search, dependencies.ai, stores,
+	worker, err := workers.NewEmbedding(dependencies.search, dependencies.ai, stores, media.NewConverter(0), // It sees every photo once.
 		workers.EmbeddingOptions{Timeout: *timeout, MaximumBytes: cfg.EmbeddingMaxImageBytes})
 	if err != nil {
 		return err
@@ -155,7 +155,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	workerID := flags.String("worker-id", defaultWorkerID(), "durable lease owner identity")
 	jobTimeout := flags.Duration("job-timeout", 15*time.Minute, "maximum time for one inspection or preview operation")
 	const models = "/usr/local/share/carlina-gallery/"
-	tools := media.Tools{Pictures: "carlina-pictures", Faces: "carlina-faces", FaceModel: models + "yunet.onnx", SFaceModel: models + "sface.onnx"}
+	tools := media.Tools{Pictures: media.PicturesProgram, Faces: "carlina-faces", FaceModel: models + "yunet.onnx", SFaceModel: models + "sface.onnx"}
 	flags.StringVar(&tools.VIPS, "vips-command", "vips", "name or path of libvips")
 	flags.StringVar(&tools.VIPSHeader, "vipsheader-command", "carlina-vipsheader-fields", "name or path of the helper that describes images")
 	flags.StringVar(&tools.LibRaw, "libraw-capabilities-command", "carlina-libraw-capabilities", "name or path of the helper that describes RAW photos")

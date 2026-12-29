@@ -2,17 +2,20 @@ package media
 
 import (
 	"context"
-	"image/jpeg"
+	"fmt"
+	"image"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 )
 
 // PreviewSize names one of the pictures that the gallery shows instead of an
-// original. Every one is a JPEG in sRGB that holds the whole photo.
+// original. Every one is in sRGB and holds the whole photo.
 type PreviewSize string
 
 const (
@@ -21,9 +24,72 @@ const (
 	PreviewLarge  PreviewSize = "large"
 )
 
-// jpegOptions tell libvips how to write previews and cut-outs. Transparent parts
-// become white.
-const jpegOptions = "Q=85,keep=none,background=255,optimize-coding=true"
+// PreviewFormat is the format of the file of a preview.
+type PreviewFormat string
+
+const (
+	PreviewJPEG PreviewFormat = "jpeg"
+	PreviewJXL  PreviewFormat = "jxl"
+)
+
+// Ending is that of the name of the file.
+func (format PreviewFormat) Ending() string {
+	if format == PreviewJXL {
+		return ".jxl"
+	}
+	return ".jpg"
+}
+
+// PreviewQuality is how much of a photo is left in its previews.
+type PreviewQuality string
+
+const (
+	QualityCompact  PreviewQuality = "compact"
+	QualityBalanced PreviewQuality = "balanced"
+	QualityFine     PreviewQuality = "fine"
+)
+
+// PreviewEncoding is how previews are written.
+type PreviewEncoding struct {
+	Format  PreviewFormat  `json:"format"`
+	Quality PreviewQuality `json:"quality"`
+}
+
+// encoderQualities are the numbers for jpegli and for libvips. With them, 37 photos have
+// an SSIMULACRA 2 score of about 70, 75 and 81 on average, in both formats. The two
+// smaller sizes have 75 at least: they take little space, and a grid of them shows
+// blocks first. JPEG by libjpeg-turbo with quality 85, as the gallery wrote it before,
+// has 79 when it is small and 81 when it is large. JPEG XL with 84 has not quite 81,
+// and with 85 it has 83.
+var encoderQualities = map[PreviewEncoding]map[PreviewSize]int{
+	{PreviewJPEG, QualityBalanced}: {PreviewSmall: 83, PreviewMedium: 83, PreviewLarge: 79},
+	{PreviewJPEG, QualityFine}:     {PreviewSmall: 90, PreviewMedium: 90, PreviewLarge: 88},
+	{PreviewJPEG, QualityCompact}:  {PreviewLarge: 68},
+	{PreviewJXL, QualityBalanced}:  {PreviewSmall: 77, PreviewMedium: 77, PreviewLarge: 76},
+	{PreviewJXL, QualityFine}:      {PreviewSmall: 85, PreviewMedium: 85, PreviewLarge: 85},
+	{PreviewJXL, QualityCompact}:   {PreviewLarge: 67},
+}
+
+// Valid says whether the gallery can write previews like this.
+func (encoding PreviewEncoding) Valid() bool { return encoderQualities[encoding] != nil }
+
+// For returns how the previews of one size are written. The smaller ones are never
+// compact.
+func (encoding PreviewEncoding) For(size PreviewSize) PreviewEncoding {
+	if size != PreviewLarge && encoding.Quality == QualityCompact {
+		encoding.Quality = QualityBalanced
+	}
+	return encoding
+}
+
+// options are those for scripts/pictures.c.
+func (encoding PreviewEncoding) options(size PreviewSize) string {
+	quality := encoderQualities[encoding.For(size)][size]
+	if encoding.Format == PreviewJXL {
+		return fmt.Sprintf("[Q=%d,effort=3,keep=none]", quality)
+	}
+	return fmt.Sprintf("[jpegli=%d]", quality)
+}
 
 // PreviewFile is one finished picture. Its Reader works until the function that
 // received it returns.
@@ -54,20 +120,25 @@ func previewEdge(size PreviewSize, width, height int) int {
 
 // PreviewMemory is the memory that has to be free before RenderPreviews starts.
 // Measured with 24 and 45 megapixels: a progressive JPEG and a JPEG XL need up to
-// 8 bytes for a pixel, AVIF and RAW up to 18.
-func PreviewMemory(format imageformat.Format, width, height int) int64 {
+// 8 bytes for a pixel, AVIF and RAW up to 18. The previews are written after that, for
+// which JPEG XL needs up to 183 MiB and JPEG 53.
+func PreviewMemory(format imageformat.Format, width, height int, encoding PreviewEncoding) int64 {
 	perPixel := int64(8)
 	descriptor, _ := sourceDescriptor(format)
 	if descriptor.Raw || format == imageformat.FormatAVIF || format == imageformat.FormatHEIC || format == imageformat.FormatHEIF {
 		perPixel = 18
 	}
-	return 64<<20 + min(int64(width)*int64(height)*perPixel, 2<<30)
+	reading, writing := 64<<20+min(int64(width)*int64(height)*perPixel, 2<<30), int64(0)
+	if encoding.Format == PreviewJXL {
+		writing = 192 << 20
+	}
+	return max(reading, writing)
 }
 
 // RenderPreviews makes the given previews of one original and hands each of
 // them to use. The original is decoded once.
 func (renderer *Renderer) RenderPreviews(
-	ctx context.Context, source Original, sizes []PreviewSize, use func(PreviewFile) error,
+	ctx context.Context, source Original, sizes []PreviewSize, encoding PreviewEncoding, use func(PreviewFile) error,
 ) error {
 	directory, input, err := renderer.prepare(ctx, source)
 	if err != nil {
@@ -85,20 +156,68 @@ func (renderer *Renderer) RenderPreviews(
 	} else if err := renderer.upright(ctx, directory, input, picture, largest); err != nil {
 		return err
 	}
-	path := func(size PreviewSize) string { return filepath.Join(directory, string(size)+".jpg") }
+	// The program needs less memory when the largest one comes first.
+	sizes = slices.SortedStableFunc(slices.Values(sizes), func(one, other PreviewSize) int {
+		return previewEdge(other, source.Width, source.Height) - previewEdge(one, source.Width, source.Height)
+	})
+	edge := func(size PreviewSize) string { return strconv.Itoa(previewEdge(size, source.Width, source.Height)) }
+	path := func(size PreviewSize) string { return filepath.Join(directory, string(size)+encoding.Format.Ending()) }
 	wanted := []string{""} // The picture has the right colours already.
-	for _, size := range sizes {
-		wanted = append(wanted, picture, path(size)+"["+jpegOptions+",profile="+profilePath(directory)+"]", strconv.Itoa(previewEdge(size, source.Width, source.Height)))
+	// The fingerprint comes from the pixels, so that it is the same for every format.
+	var small string
+	if slices.Contains(sizes, PreviewSmall) {
+		small = filepath.Join(directory, "small.v")
+		wanted = append(wanted, picture, small, edge(PreviewSmall))
 	}
-	if err := renderer.run(ctx, renderer.options.PicturesCommand, wanted...); err != nil {
+	for _, size := range sizes {
+		from := picture
+		if size == PreviewSmall {
+			from = small
+		}
+		wanted = append(wanted, from, path(size)+encoding.options(size), edge(size))
+	}
+	printed, err := renderer.output(ctx, renderer.options.PicturesCommand, wanted...)
+	if err != nil {
 		return err
 	}
-	for _, size := range sizes {
-		if err := usePreview(path(size), size, previewEdge(size, source.Width, source.Height), use); err != nil {
+	made, err := pictureSizes(printed, len(sizes))
+	if err != nil {
+		return err
+	}
+	for index, size := range sizes {
+		if max(made[index].X, made[index].Y) != previewEdge(size, source.Width, source.Height) {
+			return renderFailure("media.source_dimensions", "media source dimensions changed after inspection", false)
+		}
+		file := PreviewFile{Size: size, Width: made[index].X, Height: made[index].Y}
+		if size == PreviewSmall {
+			pixels, err := readRGB(small)
+			if err != nil {
+				return err
+			}
+			file.Fingerprint = new(Fingerprint(pixels))
+		}
+		if err := usePreview(path(size), file, use); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// pictureSizes reads the width and height of the last files that scripts/pictures.c
+// has made.
+func pictureSizes(printed []byte, count int) ([]image.Point, error) {
+	lines := strings.Split(strings.TrimSpace(string(printed)), "\n")
+	sizes := make([]image.Point, count)
+	for index := range sizes {
+		line := len(lines) - count + index
+		if line < 0 {
+			return nil, renderFailure("media.preview_output", "the program for pictures has not made all of them", true)
+		}
+		if _, err := fmt.Sscanf(lines[line], "%d %d", &sizes[index].X, &sizes[index].Y); err != nil {
+			return nil, renderFailure("media.preview_output", "the program for pictures has not made all of them", true)
+		}
+	}
+	return sizes, nil
 }
 
 // prepare makes a private directory with the sRGB profile and a checked copy of
@@ -155,40 +274,26 @@ func (renderer *Renderer) upright(ctx context.Context, directory, input, output 
 }
 
 func (renderer *Renderer) run(ctx context.Context, command string, arguments ...string) error {
-	if message, err := renderer.runner.Run(ctx, command, arguments...); err != nil {
-		return classifyRenderCommandFailure(ctx, err, message)
-	}
-	return nil
+	_, err := renderer.output(ctx, command, arguments...)
+	return err
 }
 
-func usePreview(path string, size PreviewSize, edge int, use func(PreviewFile) error) error {
+func (renderer *Renderer) output(ctx context.Context, command string, arguments ...string) ([]byte, error) {
+	printed, err := renderer.runner.Run(ctx, command, arguments...)
+	if err != nil {
+		return nil, classifyRenderCommandFailure(ctx, err, printed)
+	}
+	return printed, nil
+}
+
+func usePreview(path string, preview PreviewFile, use func(PreviewFile) error) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return previewStorageFailure()
 	}
 	defer file.Close()
-	config, err := jpeg.DecodeConfig(file)
-	if err != nil {
-		return renderFailure("media.preview_output", "the preview is not a JPEG", true)
-	}
-	if max(config.Width, config.Height) != edge {
-		return renderFailure("media.source_dimensions", "media source dimensions changed after inspection", false)
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return previewStorageFailure()
-	}
-	finished := PreviewFile{Size: size, Width: config.Width, Height: config.Height, Reader: file}
-	if size == PreviewSmall {
-		picture, err := jpeg.Decode(file)
-		if err != nil {
-			return renderFailure("media.preview_output", "the preview is not a JPEG", true)
-		}
-		finished.Fingerprint = new(Fingerprint(picture))
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return previewStorageFailure()
-		}
-	}
-	return use(finished)
+	preview.Reader = file
+	return use(preview)
 }
 
 func previewStorageFailure() error {

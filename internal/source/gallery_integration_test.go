@@ -152,7 +152,7 @@ func (g *gallery) Inspect(_ context.Context, photo media.InspectionSource) (medi
 	return media.Inspection{Version: media.InspectionVersion, SourceWidth: 3, SourceHeight: 2, Width: 3, Height: 2, Orientation: 1, Details: details}, err
 }
 
-func (g *gallery) RenderPreviews(_ context.Context, photo media.Original, sizes []media.PreviewSize, use func(media.PreviewFile) error) error {
+func (g *gallery) RenderPreviews(_ context.Context, photo media.Original, sizes []media.PreviewSize, _ media.PreviewEncoding, use func(media.PreviewFile) error) error {
 	if _, err := io.Copy(io.Discard, photo.Reader); err != nil {
 		return err
 	}

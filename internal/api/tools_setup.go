@@ -17,6 +17,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mapsettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
@@ -62,15 +63,17 @@ type shownComputer struct {
 }
 
 type shownSettings struct {
-	LargestFileMB  int64  `json:"largest_file_mb"`
-	TemporaryMB    int64  `json:"temporary_space_mb"`
-	RescanMinutes  int    `json:"rescan_minutes"`
-	LargeInAdvance bool   `json:"large_previews_in_advance"`
-	Faces          bool   `json:"faces"`
-	MapStyle       string `json:"map_style"`
-	Nextcloud      string `json:"nextcloud"`
-	OwnNetwork     bool   `json:"own_network,omitempty"`
-	SearchModel    string `json:"search_model"`
+	LargestFileMB  int64                `json:"largest_file_mb"`
+	TemporaryMB    int64                `json:"temporary_space_mb"`
+	RescanMinutes  int                  `json:"rescan_minutes"`
+	PreviewFormat  media.PreviewFormat  `json:"preview_format"`
+	PreviewQuality media.PreviewQuality `json:"preview_quality"`
+	LargeInAdvance bool                 `json:"large_previews_in_advance"`
+	Faces          bool                 `json:"faces"`
+	MapStyle       string               `json:"map_style"`
+	Nextcloud      string               `json:"nextcloud"`
+	OwnNetwork     bool                 `json:"own_network,omitempty"`
+	SearchModel    string               `json:"search_model"`
 }
 
 type backlog struct {
@@ -153,7 +156,7 @@ func (visit *visit) setup() (setup, error) {
 	found.Computer = shownComputer{here.Processors, gigabytes(here.MemoryBytes), gigabytes(here.FreeMemoryBytes), gigabytes(here.DiskBytes), gigabytes(here.FreeDiskBytes)}
 	found.Settings = shownSettings{
 		LargestFileMB: limits.LargestFileBytes / megabyte, TemporaryMB: limits.TemporarySpaceBytes / megabyte, RescanMinutes: limits.RescanMinutes,
-		LargeInAdvance: pictures.LargeInAdvance, Faces: faceState.Enabled, MapStyle: chosenMap.StyleURL, Nextcloud: nextcloud.URL, OwnNetwork: nextcloud.OwnNetwork,
+		PreviewFormat: pictures.Format, PreviewQuality: pictures.Quality, LargeInAdvance: pictures.LargeInAdvance, Faces: faceState.Enabled, MapStyle: chosenMap.StyleURL, Nextcloud: nextcloud.URL, OwnNetwork: nextcloud.OwnNetwork,
 		SearchModel: cmp.Or(found.searchModels.NextSpaceID, found.searchModels.SpaceID),
 	}
 	found.Previews, found.Faces = backlog{pictures.Waiting, pictures.Failed}, backlog{faceState.Waiting, faceState.Failed}
@@ -400,18 +403,20 @@ func (found setup) adviseOnModels(say func(string, ...any), page func(string) st
 }
 
 type settingsInput struct {
-	LargestFileMB    *int64  `json:"largest_file_mb,omitempty" jsonschema:"larger files stay out"`
-	TemporarySpaceMB *int64  `json:"temporary_space_mb,omitempty" jsonschema:"for copies while photos come in, at least largest_file_mb"`
-	RescanMinutes    *int    `json:"rescan_minutes,omitempty" jsonschema:"how often the folders are looked through"`
-	LargeInAdvance   *bool   `json:"large_previews_in_advance,omitempty" jsonschema:"or else a large one is made when somebody opens the photo"`
-	Faces            *bool   `json:"faces,omitempty" jsonschema:"search photos for faces"`
-	MapStyle         *string `json:"map_style,omitempty" jsonschema:"address of a MapLibre style, such as https://tiles.openfreemap.org/styles/liberty, or empty for no map. Its server learns which areas people look at"`
-	Nextcloud        *string `json:"nextcloud,omitempty" jsonschema:"its address as in a browser, or empty for none"`
-	OwnNetwork       *bool   `json:"own_network,omitempty" jsonschema:"whether that Nextcloud is in the home network"`
-	Expected         *int    `json:"expected,omitempty" jsonschema:"for another Nextcloud address: how many accounts have to sign in again, as the call without it says"`
-	SearchModel      string  `json:"search_model,omitempty" jsonschema:"of a model in check_setup"`
-	CheckService     string  `json:"check_service,omitempty" jsonschema:"service of a model, to test it again"`
-	Again            string  `json:"again,omitempty" jsonschema:"failed_previews, failed_faces, or all_previews, which takes long"`
+	LargestFileMB    *int64               `json:"largest_file_mb,omitempty" jsonschema:"larger files stay out"`
+	TemporarySpaceMB *int64               `json:"temporary_space_mb,omitempty" jsonschema:"for copies while photos come in, at least largest_file_mb"`
+	RescanMinutes    *int                 `json:"rescan_minutes,omitempty" jsonschema:"how often the folders are looked through"`
+	PreviewFormat    media.PreviewFormat  `json:"preview_format,omitempty" jsonschema:"jpeg, or jxl, which takes less space. Who cannot read JPEG XL gets a JPEG that is made at that moment"`
+	PreviewQuality   media.PreviewQuality `json:"preview_quality,omitempty" jsonschema:"compact, balanced or fine"`
+	LargeInAdvance   *bool                `json:"large_previews_in_advance,omitempty" jsonschema:"or else a large one is made when somebody opens the photo"`
+	Faces            *bool                `json:"faces,omitempty" jsonschema:"search photos for faces"`
+	MapStyle         *string              `json:"map_style,omitempty" jsonschema:"address of a MapLibre style, such as https://tiles.openfreemap.org/styles/liberty, or empty for no map. Its server learns which areas people look at"`
+	Nextcloud        *string              `json:"nextcloud,omitempty" jsonschema:"its address as in a browser, or empty for none"`
+	OwnNetwork       *bool                `json:"own_network,omitempty" jsonschema:"whether that Nextcloud is in the home network"`
+	Expected         *int                 `json:"expected,omitempty" jsonschema:"for another Nextcloud address: how many accounts have to sign in again, as the call without it says"`
+	SearchModel      string               `json:"search_model,omitempty" jsonschema:"of a model in check_setup"`
+	CheckService     string               `json:"check_service,omitempty" jsonschema:"service of a model, to test it again"`
+	Again            string               `json:"again,omitempty" jsonschema:"failed_previews, failed_faces, or all_previews, which takes long: those of another format or quality than the chosen one, or all if there are none"`
 }
 
 func changeSettings(visit *visit, input settingsInput) ([]mcp.Content, error) {
@@ -473,13 +478,24 @@ func changeSettings(visit *visit, input settingsInput) ([]mcp.Content, error) {
 			return nil, err
 		}
 	}
+	if input.PreviewFormat != "" || input.PreviewQuality != "" || input.LargeInAdvance != nil {
+		var chosen previews.Status
+		if err := visit.ask(http.MethodGet, settings+"previews", nil, &chosen); err != nil {
+			return nil, err
+		}
+		if err := change("previews", http.MethodPut, "previews", map[string]any{
+			"format": cmp.Or(input.PreviewFormat, chosen.Format), "quality": cmp.Or(input.PreviewQuality, chosen.Quality),
+			"large_in_advance": *cmp.Or(input.LargeInAdvance, &chosen.LargeInAdvance),
+		}); err != nil {
+			return nil, err
+		}
+	}
 	type step struct {
 		wanted                bool
 		name, method, address string
 		body                  any
 	}
 	for _, step := range []step{
-		{input.LargeInAdvance != nil, "large_previews_in_advance", http.MethodPut, "previews", map[string]any{"large_in_advance": input.LargeInAdvance}},
 		{input.Faces != nil, "faces", http.MethodPut, "faces", map[string]any{"enabled": input.Faces}},
 		{input.MapStyle != nil, "map_style", http.MethodPut, "map", map[string]any{"style_url": input.MapStyle}},
 		{input.SearchModel != "", "search_model", http.MethodPut, "ai/search", map[string]any{"space_id": input.SearchModel}},

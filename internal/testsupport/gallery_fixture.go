@@ -148,10 +148,11 @@ func InsertPreview(ctx context.Context, tx pgx.Tx, revisionID, size, content str
 	digest := sha256.Sum256([]byte(content))
 	err = tx.QueryRow(ctx, `
 		INSERT INTO carlina.previews (
-			preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with
+			preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with,
+			format, quality
 		)
 		SELECT gen_random_uuid(), revision.library_id, revision.asset_id, revision.revision_id, library.preview_store_id,
-			$2, 768, 512, $3, $4, 1
+			$2, 768, 512, $3, $4, 1, 'jpeg', 'balanced'
 		FROM carlina.asset_revisions AS revision
 		JOIN carlina.libraries AS library ON library.library_id = revision.library_id
 		WHERE revision.revision_id = $1::uuid
@@ -162,7 +163,7 @@ func InsertPreview(ctx context.Context, tx pgx.Tx, revisionID, size, content str
 // WritePreviewFile writes the file of a preview into the folder of its store.
 func WritePreviewFile(t testing.TB, folder, previewID, content string) {
 	t.Helper()
-	key, err := storage.PreviewObjectKey(previewID)
+	key, err := storage.PreviewObjectKey(previewID, ".jpg")
 	if err != nil {
 		t.Fatal(err)
 	}

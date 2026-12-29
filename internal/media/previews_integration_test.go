@@ -12,9 +12,12 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
@@ -67,6 +70,15 @@ func withColourProfile(t *testing.T, original, profile []byte) []byte {
 	}
 	contents := append([]byte{0xff, 0xd8, 0xff, 0xe2, byte(length >> 8), byte(length)}, payload...)
 	return append(contents, original[2:]...)
+}
+
+func asJPEG(t *testing.T, contents []byte) []byte {
+	t.Helper()
+	converted, err := NewConverter(0).JPEG(t.Context(), "a preview", func(context.Context) ([]byte, error) { return contents, nil })
+	if err != nil {
+		t.Fatalf("%v: %s", err, Cause(err))
+	}
+	return converted
 }
 
 // TestRenderPreviewsWithLibvips needs the image tools; see the variables below.
@@ -160,43 +172,52 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 		{"JPEG XL", convert(previewPNG(t, colours), ".jxl", "copy"), imageformat.FormatJXL, 1200, 800, plain, previewRed, previewBlue},
 		{"HEIC", convert(previewPNG(t, colours), ".heic", "copy"), imageformat.FormatHEIC, 1200, 800, plain, previewRed, previewBlue},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			var got []image.Point
-			err := renderer.RenderPreviews(t.Context(), previewSource(test.contents, test.width, test.height, test.format),
-				[]PreviewSize{PreviewSmall, PreviewMedium, PreviewLarge}, func(file PreviewFile) error {
-					contents, err := io.ReadAll(file.Reader)
-					if err != nil {
-						return err
-					}
-					picture, err := jpeg.Decode(bytes.NewReader(contents))
-					if err != nil {
-						return err
-					}
-					size := picture.Bounds().Size()
-					if size != image.Pt(file.Width, file.Height) {
-						t.Errorf("%s: reported as %dx%d, is %v", file.Size, file.Width, file.Height, size)
-					}
-					got = append(got, size)
-					if picture.ColorModel() != color.YCbCrModel {
-						t.Errorf("%s: colour model %T, want three channels", file.Size, picture.At(0, 0))
-					}
-					if !bytes.Contains(contents, []byte("ICC_PROFILE\x00")) || bytes.Contains(contents, []byte("Exif\x00")) {
-						t.Errorf("%s: want the sRGB profile and no other metadata", file.Size)
-					}
-					first, last := picture.At(2, 2), picture.At(size.X-3, size.Y-3)
-					if !colorNear(color.NRGBAModel.Convert(first).(color.NRGBA), test.first, 12) ||
-						!colorNear(color.NRGBAModel.Convert(last).(color.NRGBA), test.last, 12) {
-						t.Errorf("%s: colours %v and %v, want %v and %v", file.Size, first, last, test.first, test.last)
-					}
-					return nil
-				})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if [3]image.Point(got) != test.want {
-				t.Errorf("sizes = %v, want %v", got, test.want)
-			}
-		})
+		for _, format := range []PreviewFormat{PreviewJPEG, PreviewJXL} {
+			t.Run(test.name+" as "+string(format), func(t *testing.T) {
+				sizes := []PreviewSize{PreviewSmall, PreviewMedium, PreviewLarge}
+				var got [3]image.Point
+				err := renderer.RenderPreviews(t.Context(), previewSource(test.contents, test.width, test.height, test.format),
+					sizes, PreviewEncoding{format, QualityBalanced}, func(file PreviewFile) error {
+						contents, err := io.ReadAll(file.Reader)
+						if err != nil {
+							return err
+						}
+						if format == PreviewJXL {
+							if !bytes.HasPrefix(contents, []byte{0xff, 0x0a}) {
+								t.Errorf("%s: starts with %x, want JPEG XL without metadata", file.Size, contents[:2])
+							}
+							contents = asJPEG(t, contents)
+						}
+						picture, err := jpeg.Decode(bytes.NewReader(contents))
+						if err != nil {
+							return err
+						}
+						size := picture.Bounds().Size()
+						if size != image.Pt(file.Width, file.Height) {
+							t.Errorf("%s: reported as %dx%d, is %v", file.Size, file.Width, file.Height, size)
+						}
+						got[slices.Index(sizes, file.Size)] = size
+						if picture.ColorModel() != color.YCbCrModel {
+							t.Errorf("%s: colour model %T, want three channels", file.Size, picture.At(0, 0))
+						}
+						if !bytes.Contains(contents, []byte("ICC_PROFILE\x00")) || bytes.Contains(contents, []byte("Exif\x00")) {
+							t.Errorf("%s: want the sRGB profile and no other metadata", file.Size)
+						}
+						first, last := picture.At(2, 2), picture.At(size.X-3, size.Y-3)
+						if !colorNear(color.NRGBAModel.Convert(first).(color.NRGBA), test.first, 12) ||
+							!colorNear(color.NRGBAModel.Convert(last).(color.NRGBA), test.last, 12) {
+							t.Errorf("%s: colours %v and %v, want %v and %v", file.Size, first, last, test.first, test.last)
+						}
+						return nil
+					})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != test.want {
+					t.Errorf("sizes = %v, want %v", got, test.want)
+				}
+			})
+		}
 	}
 
 	// The pixels of this DNG are noise, so only reading and sizing are checked.
@@ -204,7 +225,7 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 		contents := testmedia.EXIF("II*\x00", testmedia.WithPicture(nil, true), nil, nil)
 		var got []image.Point
 		err := renderer.RenderPreviews(t.Context(), previewSource(contents, 64, 48, imageformat.FormatDNG),
-			[]PreviewSize{PreviewSmall}, func(file PreviewFile) error {
+			[]PreviewSize{PreviewSmall}, balancedJPEG, func(file PreviewFile) error {
 				picture, err := jpeg.Decode(file.Reader)
 				if err == nil {
 					got = append(got, picture.Bounds().Size())
@@ -219,11 +240,36 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 	t.Run("incomplete file", func(t *testing.T) {
 		contents := previewJPEG(t, colours)
 		err := renderer.RenderPreviews(context.Background(),
-			previewSource(contents[:len(contents)/2], 1200, 800, imageformat.FormatJPEG), []PreviewSize{PreviewSmall},
+			previewSource(contents[:len(contents)/2], 1200, 800, imageformat.FormatJPEG), []PreviewSize{PreviewSmall}, balancedJPEG,
 			func(PreviewFile) error { return nil })
 		if code, _, _ := ClassifyRenderError(err); code != "media.preview_encode" {
 			t.Errorf("error = %v", err)
 		}
 	})
 	assertEmptyDirectory(t, root)
+
+	// Galleries have fingerprints of small previews that libjpeg-turbo wrote.
+	t.Run("fingerprints", func(t *testing.T) {
+		for _, name := range []string{"colour.jpg", "group.jpg"} {
+			contents, photo := facePicture(t, name)
+			size := photo.Bounds().Size()
+			edge := strconv.Itoa(previewEdge(PreviewSmall, size.X, size.Y))
+			before, err := jpeg.Decode(bytes.NewReader(convert(contents, ".jpg", "thumbnail", edge, "--height", edge)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, format := range []PreviewFormat{PreviewJPEG, PreviewJXL} {
+				err := renderer.RenderPreviews(t.Context(), previewSource(contents, size.X, size.Y, imageformat.FormatJPEG),
+					[]PreviewSize{PreviewSmall}, PreviewEncoding{format, QualityBalanced}, func(file PreviewFile) error {
+						if differ := bits.OnesCount64(*file.Fingerprint ^ Fingerprint(before)); differ > 2 {
+							t.Errorf("%s as %s: %d bits differ", name, format, differ)
+						}
+						return nil
+					})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	})
 }

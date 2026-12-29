@@ -1,13 +1,18 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
@@ -79,10 +84,11 @@ func (catalog *BrowserCatalog) RequestPreviews(
 	return photos, nil
 }
 
-// OpenPreview opens the file of a preview if this user may see the photo now. If
-// the file is gone it returns storage.ErrObjectNotFound, and the preview is
-// already being made again.
-func (catalog *BrowserCatalog) OpenPreview(ctx context.Context, userID, previewID string) (Delivery, error) {
+// OpenPreview opens a preview if this user may see the photo now. A JPEG XL comes as
+// it is only if jxl says that the caller can read it, and otherwise as a JPEG. If the
+// file is gone it returns storage.ErrObjectNotFound, and the preview is already being
+// made again.
+func (catalog *BrowserCatalog) OpenPreview(ctx context.Context, userID, previewID string, jxl bool) (Delivery, error) {
 	file, err := catalog.previews.Authorize(ctx, userID, previewID)
 	if errors.Is(err, previews.ErrNotFound) {
 		return Delivery{}, ErrNotFound
@@ -90,26 +96,47 @@ func (catalog *BrowserCatalog) OpenPreview(ctx context.Context, userID, previewI
 	if err != nil {
 		return Delivery{}, err
 	}
-	return catalog.OpenPreviewFile(ctx, file)
-}
-
-// OpenPreviewFile opens the file of a preview for a caller that may read the
-// photo. A preview whose file is gone is made again.
-func (catalog *BrowserCatalog) OpenPreviewFile(ctx context.Context, file previews.File) (Delivery, error) {
-	store, exists := catalog.stores[file.BackendKey]
-	if !exists {
-		return Delivery{}, fmt.Errorf("preview store is unavailable")
+	if file.Format == media.PreviewJXL && !jxl {
+		return catalog.convertPreview(ctx, file)
 	}
-	object, err := store.Open(ctx, file.ObjectKey, 0, -1)
-	if errors.Is(err, storage.ErrObjectNotFound) {
-		if err := catalog.previews.MissingFile(ctx, file.ID); err != nil {
-			return Delivery{}, err
-		}
-	}
+	object, err := catalog.openPreviewFile(ctx, file)
 	if err != nil {
 		return Delivery{}, err
 	}
 	return Delivery{
-		Reader: object.Reader, MediaType: "image/jpeg", SHA256: file.SHA256, Bytes: file.Bytes, Length: object.Length,
+		Reader: object.Reader, MediaType: "image/" + string(file.Format), SHA256: file.SHA256, Bytes: file.Bytes, Length: object.Length,
 	}, nil
+}
+
+func (catalog *BrowserCatalog) convertPreview(ctx context.Context, file previews.File) (Delivery, error) {
+	picture, err := catalog.converter.JPEG(ctx, file.ID, func(ctx context.Context) ([]byte, error) {
+		object, err := catalog.openPreviewFile(ctx, file)
+		if err != nil {
+			return nil, err
+		}
+		defer object.Reader.Close() //nolint:errcheck // Only read.
+		return io.ReadAll(object.Reader)
+	})
+	if err != nil {
+		return Delivery{}, fmt.Errorf("convert a preview: %w", err)
+	}
+	digest, length := sha256.Sum256(picture), int64(len(picture))
+	return Delivery{
+		Reader: io.NopCloser(bytes.NewReader(picture)), MediaType: "image/jpeg", SHA256: hex.EncodeToString(digest[:]), Bytes: length, Length: length,
+	}, nil
+}
+
+// openPreviewFile makes a preview again whose file is gone.
+func (catalog *BrowserCatalog) openPreviewFile(ctx context.Context, file previews.File) (storage.ReadResult, error) {
+	store, exists := catalog.stores[file.BackendKey]
+	if !exists {
+		return storage.ReadResult{}, fmt.Errorf("preview store is unavailable")
+	}
+	object, err := store.Open(ctx, file.ObjectKey, 0, -1)
+	if errors.Is(err, storage.ErrObjectNotFound) {
+		if err := catalog.previews.MissingFile(ctx, file.ID); err != nil {
+			return storage.ReadResult{}, err
+		}
+	}
+	return object, err
 }

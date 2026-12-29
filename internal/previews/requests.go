@@ -135,16 +135,16 @@ func request(
 	return states, nil
 }
 
-// missing lists the pictures that a photo still needs. have holds the round of
-// every picture that exists.
-func missing(have map[media.PreviewSize]int, wanted jobPayload, chosen Settings) []media.PreviewSize {
+// missing lists the pictures that a photo still needs. have holds every picture that
+// exists.
+func missing(have map[media.PreviewSize]made, wanted jobPayload, chosen Settings) []media.PreviewSize {
 	needed := []media.PreviewSize{media.PreviewSmall, media.PreviewMedium}
 	if _, exists := have[media.PreviewLarge]; exists || wanted.Large || chosen.LargeInAdvance {
 		needed = append(needed, media.PreviewLarge)
 	}
 	sizes := needed[:0]
 	for _, size := range needed {
-		if round, exists := have[size]; !exists || round < chosen.Round || wanted.Again {
+		if picture, exists := have[size]; !exists || chosen.again(size, picture) || wanted.Again {
 			sizes = append(sizes, size)
 		}
 	}

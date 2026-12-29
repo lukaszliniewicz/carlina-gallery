@@ -28,7 +28,7 @@ func (f *previewFixture) BeginDeepZoom(ctx context.Context, source media.Origina
 func (f *previewFixture) prepareDeepZoom(t *testing.T, photo testsupport.Photo) *catalog.BrowserCatalog {
 	t.Helper()
 	f.worker.deepZoomRenderer = f
-	browser, err := catalog.NewBrowserCatalog(f.pool, []storage.ObjectStore{f.store})
+	browser, err := catalog.NewBrowserCatalog(f.pool, []storage.ObjectStore{f.store}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

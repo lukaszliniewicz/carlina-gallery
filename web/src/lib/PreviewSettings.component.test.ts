@@ -8,7 +8,7 @@ import { session } from '../test/fixtures';
 const path = '/api/v1/admin/settings/previews';
 
 async function show(current: { waiting?: number; failed?: number } = {}) {
-  const state = { large_in_advance: false, waiting: 0, failed: 0, ...current };
+  const state = { format: 'jpeg', quality: 'balanced', large_in_advance: false, waiting: 0, failed: 0, ...current };
   const server = fakeServer({
     [`GET ${path}`]: () => ({ ...state }),
     [`PUT ${path}`]: { ...state, large_in_advance: true, waiting: 1200 },
@@ -27,7 +27,7 @@ describe('preview settings', () => {
     expect(screen.getByText('All previews are ready.')).toBeTruthy();
     await user.click(advance);
     expect(await screen.findByText('1,200 photos are waiting for previews.')).toBeTruthy();
-    expect(server.calls(`PUT ${path}`).map((request) => request.body)).toEqual([{ large_in_advance: true }]);
+    expect(server.calls(`PUT ${path}`).map((request) => request.body)).toEqual([{ format: 'jpeg', quality: 'balanced', large_in_advance: true }]);
   });
 
   it('undoes the choice when it could not be saved', async () => {

@@ -118,7 +118,7 @@ var rights = map[string]right{
 	"GET /api/v1/admin/settings/ai/search":        by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),
 	"GET /api/v1/admin/settings/importing":        by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin).andFor("change_settings"),
 	"GET /api/v1/admin/settings/nextcloud":        by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin).andFor("change_settings"),
-	"GET /api/v1/admin/settings/previews":         by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),
+	"GET /api/v1/admin/settings/previews":         by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin).andFor("change_settings"),
 	"GET /api/v1/admin/settings/faces":            by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),
 	"GET /api/v1/admin/settings/map":              by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),
 	"GET /api/v1/libraries/{libraryID}/time-zone": by("check_setup", identity.ScopeAdminRead, identity.ScopeAdmin),

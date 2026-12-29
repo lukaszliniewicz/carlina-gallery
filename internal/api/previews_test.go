@@ -15,6 +15,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -27,14 +28,15 @@ type stubPreviews struct {
 	assetIDs []string
 	large    bool
 	priority int16
+	jxl      bool
 
 	status previews.Status
 	actor  settings.Actor
 	err    error
 }
 
-func (stub *stubPreviews) OpenPreview(_ context.Context, userID, previewID string) (catalog.Delivery, error) {
-	stub.calls = append(stub.calls, "open")
+func (stub *stubPreviews) OpenPreview(_ context.Context, userID, previewID string, jxl bool) (catalog.Delivery, error) {
+	stub.calls, stub.jxl = append(stub.calls, "open"), jxl
 	if stub.openErr != nil {
 		return catalog.Delivery{}, stub.openErr
 	}
@@ -56,12 +58,12 @@ func (stub *stubPreviews) Status(context.Context) (previews.Status, error) {
 	return stub.status, nil
 }
 
-func (stub *stubPreviews) SaveLargeInAdvance(_ context.Context, actor settings.Actor, wanted bool) error {
-	stub.calls, stub.actor, stub.status.LargeInAdvance = append(stub.calls, "save"), actor, wanted
+func (stub *stubPreviews) Save(_ context.Context, actor settings.Actor, encoding media.PreviewEncoding, large bool) error {
+	stub.calls, stub.actor, stub.status.PreviewEncoding, stub.status.LargeInAdvance = append(stub.calls, "save"), actor, encoding, large
 	return stub.err
 }
 
-func (stub *stubPreviews) MakeAllAgain(_ context.Context, actor settings.Actor) error {
+func (stub *stubPreviews) Remake(_ context.Context, actor settings.Actor) error {
 	stub.calls, stub.actor = append(stub.calls, "remake"), actor
 	return stub.err
 }
@@ -101,7 +103,7 @@ func TestPreviewStaysInTheBrowserForOneSession(t *testing.T) {
 		t.Fatalf("status=%d body=%q", shown.Code, shown.Body)
 	}
 	for name, want := range map[string]string{
-		"Cache-Control": "private, max-age=31536000, immutable", "Vary": "Cookie", "ETag": etag,
+		"Cache-Control": "private, max-age=31536000, immutable", "Vary": "Cookie, Accept", "ETag": etag,
 		"Content-Type": "image/jpeg", "Content-Length": "9", "X-Content-Type-Options": "nosniff",
 		"Cross-Origin-Resource-Policy": "same-origin",
 	} {
@@ -122,6 +124,38 @@ func TestPreviewStaysInTheBrowserForOneSession(t *testing.T) {
 	handler.ServeHTTP(signOut, authenticatedRequest(http.MethodPost, "/api/v1/auth/logout", "", true))
 	if signOut.Code != http.StatusOK || signOut.Header().Get("Clear-Site-Data") != `"cache"` {
 		t.Fatalf("signing out: status=%d headers=%v", signOut.Code, signOut.Header())
+	}
+}
+
+// The values are those that the browsers send, for a picture in a page and for one that
+// is opened in a tab of its own.
+func TestWhoGetsJPEGXL(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		accept []string
+		want   bool
+	}{
+		"Chrome 155":        {[]string{"image/jxl,image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"}, true},
+		"Firefox 158":       {[]string{"image/avif,image/jxl,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5"}, true},
+		"Safari 17":         {[]string{"image/webp,image/avif,image/jxl,image/heic,image/heic-sequence,video/*;q=0.8,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5"}, true},
+		"Chrome 155, tab":   {[]string{"text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"}, true},
+		"Firefox 158, tab":  {[]string{"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}, false},
+		"Edge 121":          {[]string{"image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"}, false},
+		"fetch, curl":       {[]string{"*/*"}, false},
+		"nothing":           {nil, false},
+		"not wanted":        {[]string{"image/jxl;q=0, image/jpeg"}, false},
+		"wanted a little":   {[]string{"image/jpeg, Image/JXL; q=0.1"}, true},
+		"in a second line":  {[]string{"image/jpeg", "image/jxl"}, true},
+		"not a weight":      {[]string{"image/jxl;q=much"}, false},
+		"something like it": {[]string{"image/jxl-sequence"}, false},
+	} {
+		stub := &stubPreviews{}
+		request := authenticatedRequest(http.MethodGet, "/api/v1/previews/"+authTestUUID(20), "", false)
+		request.Header["Accept"] = test.accept
+		response := serve(previewHandler(identity.SystemRoleUser, stub, io.Discard), request)
+		if response.Code != http.StatusOK || stub.jxl != test.want {
+			t.Errorf("%s: status=%d, JPEG XL %t, want %t", name, response.Code, stub.jxl, test.want)
+		}
 	}
 }
 
@@ -203,16 +237,17 @@ func TestPagesAskForMissingPreviews(t *testing.T) {
 func TestAnAdministratorChangesPreviews(t *testing.T) {
 	t.Parallel()
 	const path = "/api/v1/admin/settings/previews"
+	compact := media.PreviewEncoding{Format: media.PreviewJPEG, Quality: media.QualityCompact}
 	for _, test := range []struct {
 		method, path, body string
 		calls              []string
 		answer             string
 	}{
-		{http.MethodPut, path, `{"large_in_advance":true}`, []string{"save", "top up"}, `{"large_in_advance":true,"waiting":7,"failed":2,"photos":0}`},
-		{http.MethodPost, path + "/retry", "", []string{"retry", "top up"}, `{"large_in_advance":false,"waiting":7,"failed":2,"photos":0}`},
-		{http.MethodPost, path + "/remake", "", []string{"remake", "top up"}, `{"large_in_advance":false,"waiting":7,"failed":2,"photos":0}`},
+		{http.MethodPut, path, `{"format":"jxl","quality":"fine","large_in_advance":true}`, []string{"save", "top up"}, `{"format":"jxl","quality":"fine","large_in_advance":true,"waiting":7,"failed":2,"others":3,"photos":0}`},
+		{http.MethodPost, path + "/retry", "", []string{"retry", "top up"}, `{"format":"jpeg","quality":"compact","large_in_advance":false,"waiting":7,"failed":2,"others":3,"photos":0}`},
+		{http.MethodPost, path + "/remake", "", []string{"remake", "top up"}, `{"format":"jpeg","quality":"compact","large_in_advance":false,"waiting":7,"failed":2,"others":3,"photos":0}`},
 	} {
-		stub := &stubPreviews{status: previews.Status{Waiting: 7, Failed: 2}}
+		stub := &stubPreviews{status: previews.Status{PreviewEncoding: compact, Waiting: 7, Failed: 2, Others: 3}}
 		administrator := previewHandler(identity.SystemRoleAdmin, stub, io.Discard)
 		member := previewHandler(identity.SystemRoleUser, stub, io.Discard)
 		for name, refused := range map[string]*httptest.ResponseRecorder{
@@ -234,15 +269,19 @@ func TestAnAdministratorChangesPreviews(t *testing.T) {
 		}
 	}
 
-	stub := &stubPreviews{status: previews.Status{Waiting: 7}}
+	stub := &stubPreviews{status: previews.Status{PreviewEncoding: compact, Waiting: 7}}
 	administrator := previewHandler(identity.SystemRoleAdmin, stub, io.Discard)
-	for _, body := range []string{`{}`, `{"large_in_advance":null}`, `{"large_in_advance":"yes"}`, `{"round":5}`} {
+	for _, body := range []string{
+		`{}`, `{"large_in_advance":true}`, `{"format":"jpeg","quality":"fine"}`, `{"format":"jpeg","quality":"fine","large_in_advance":null}`,
+		`{"format":"jpeg","quality":"fine","large_in_advance":"yes"}`, `{"format":"webp","quality":"fine","large_in_advance":true}`,
+		`{"format":"jpeg","quality":"libjpeg-85","large_in_advance":true}`, `{"format":"jpeg","quality":"fine","large_in_advance":true,"round":5}`,
+	} {
 		if response := serve(administrator, authenticatedRequest(http.MethodPut, path, body, true)); response.Code != http.StatusBadRequest || len(stub.calls) != 0 {
 			t.Errorf("%s: status=%d calls=%v", body, response.Code, stub.calls)
 		}
 	}
 	if response := serve(administrator, authenticatedRequest(http.MethodGet, path, "", false)); response.Code != http.StatusOK ||
-		strings.TrimSpace(response.Body.String()) != `{"large_in_advance":false,"waiting":7,"failed":0,"photos":0}` {
+		strings.TrimSpace(response.Body.String()) != `{"format":"jpeg","quality":"compact","large_in_advance":false,"waiting":7,"failed":0,"others":0,"photos":0}` {
 		t.Errorf("read: status=%d body=%s", response.Code, response.Body)
 	}
 	if response := serve(previewHandler(identity.SystemRoleUser, stub, io.Discard), authenticatedRequest(http.MethodGet, path, "", false)); response.Code != http.StatusForbidden {

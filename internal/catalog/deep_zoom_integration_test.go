@@ -42,7 +42,7 @@ func TestDeepZoomPrepareRecoversPartialPyramidAndClosesRevokedAuthority(t *testi
 		t.Fatal(err)
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, "deep.zoom."+suffix, storeKey)
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

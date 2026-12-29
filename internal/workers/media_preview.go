@@ -23,7 +23,7 @@ const (
 	// codeWorkerStopped is the failure of a job whose worker stops. Another one can
 	// take it at once.
 	codeWorkerStopped = "media.worker_stopped"
-	// maximumPreviewBytes is far above the largest JPEG of 2,560 pixels.
+	// maximumPreviewBytes is far above the largest picture of 2,560 pixels.
 	maximumPreviewBytes = 64 << 20
 	// cleanUpTime is how long the deletion of old files may keep the worker from
 	// looking for new jobs.
@@ -78,7 +78,7 @@ func (worker *MediaWorker) deletePreviewFile(ctx context.Context, storeKey, obje
 
 // PreviewRenderer makes the pictures of one original.
 type PreviewRenderer interface {
-	RenderPreviews(context.Context, media.Original, []media.PreviewSize, func(media.PreviewFile) error) error
+	RenderPreviews(context.Context, media.Original, []media.PreviewSize, media.PreviewEncoding, func(media.PreviewFile) error) error
 }
 
 // previewFailure is an error with the short code that the job keeps.
@@ -189,18 +189,20 @@ func (worker *MediaWorker) withOriginal(
 	if !exists {
 		return nil, previewOutage("media.store_unavailable", "the store of the original is not available on this worker")
 	}
-	err = worker.withPicture(ctx, store, input.ObjectKey, work.Source, use)
+	err = worker.withPicture(ctx, store, input.ObjectKey, work.Source, work.Encoding, use)
 	if errors.Is(err, storage.ErrObjectNotFound) {
 		return nil, &previewFailure{Failure: jobs.Failure{Code: "media.object_missing", Message: "the original is missing in its store"}}
 	}
 	return nil, err
 }
 
-// withPicture opens a file and hands it to use as soon as there is memory for it.
+// withPicture opens a file and hands it to use as soon as there is memory for it, and
+// for previews if they are made of it.
 func (worker *MediaWorker) withPicture(
-	ctx context.Context, store storage.ObjectStore, key string, picture media.Original, use func(media.Original) error,
+	ctx context.Context, store storage.ObjectStore, key string, picture media.Original, encoding media.PreviewEncoding,
+	use func(media.Original) error,
 ) error {
-	releaseMemory, err := worker.reserveRenderMemory(ctx, media.PreviewMemory(picture.Format, picture.Width, picture.Height))
+	releaseMemory, err := worker.reserveRenderMemory(ctx, media.PreviewMemory(picture.Format, picture.Width, picture.Height, encoding))
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -228,8 +230,7 @@ func (worker *MediaWorker) withPicture(
 func (worker *MediaWorker) useNewPhoto(
 	ctx context.Context, target catalog.InspectionTarget, original media.Original, searchFaces bool,
 ) (made previews.Finished, found faces.Finished) {
-	if worker.options.Previews == nil || worker.options.PreviewRenderer == nil ||
-		media.PreviewMemory(original.Format, original.Width, original.Height) > worker.inspectionMemory() {
+	if worker.options.Previews == nil || worker.options.PreviewRenderer == nil {
 		return made, found
 	}
 	// What has been read still has to be written down, so not all the time is for this.
@@ -240,7 +241,7 @@ func (worker *MediaWorker) useNewPhoto(
 	}
 	work, err := worker.options.Previews.LoadNew(ctx, target.AssetID, target.LibraryID, target.RevisionID)
 	destination, exists := worker.stores[work.BackendKey]
-	if err != nil || !exists {
+	if err != nil || !exists || media.PreviewMemory(original.Format, original.Width, original.Height, work.Encoding) > worker.inspectionMemory() {
 		return made, found
 	}
 	if searchFaces {
@@ -258,22 +259,24 @@ func (worker *MediaWorker) useNewPhoto(
 func (worker *MediaWorker) makePictures(
 	ctx context.Context, destination storage.ObjectStore, work previews.Work, original media.Original,
 ) (pictures []previews.Picture, err error) {
-	ids, err := worker.options.Previews.Reserve(ctx, work.StoreID, len(work.Sizes))
+	ids, err := worker.options.Previews.Reserve(ctx, work)
 	if err != nil {
 		return nil, err
 	}
 	renderContext, finish := observability.Start(ctx, observability.MediaRender)
 	defer func() { finish(observability.OutcomeForError(err)) }()
-	err = worker.options.PreviewRenderer.RenderPreviews(renderContext, original, work.Sizes, func(file media.PreviewFile) error {
-		picture, err := storePreview(ctx, destination, ids[len(pictures)], file)
+	err = worker.options.PreviewRenderer.RenderPreviews(renderContext, original, work.Sizes, work.Encoding, func(file media.PreviewFile) error {
+		picture, err := storePreview(ctx, destination, ids[len(pictures)], work.Encoding.Format, file)
 		pictures = append(pictures, picture)
 		return err
 	})
 	return pictures, err
 }
 
-func storePreview(ctx context.Context, store storage.ObjectStore, id string, file media.PreviewFile) (previews.Picture, error) {
-	key, err := storage.PreviewObjectKey(id)
+func storePreview(
+	ctx context.Context, store storage.ObjectStore, id string, format media.PreviewFormat, file media.PreviewFile,
+) (previews.Picture, error) {
+	key, err := storage.PreviewObjectKey(id, format.Ending())
 	if err != nil {
 		return previews.Picture{}, err
 	}

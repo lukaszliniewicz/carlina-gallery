@@ -122,7 +122,7 @@ func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, photos, userID,
 	check(err)
 	store, err := storage.NewLocalStore("photos", folder)
 	check(err)
-	browser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{store}, nil)
 	check(err)
 	files, err := catalog.New(pool)
 	check(err)

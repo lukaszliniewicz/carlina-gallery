@@ -43,7 +43,7 @@ func newSearchFixture(t *testing.T) *searchFixture {
 	}
 	f.lists = photolist.New(f.pool)
 	f.lists.Model = search.NewTexts(f.pool, f, 100, 1, slog.New(slog.DiscardHandler))
-	f.embedder, err = NewEmbedding(f.search, f, []storage.ObjectStore{f.store}, EmbeddingOptions{})
+	f.embedder, err = NewEmbedding(f.search, f, []storage.ObjectStore{f.store}, nil, EmbeddingOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestANewPhotoIsFoundWithoutAnybodyOpeningIt(t *testing.T) {
 	f.embed(t, EmbeddingSummary{Embedded: 1})
 	f.expectFound(t, first, added)
 	f.expectProgress(t, search.Progress{Ready: 2})
-	if !slices.Equal(f.pictures, []string{"medium", "medium"}) {
+	if !slices.Equal(f.pictures, []string{"medium.jpg", "medium.jpg"}) {
 		t.Fatalf("the model got %q", f.pictures)
 	}
 }

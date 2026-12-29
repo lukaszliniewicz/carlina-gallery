@@ -35,7 +35,7 @@ func TestDeepZoomReclaimFencesDeliveryUsesRetainedKeysAndRegenerates(t *testing.
 		t.Fatal(err)
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, "deep.zoom.reclaim."+suffix, storeKey)
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,7 +618,7 @@ func TestDeepZoomIsMadeAgainAfterAHalfFinishedPyramidWasCleared(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, "deep.zoom.half", store.BackendKey())
-	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
+	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

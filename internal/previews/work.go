@@ -23,6 +23,8 @@ type Work struct {
 	Source media.Original
 	// Sizes are the pictures to make. It is empty when nothing is missing.
 	Sizes []media.PreviewSize
+	// Encoding is how to write them.
+	Encoding media.PreviewEncoding
 	// StoreID and BackendKey name the store for the pictures. They are empty
 	// while the library has no store that takes new files.
 	StoreID    string
@@ -47,12 +49,12 @@ func (repository *Repository) Load(ctx context.Context, job jobs.Job) (Work, err
 	if err != nil {
 		return Work{}, err
 	}
-	work.round, work.again = chosen.Round, wanted.Again
-	rounds, err := readRounds(ctx, repository.pool, work.RevisionID)
+	work.Encoding, work.round, work.again = chosen.PreviewEncoding, chosen.Round, wanted.Again
+	have, err := readMade(ctx, repository.pool, work.RevisionID)
 	if err != nil {
 		return Work{}, err
 	}
-	work.Sizes = missing(rounds, wanted, chosen)
+	work.Sizes = missing(have, wanted, chosen)
 	return work, nil
 }
 
@@ -101,7 +103,7 @@ func (repository *Repository) LoadNew(ctx context.Context, assetID, libraryID, r
 	if err != nil {
 		return Work{}, err
 	}
-	work := Work{AssetID: assetID, LibraryID: libraryID, RevisionID: revisionID, round: chosen.Round}
+	work := Work{AssetID: assetID, LibraryID: libraryID, RevisionID: revisionID, Encoding: chosen.PreviewEncoding, round: chosen.Round}
 	var large bool
 	err = repository.pool.QueryRow(ctx, `
 		SELECT store.store_id::text, store.backend_key,
@@ -135,9 +137,9 @@ func PublishNew(ctx context.Context, transaction pgx.Tx, assetID string, made Fi
 	return replace(ctx, transaction, made.Work, made.Pictures)
 }
 
-// Reserve returns the IDs for new pictures.
-func (repository *Repository) Reserve(ctx context.Context, storeID string, count int) ([]string, error) {
-	return files.Reserve(ctx, repository.pool, storeID, count)
+// Reserve returns the IDs for the new pictures.
+func (repository *Repository) Reserve(ctx context.Context, work Work) ([]string, error) {
+	return files.Reserve(ctx, repository.pool, work.StoreID, len(work.Sizes), work.Encoding.Format.Ending())
 }
 
 // Publish shows the finished pictures instead of older ones and ends the job.
@@ -160,7 +162,7 @@ func (repository *Repository) Publish(ctx context.Context, lease jobs.Lease, wor
 		if err := replace(ctx, transaction, work, pictures); err != nil {
 			return err
 		}
-		rounds, err := readRounds(ctx, transaction, work.RevisionID)
+		have, err := readMade(ctx, transaction, work.RevisionID)
 		if err != nil {
 			return err
 		}
@@ -169,7 +171,7 @@ func (repository *Repository) Publish(ctx context.Context, lease jobs.Lease, wor
 			return err
 		}
 		wanted.Again = wanted.Again && !work.again
-		if len(missing(rounds, wanted, chosen)) == 0 {
+		if len(missing(have, wanted, chosen)) == 0 {
 			job, err = repository.Complete(ctx, transaction, lease)
 			return err
 		}
@@ -277,7 +279,7 @@ func replace(ctx context.Context, transaction pgx.Tx, work Work, pictures []Pict
 		work.AssetID, work.RevisionID, sizes); err != nil {
 		return fmt.Errorf("remove replaced previews: %w", err)
 	}
-	if err := files.Keep(ctx, transaction, work.StoreID, ids); err != nil {
+	if err := files.Keep(ctx, transaction, work.StoreID, ids, work.Encoding.Format.Ending()); err != nil {
 		return err
 	}
 	for _, picture := range pictures {
@@ -287,33 +289,35 @@ func replace(ctx context.Context, transaction pgx.Tx, work Work, pictures []Pict
 		}
 		if _, err := transaction.Exec(ctx, `
 			INSERT INTO carlina.previews (
-				preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with, fingerprint
-			) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8, $9, $10, $11, $12)`,
+				preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with, fingerprint,
+				format, quality
+			) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 			picture.ID, work.LibraryID, work.AssetID, work.RevisionID, work.StoreID, picture.Size,
-			picture.Width, picture.Height, picture.Bytes, picture.SHA256, work.round, fingerprint); err != nil {
+			picture.Width, picture.Height, picture.Bytes, picture.SHA256, work.round, fingerprint,
+			work.Encoding.Format, work.Encoding.For(picture.Size).Quality); err != nil {
 			return fmt.Errorf("record preview: %w", err)
 		}
 	}
 	return nil
 }
 
-func readRounds(ctx context.Context, query interface {
+func readMade(ctx context.Context, query interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, revisionID string) (map[media.PreviewSize]int, error) {
-	rows, err := query.Query(ctx, `SELECT size, made_with FROM carlina.previews WHERE revision_id = $1::uuid`, revisionID)
+}, revisionID string) (map[media.PreviewSize]made, error) {
+	rows, err := query.Query(ctx, `SELECT size, format, quality, made_with FROM carlina.previews WHERE revision_id = $1::uuid`, revisionID)
 	if err != nil {
 		return nil, fmt.Errorf("read previews of a photo: %w", err)
 	}
-	rounds := make(map[media.PreviewSize]int)
+	have := make(map[media.PreviewSize]made)
 	var size media.PreviewSize
-	var round int
-	if _, err := pgx.ForEachRow(rows, []any{&size, &round}, func() error {
-		rounds[size] = round
+	var picture made
+	if _, err := pgx.ForEachRow(rows, []any{&size, &picture.encoding.Format, &picture.encoding.Quality, &picture.round}, func() error {
+		have[size] = picture
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read previews of a photo: %w", err)
 	}
-	return rounds, nil
+	return have, nil
 }
 
 // releaseKey lets the next request for this photo make a new job.

@@ -116,7 +116,7 @@ func (f *fixture) load(t *testing.T) (jobs.Lease, Work) {
 // render stands for the worker: it returns pictures without writing files.
 func (f *fixture) render(t *testing.T, work Work) []Picture {
 	t.Helper()
-	ids, err := f.previews.Reserve(t.Context(), work.StoreID, len(work.Sizes))
+	ids, err := f.previews.Reserve(t.Context(), work)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,16 +191,18 @@ var (
 func TestFileKeyIsTheKeyOfTheStore(t *testing.T) {
 	f := newFixture(t)
 	const id = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
-	want, err := storage.PreviewObjectKey(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got string
-	if err := f.pool.QueryRow(t.Context(), `SELECT `+fileKey+` FROM (SELECT $1::uuid AS preview_id) AS preview`, id).Scan(&got); err != nil {
-		t.Fatal(err)
-	}
-	if got != want {
-		t.Fatalf("key in SQL = %q, want %q", got, want)
+	for _, format := range []media.PreviewFormat{media.PreviewJPEG, media.PreviewJXL} {
+		want, err := storage.PreviewObjectKey(id, format.Ending())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := f.pool.QueryRow(t.Context(), `SELECT `+fileKey+` FROM (SELECT $1::uuid AS preview_id, $2::text AS format) AS preview`, id, format).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("key in SQL = %q, want %q", got, want)
+		}
 	}
 }
 
@@ -578,8 +580,8 @@ func TestAuthorizePreview(t *testing.T) {
 	other := testsupport.NewGallery(t, f.pool, "other").UserID
 
 	file, err := f.previews.Authorize(t.Context(), viewer, id)
-	key, _ := storage.PreviewObjectKey(id)
-	if err != nil || file != (File{ID: id, Width: 540, Height: 360, BackendKey: "photos", ObjectKey: key, SHA256: strings.Repeat("a", 64), Bytes: 1000}) {
+	key, _ := storage.PreviewObjectKey(id, ".jpg")
+	if err != nil || file != (File{ID: id, Format: media.PreviewJPEG, Width: 540, Height: 360, BackendKey: "photos", ObjectKey: key, SHA256: strings.Repeat("a", 64), Bytes: 1000}) {
 		t.Fatalf("Authorize = %+v, %v", file, err)
 	}
 	if _, err := f.previews.Authorize(t.Context(), viewer, folderID); err != nil {
@@ -609,6 +611,7 @@ func TestAuthorizePreview(t *testing.T) {
 
 func (f *fixture) choose(ctx context.Context, t *testing.T, chosen Settings) {
 	t.Helper()
+	chosen.PreviewEncoding = defaults().PreviewEncoding
 	f.exec(t, `
 		INSERT INTO carlina.settings (topic, value) VALUES ('previews', $1)
 		ON CONFLICT (topic) DO UPDATE SET value = excluded.value`, chosen)
@@ -620,7 +623,7 @@ func (f *fixture) choose(ctx context.Context, t *testing.T, chosen Settings) {
 func TestSettingsHideNothing(t *testing.T) {
 	f := newFixture(t)
 	photo := f.photo(t)
-	if chosen, err := f.previews.Settings(t.Context()); err != nil || chosen != (Settings{Round: 1}) {
+	if chosen, err := f.previews.Settings(t.Context()); err != nil || chosen != defaults() {
 		t.Fatalf("settings = %+v, %v", chosen, err)
 	}
 	f.choose(t.Context(), t, Settings{LargeInAdvance: true, Round: 1})
@@ -645,14 +648,14 @@ func TestSettingsHideNothing(t *testing.T) {
 
 func TestAdministratorChangesOneSettingAtATime(t *testing.T) {
 	f := newFixture(t)
-	actor := f.administrator(t)
+	actor, balanced := f.administrator(t), defaults().PreviewEncoding
 	for _, step := range []struct {
 		change func() error
 		want   Settings
 	}{
-		{func() error { return f.previews.MakeAllAgain(t.Context(), actor) }, Settings{Round: 2}},
-		{func() error { return f.previews.SaveLargeInAdvance(t.Context(), actor, true) }, Settings{LargeInAdvance: true, Round: 2}},
-		{func() error { return f.previews.MakeAllAgain(t.Context(), actor) }, Settings{LargeInAdvance: true, Round: 3}},
+		{func() error { return f.previews.Remake(t.Context(), actor) }, Settings{PreviewEncoding: balanced, Round: 2}},
+		{func() error { return f.previews.Save(t.Context(), actor, balanced, true) }, Settings{PreviewEncoding: balanced, LargeInAdvance: true, Round: 2}},
+		{func() error { return f.previews.Remake(t.Context(), actor) }, Settings{PreviewEncoding: balanced, LargeInAdvance: true, Round: 3}},
 	} {
 		if err := step.change(); err != nil {
 			t.Fatal(err)
@@ -665,10 +668,10 @@ func TestAdministratorChangesOneSettingAtATime(t *testing.T) {
 	var changes sync.WaitGroup
 	for number := range 10 {
 		changes.Go(func() {
-			if err := f.previews.MakeAllAgain(t.Context(), actor); err != nil {
+			if err := f.previews.Remake(t.Context(), actor); err != nil {
 				t.Error(err)
 			}
-			if err := f.previews.SaveLargeInAdvance(t.Context(), actor, number%2 == 0); err != nil {
+			if err := f.previews.Save(t.Context(), actor, balanced, number%2 == 0); err != nil {
 				t.Error(err)
 			}
 		})
@@ -677,7 +680,116 @@ func TestAdministratorChangesOneSettingAtATime(t *testing.T) {
 	if got, err := f.previews.Settings(t.Context()); err != nil || got.Round != 13 {
 		t.Fatalf("after ten rounds at once: %+v, %v", got, err)
 	}
-	if err := f.previews.MakeAllAgain(t.Context(), settings.Actor{UserID: f.UserID}); !errors.Is(err, settings.ErrForbidden) {
+	if err := f.previews.Remake(t.Context(), settings.Actor{UserID: f.UserID}); !errors.Is(err, settings.ErrForbidden) {
 		t.Fatalf("without a session: %v", err)
 	}
+}
+
+// encodings returns how the pictures of a photo were written.
+func (f *fixture) encodings(t *testing.T, photo testsupport.Photo) map[media.PreviewSize]media.PreviewEncoding {
+	t.Helper()
+	have, err := readMade(t.Context(), f.pool, photo.RevisionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodings := map[media.PreviewSize]media.PreviewEncoding{}
+	for size, picture := range have {
+		encodings[size] = picture.encoding
+	}
+	return encodings
+}
+
+func TestAnotherFormatIsForNewPicturesUntilTheOthersAreMadeAgain(t *testing.T) {
+	f := newFixture(t)
+	actor := f.administrator(t)
+	compactJXL := media.PreviewEncoding{Format: media.PreviewJXL, Quality: media.QualityCompact}
+	balancedJXL := media.PreviewEncoding{Format: media.PreviewJXL, Quality: media.QualityBalanced}
+	before, recent := f.photo(t), f.photo(t)
+	for _, photo := range []testsupport.Photo{before, recent} {
+		f.request(t, photo, photo == recent, PriorityNew)
+		f.make(t)
+	}
+	status := func(chosen media.PreviewEncoding, waiting, others int) {
+		t.Helper()
+		if got, err := f.previews.Status(t.Context()); err != nil || got != (Status{PreviewEncoding: chosen, Waiting: waiting, Others: others, Photos: f.photos}) {
+			t.Fatalf("status = %+v, %v, want %v with %d waiting and %d others", got, err, chosen, waiting, others)
+		}
+	}
+	save := func(chosen media.PreviewEncoding) {
+		t.Helper()
+		if err := f.previews.Save(t.Context(), actor, chosen, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remake := func() {
+		t.Helper()
+		if err := f.previews.Remake(t.Context(), actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status(defaults().PreviewEncoding, 0, 0)
+	// What a gallery had before it could choose.
+	f.exec(t, `UPDATE carlina.previews SET quality = 'libjpeg-85' WHERE revision_id = $1`, before.RevisionID)
+	status(defaults().PreviewEncoding, 0, 1)
+
+	save(compactJXL)
+	status(compactJXL, 0, 2)
+	if done, queued := f.topUp(t); !done || len(queued) != 0 {
+		t.Fatalf("a new choice puts %v on the list", queued)
+	}
+	added := f.photo(t)
+	f.request(t, added, true, PriorityNew)
+	f.make(t)
+	written := map[media.PreviewSize]media.PreviewEncoding{media.PreviewSmall: balancedJXL, media.PreviewMedium: balancedJXL, media.PreviewLarge: compactJXL}
+	if got := f.encodings(t, added); !maps.Equal(got, written) {
+		t.Fatalf("a new photo has %v, want %v", got, written)
+	}
+	status(compactJXL, 0, 2)
+
+	remake()
+	status(compactJXL, 2, 0)
+	shown := f.shown(t, before)
+	if _, queued := f.topUp(t); len(queued) != 2 || slices.Contains(queued, added.AssetID) {
+		t.Fatalf("queue = %v, want the two others", queued)
+	}
+	if !maps.Equal(f.shown(t, before), shown) {
+		t.Fatal("a picture went away before its replacement was there")
+	}
+	f.make(t)
+	f.make(t)
+	if got := f.encodings(t, recent); !maps.Equal(got, written) {
+		t.Fatalf("a photo that was made again has %v, want %v", got, written)
+	}
+	if got := f.count(t, `SELECT count(*) FROM carlina.preview_files_to_delete WHERE object_key LIKE '%.jpg'`); got != 5 {
+		t.Fatalf("%d JPEGs to delete, want 5", got)
+	}
+	status(compactJXL, 0, 0)
+	if done, _ := f.topUp(t); !done {
+		t.Fatal("something is still made again")
+	}
+
+	// The smaller sizes of compact and balanced are the same.
+	save(balancedJXL)
+	status(balancedJXL, 0, 2)
+	remake()
+	f.topUp(t)
+	lease, work := f.load(t)
+	if !slices.Equal(work.Sizes, []media.PreviewSize{media.PreviewLarge}) {
+		t.Fatalf("made again: %v, want the large one", work.Sizes)
+	}
+	// With another choice, that ends for the photos that were not made yet.
+	save(compactJXL)
+	if job, err := f.previews.Publish(t.Context(), lease, work, f.render(t, work)); err != nil || job.State != jobs.StateSucceeded {
+		t.Fatalf("job = %+v, %v", job, err)
+	}
+	if _, work = f.load(t); len(work.Sizes) != 0 {
+		t.Fatalf("made again: %v, want nothing", work.Sizes)
+	}
+	status(compactJXL, 0, 1)
+
+	remake()
+	status(compactJXL, 1, 0)
+	// Nothing of another kind is left out, so the next time means everything.
+	remake()
+	status(compactJXL, 3, 0)
 }

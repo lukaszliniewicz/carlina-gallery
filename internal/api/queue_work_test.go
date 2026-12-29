@@ -152,11 +152,11 @@ Call next_photos for more photos.
 // halfGallery cannot open one of its pictures.
 type halfGallery struct{ wholeGallery }
 
-func (gallery *halfGallery) OpenPreview(ctx context.Context, userID, id string) (catalog.Delivery, error) {
+func (gallery *halfGallery) OpenPreview(ctx context.Context, userID, id string, jxl bool) (catalog.Delivery, error) {
 	if id == "broken" {
 		return catalog.Delivery{}, errors.New("no such file")
 	}
-	return gallery.wholeGallery.OpenPreview(ctx, userID, id)
+	return gallery.wholeGallery.OpenPreview(ctx, userID, id, jxl)
 }
 
 func TestNobodyGetsAPhotoWithoutItsPicture(t *testing.T) {

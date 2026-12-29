@@ -171,7 +171,7 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	if jobState != "succeeded" || strings.Contains(resultDocument, "latitude") || strings.Contains(resultDocument, "19.9375") {
 		t.Fatalf("job state=%s result=%s", jobState, resultDocument)
 	}
-	browserCatalog, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{localStore, previewStore})
+	browserCatalog, err := catalog.NewBrowserCatalog(pool, []storage.ObjectStore{localStore, previewStore}, nil)
 	if err != nil {
 		t.Fatalf("catalog.NewBrowserCatalog() error = %v", err)
 	}

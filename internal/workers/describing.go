@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/queue"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -44,6 +45,7 @@ type DescribingWorker struct {
 	providers ConnectedProviders
 	lost      LostPictures
 	stores    map[string]storage.ObjectStore
+	converter *media.Converter
 	logger    *slog.Logger
 	// breath is how long a place stays empty after the gallery itself was in trouble. If
 	// the folder of the previews is gone, for example, others need not hurry.
@@ -61,9 +63,11 @@ type servedPerson struct {
 	writer queue.Writer
 }
 
-func NewDescribing(work *queue.Service, connected ConnectedProviders, lost LostPictures, store storage.ObjectStore, logger *slog.Logger) *DescribingWorker {
+func NewDescribing(
+	work *queue.Service, connected ConnectedProviders, lost LostPictures, store storage.ObjectStore, converter *media.Converter, logger *slog.Logger,
+) *DescribingWorker {
 	return &DescribingWorker{
-		queue: work, providers: connected, lost: lost, stores: map[string]storage.ObjectStore{store.BackendKey(): store}, logger: logger,
+		queue: work, providers: connected, lost: lost, stores: map[string]storage.ObjectStore{store.BackendKey(): store}, converter: converter, logger: logger,
 		breath: time.Minute,
 		busy:   map[queue.Writer]int{}, failures: map[queue.Writer]int{}, served: map[servedPerson]time.Time{}, ended: make(chan described),
 	}
@@ -254,7 +258,7 @@ func (one describing) ask(ctx context.Context) (outcome string, err error) {
 	if err != nil {
 		return "", err
 	}
-	data, err := readPicture(ctx, one.worker.stores, picture, maximumDescribedBytes)
+	data, err := readPicture(ctx, one.worker.stores, one.worker.converter, picture, maximumDescribedBytes)
 	if errors.Is(err, storage.ErrObjectNotFound) {
 		err = cmp.Or(one.worker.lost.MissingFile(ctx, picture.ID), errMissingFile)
 	}

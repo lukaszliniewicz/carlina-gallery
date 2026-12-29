@@ -3,10 +3,13 @@ package api
 import (
 	"context"
 	"errors"
+	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -16,16 +19,16 @@ const (
 	maximumPreviewRequest = 100
 
 	// The address of a preview always means the same picture, so a browser does
-	// not have to ask again. Vary makes it ask again for another session, and
-	// signing out empties the cache (see the logout route).
+	// not have to ask again. Vary makes it ask again for another session or with other
+	// formats, and signing out empties the cache (see the logout route).
 	previewCacheControl = "private, max-age=31536000, immutable"
 )
 
 // PreviewSettings is what an administrator can see and change about previews.
 type PreviewSettings interface {
 	Status(context.Context) (previews.Status, error)
-	SaveLargeInAdvance(context.Context, settings.Actor, bool) error
-	MakeAllAgain(context.Context, settings.Actor) error
+	Save(ctx context.Context, actor settings.Actor, encoding media.PreviewEncoding, largeInAdvance bool) error
+	Remake(context.Context, settings.Actor) error
 	RetryFailed(context.Context, settings.Actor) error
 	TopUp(context.Context) (complete bool, err error)
 }
@@ -38,7 +41,7 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 			return
 		}
 		previewID := request.PathValue("previewID")
-		delivery, err := dependencies.Gallery.OpenPreview(request.Context(), session.User.ID, previewID)
+		delivery, err := dependencies.Gallery.OpenPreview(request.Context(), session.User.ID, previewID, namesJXL(request))
 		switch {
 		case errors.Is(err, catalog.ErrNotFound):
 			writeError(writer, request, http.StatusNotFound, "preview_not_found", "the preview was not found")
@@ -55,7 +58,7 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 		defer delivery.Reader.Close() //nolint:errcheck
 		headers := writer.Header()
 		headers.Set("Cache-Control", previewCacheControl)
-		headers.Set("Vary", "Cookie")
+		headers.Set("Vary", "Cookie, Accept")
 		headers.Set("Cross-Origin-Resource-Policy", "same-origin")
 		headers.Set("ETag", `"sha256-`+delivery.SHA256+`"`)
 		if request.Header.Get("If-None-Match") == headers.Get("ETag") {
@@ -117,16 +120,18 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 			return
 		}
 		var wanted struct {
+			media.PreviewEncoding
 			LargeInAdvance *bool `json:"large_in_advance"`
 		}
 		if !decodeIdentityJSON(writer, request, &wanted) {
 			return
 		}
-		if wanted.LargeInAdvance == nil {
-			writeError(writer, request, http.StatusBadRequest, "invalid_preview_settings", "large_in_advance must be true or false")
+		if !wanted.Valid() || wanted.LargeInAdvance == nil {
+			writeError(writer, request, http.StatusBadRequest, "invalid_preview_settings",
+				"format must be jpeg or jxl, quality compact, balanced or fine, and large_in_advance true or false")
 			return
 		}
-		err := dependencies.PreviewSettings.SaveLargeInAdvance(request.Context(), actor, *wanted.LargeInAdvance)
+		err := dependencies.PreviewSettings.Save(request.Context(), actor, wanted.PreviewEncoding, *wanted.LargeInAdvance)
 		writePreviewChange(writer, request, dependencies, err)
 	})
 	mux.HandleFunc("POST "+settingsPath+"/retry", func(writer http.ResponseWriter, request *http.Request) {
@@ -136,9 +141,24 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 	})
 	mux.HandleFunc("POST "+settingsPath+"/remake", func(writer http.ResponseWriter, request *http.Request) {
 		if actor, ok := settingsAdministrator(writer, request, dependencies); ok {
-			writePreviewChange(writer, request, dependencies, dependencies.PreviewSettings.MakeAllAgain(request.Context(), actor))
+			writePreviewChange(writer, request, dependencies, dependencies.PreviewSettings.Remake(request.Context(), actor))
 		}
 	})
+}
+
+// namesJXL says whether the caller names JPEG XL among what it can read. Browsers that
+// cannot read it also send */*, so that does not count.
+func namesJXL(request *http.Request) bool {
+	for accepted := range strings.SplitSeq(strings.Join(request.Header.Values("Accept"), ","), ",") {
+		mediaType, parameters, err := mime.ParseMediaType(accepted)
+		if err != nil || mediaType != "image/jxl" {
+			continue
+		}
+		weight, given := parameters["q"]
+		value, err := strconv.ParseFloat(weight, 64)
+		return !given || err == nil && value > 0
+	}
+	return false
 }
 
 func settingsAdministrator(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) (settings.Actor, bool) {

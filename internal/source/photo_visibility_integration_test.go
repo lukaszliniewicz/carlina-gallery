@@ -53,7 +53,7 @@ func openFolderPhoto(t *testing.T) *folderPhoto {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if photo.browser, err = catalog.NewBrowserCatalog(pool, []storage.ObjectStore{store}); err != nil {
+	if photo.browser, err = catalog.NewBrowserCatalog(pool, []storage.ObjectStore{store}, nil); err != nil {
 		t.Fatal(err)
 	}
 	ScanNow(t, photo.coordinator)

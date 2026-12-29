@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
@@ -36,6 +37,7 @@ type faceFixture struct {
 	broken error
 	// searched has the pictures that were searched: the words in their files.
 	searched []string
+	formats  []imageformat.Format
 	// described has the model and the cut-outs of every request for vectors.
 	described []string
 	// unable is the model that fails.
@@ -69,7 +71,7 @@ func (f *faceFixture) FindFaces(_ context.Context, picture media.Original, use f
 	if err != nil {
 		return err
 	}
-	f.searched = append(f.searched, string(contents))
+	f.searched, f.formats = append(f.searched, string(contents)), append(f.formats, picture.Format)
 	if f.broken != nil {
 		return f.broken
 	}
@@ -262,6 +264,12 @@ func TestPhotosFromBeforeAreSearchedInTheBackground(t *testing.T) {
 	large := f.AddPreview(t, withPreview, "large") // This one is 768 pixels wide.
 	testsupport.WritePreviewFile(t, f.root, large, "large")
 	f.switchOn(t, true)
+	// And it is a JPEG XL.
+	testsupport.Exec(t, f.pool, `UPDATE carlina.previews SET format = 'jxl' WHERE preview_id = $1::uuid`, large)
+	path := filepath.Join(f.root, "previews", large[:2], large)
+	if err := os.Rename(path+".jpg", path+".jxl"); err != nil {
+		t.Fatal(err)
+	}
 	f.expect(t, faces.Status{Enabled: true, Waiting: 2})
 	f.maintain(t)
 	f.photo(t)
@@ -285,6 +293,9 @@ func TestPhotosFromBeforeAreSearchedInTheBackground(t *testing.T) {
 	slices.Sort(found)
 	if found[0] != "large" || !strings.HasPrefix(found[1], "the original of") {
 		t.Errorf("searched %q, want the large preview of one photo and the original of the other", found)
+	}
+	if !slices.Contains(f.formats, imageformat.FormatJXL) {
+		t.Errorf("the large preview was read as something else than JPEG XL: %v", f.formats)
 	}
 	// The size of a face counts in pixels of the original.
 	if pixels := f.number(t, `SELECT max(pixels) FROM carlina.faces WHERE revision_id = $1::uuid`, withPreview.RevisionID); pixels != 400 {

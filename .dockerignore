@@ -28,4 +28,5 @@ web/node_modules
 !scripts/faces.c
 !scripts/libraw-capabilities.cpp
 !scripts/pictures.c
+!scripts/jpegli.cpp
 !scripts/vipsheader-fields.c

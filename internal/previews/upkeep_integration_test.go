@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
@@ -61,7 +62,7 @@ func TestTopUpTakesTheNewestPhotosFirst(t *testing.T) {
 	if want := []string{imported, recent, middle, old}; done || !slices.Equal(queued, want) {
 		t.Fatalf("queue = %v, want %v, complete %t", queued, want, done)
 	}
-	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{Waiting: 4, Failed: 1, Photos: 7}) {
+	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{PreviewEncoding: defaults().PreviewEncoding, Waiting: 4, Failed: 1, Photos: 7}) {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
 	for range queued {
@@ -70,7 +71,7 @@ func TestTopUpTakesTheNewestPhotosFirst(t *testing.T) {
 	if done, queued := f.topUp(t); !done || len(queued) != 0 {
 		t.Fatalf("queue = %v, complete %t", queued, done)
 	}
-	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{Failed: 1, Photos: 7}) {
+	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{PreviewEncoding: defaults().PreviewEncoding, Failed: 1, Photos: 7}) {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
 
@@ -80,7 +81,7 @@ func TestTopUpTakesTheNewestPhotosFirst(t *testing.T) {
 	}
 	// A photo that is being made still waits for its picture.
 	lease, work := f.load(t)
-	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{LargeInAdvance: true, Waiting: 5, Failed: 1, Photos: 7}) {
+	if status, err := f.previews.Status(t.Context()); err != nil || status != (Status{PreviewEncoding: defaults().PreviewEncoding, LargeInAdvance: true, Waiting: 5, Failed: 1, Photos: 7}) {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
 	if _, err := f.previews.Publish(t.Context(), lease, work, f.render(t, work)); err != nil {
@@ -107,6 +108,7 @@ func TestRetryFailedRevivesEveryFailedPhoto(t *testing.T) {
 	f.SetTrashed(t, trashed.AssetID, true)
 	status := func(want Status) {
 		t.Helper()
+		want.PreviewEncoding = defaults().PreviewEncoding
 		if got, err := f.previews.Status(t.Context()); err != nil || got != want {
 			t.Fatalf("status = %+v, %v, want %+v", got, err, want)
 		}
@@ -248,9 +250,14 @@ func TestCleanUpDeletesFinishedJobsAfterAWeek(t *testing.T) {
 	}
 }
 
+// newFiles is the work on so many pictures.
+func (f *fixture) newFiles(count int) Work {
+	return Work{StoreID: f.StoreID, Encoding: defaults().PreviewEncoding, Sizes: make([]media.PreviewSize, count)}
+}
+
 func TestFilesThatCannotBeDeletedStayOnTheList(t *testing.T) {
 	f := newFixture(t)
-	if _, err := f.previews.Reserve(t.Context(), f.StoreID, 3); err != nil {
+	if _, err := f.previews.Reserve(t.Context(), f.newFiles(3)); err != nil {
 		t.Fatal(err)
 	}
 	f.exec(t, `UPDATE carlina.preview_files_to_delete SET delete_after = now()`)
@@ -271,7 +278,7 @@ func TestFilesThatCannotBeDeletedStayOnTheList(t *testing.T) {
 
 func TestDeletingManyFilesTakesABreak(t *testing.T) {
 	f := newFixture(t)
-	if _, err := f.previews.Reserve(t.Context(), f.StoreID, 6); err != nil {
+	if _, err := f.previews.Reserve(t.Context(), f.newFiles(6)); err != nil {
 		t.Fatal(err)
 	}
 	f.exec(t, `UPDATE carlina.preview_files_to_delete SET delete_after = now()`)

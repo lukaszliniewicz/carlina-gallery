@@ -25,13 +25,34 @@ RUN tar --extract --no-same-owner --strip-components=1 --file libjxl.tar.gz \
       -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib \
       -DBUILD_TESTING=OFF \
       -DJPEGXL_ENABLE_BENCHMARK=OFF -DJPEGXL_ENABLE_DOXYGEN=OFF -DJPEGXL_ENABLE_EXAMPLES=OFF \
-      -DJPEGXL_ENABLE_JNI=OFF -DJPEGXL_ENABLE_JPEGLI=OFF -DJPEGXL_ENABLE_MANPAGES=OFF \
+      -DJPEGXL_ENABLE_JNI=OFF -DJPEGXL_ENABLE_MANPAGES=OFF \
       -DJPEGXL_ENABLE_OPENEXR=OFF -DJPEGXL_ENABLE_SJPEG=OFF -DJPEGXL_ENABLE_SKCMS=OFF \
       -DJPEGXL_ENABLE_TOOLS=OFF \
       -DJPEGXL_FORCE_SYSTEM_BROTLI=ON -DJPEGXL_FORCE_SYSTEM_HWY=ON -DJPEGXL_FORCE_SYSTEM_LCMS2=ON \
     && ninja -C build \
     && DESTDIR=/out ninja -C build install \
     && install -D --mode=0644 --target-directory=/out/usr/local/share/licences/libjxl LICENSE PATENTS
+
+# Writes the previews that are JPEG. It has no releases. Its sources expect a copy of
+# libjpeg-turbo, of which this library needs only the headers: those of Debian.
+FROM image-library-tools AS jpegli
+ARG JPEGLI=c7d342c25d3587ac0110c915989ad94f414b6c8d
+ADD --checksum=sha256:ba9ffab3d55b75c853c385b01ec1b1537845263267ca3094f3ecc8e86c5d0c32 \
+  https://github.com/google/jpegli/archive/${JPEGLI}.tar.gz jpegli.tar.gz
+RUN tar --extract --no-same-owner --strip-components=1 --file jpegli.tar.gz \
+    && cp /usr/include/jpeglib.h /usr/include/jmorecfg.h third_party/libjpeg-turbo/ \
+    && cp /usr/include/*/jconfig.h third_party/libjpeg-turbo/jconfig.h.in \
+    && cmake -S . -B build -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF \
+      -DJPEGLI_ENABLE_BENCHMARK=OFF -DJPEGLI_ENABLE_DOXYGEN=OFF -DJPEGLI_ENABLE_JNI=OFF \
+      -DJPEGLI_ENABLE_JPEGLI_LIBJPEG=OFF -DJPEGLI_ENABLE_MANPAGES=OFF -DJPEGLI_ENABLE_OPENEXR=OFF \
+      -DJPEGLI_ENABLE_SJPEG=OFF -DJPEGLI_ENABLE_SKCMS=OFF -DJPEGLI_ENABLE_TOOLS=OFF \
+      -DJPEGLI_FORCE_SYSTEM_HWY=ON -DJPEGLI_FORCE_SYSTEM_LCMS2=ON \
+    && ninja -C build jpegli-static \
+    && install -D --mode=0644 --target-directory=/out/usr/local/lib build/lib/libjpegli-static.a \
+    && install -D --mode=0644 --target-directory=/out/usr/local/include/lib/jpegli lib/jpegli/common.h lib/jpegli/encode.h lib/jpegli/types.h \
+    && install -D --mode=0644 --target-directory=/out/usr/local/include/lib/base lib/base/include_jpeglib.h \
+    && install -D --mode=0644 --target-directory=/out/usr/local/share/licences/jpegli LICENSE PATENTS
 
 FROM image-library-tools AS libraw
 ARG LIBRAW=0.22.3
@@ -61,11 +82,16 @@ RUN tar --extract --no-same-owner --strip-components=1 --file libvips.tar.xz \
     && ninja -C build \
     && meson install -C build --no-rebuild \
     && ldconfig
-COPY scripts/vipsheader-fields.c scripts/pictures.c scripts/libraw-capabilities.cpp ./helpers/
+COPY --from=jpegli /out/usr/local/ /usr/local/
+COPY scripts/vipsheader-fields.c scripts/pictures.c scripts/jpegli.cpp scripts/libraw-capabilities.cpp ./helpers/
+# A function of jpegli with a name of libjpeg would take the place of the one that
+# libvips reads photos with.
 RUN gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic helpers/vipsheader-fields.c \
       -o /usr/local/bin/carlina-vipsheader-fields $(pkg-config --cflags --libs vips) \
-    && gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic helpers/pictures.c \
-      -o /usr/local/bin/carlina-pictures $(pkg-config --cflags --libs vips) \
+    && gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic -c helpers/pictures.c -o pictures.o $(pkg-config --cflags vips) \
+    && g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic helpers/jpegli.cpp pictures.o \
+      -o /usr/local/bin/carlina-pictures $(pkg-config --cflags vips) -ljpegli-static $(pkg-config --libs vips libhwy) \
+    && ! nm --defined-only /usr/local/bin/carlina-pictures | grep ' jpeg_' \
     && g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic helpers/libraw-capabilities.cpp \
       -o /usr/local/bin/carlina-libraw-capabilities $(pkg-config --cflags --libs libraw_r) \
     && mkdir -p /out/lib /out/bin /out/share \
