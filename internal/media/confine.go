@@ -18,19 +18,23 @@ import (
 // the many libraries that read photos must not get at the rest of the gallery with it.
 // Without the program, tests on a computer without the image still work. The gallery
 // itself does not start then, see Confinement.
-var confineProgram = sync.OnceValue(func() string {
+var confineProgram = sync.OnceValue(findConfine)
+
+func findConfine() string {
 	program, err := exec.LookPath("carlina-confine")
 	if err != nil {
 		return ""
 	}
 	return program
-})
+}
 
 // confineNotStarted is its exit status when it has not started the program.
 const confineNotStarted = 125
 
-// privatePrefix begins the names of all folders in which programs can write.
-const privatePrefix = "carlina-"
+// privatePrefix begins the names of all folders in which programs can write. Somebody
+// can keep a colour profile or a model in a folder that is called carlina-something, so
+// it says more than that.
+const privatePrefix = "carlina-for-one-photo-"
 
 // privateFolder makes a folder for the files of one photo.
 func privateFolder(root, purpose string) (string, error) {
@@ -39,9 +43,10 @@ func privateFolder(root, purpose string) (string, error) {
 
 // Confinement returns an error if programs that open photos would run with all rights
 // of the gallery, and false if this computer cannot keep them away from its files.
-// They have no connection to anything even then.
+// They have no connection to anything even then. Everything that opens photos asks this
+// when it starts, and does not go on after an error.
 func Confinement(ctx context.Context) (files bool, err error) {
-	program := confineProgram()
+	program := findConfine()
 	if program == "" {
 		return false, errors.New("the program carlina-confine was not found")
 	}
