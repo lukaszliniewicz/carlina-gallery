@@ -15,7 +15,6 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -158,7 +157,7 @@ func TestEveryWayOfLosingAccessHidesThePhoto(t *testing.T) {
 		}},
 		"the folder is not selected any more": {lose: func(ctx context.Context, photo *folderPhoto) error {
 			if _, err := photo.identities.SetMembership(ctx, photo.adminID, photo.libraryID, photo.targetUserID, identity.SetMembershipInput{
-				Role: identity.MembershipRoleManager, LocationPrecision: places.PrecisionCoarse,
+				Role: identity.MembershipRoleManager, LocationPrecision: identity.LocationCoarse,
 			}, request); err != nil {
 				return err
 			}
@@ -220,7 +219,7 @@ func TestARefusedPasswordHidesNothing(t *testing.T) {
 	photo.assertVisible(t, true, true)
 	// Whoever is only a viewer now keeps showing the folder, as before.
 	if _, err := photo.identities.SetMembership(t.Context(), photo.adminID, photo.libraryID, photo.targetUserID, identity.SetMembershipInput{
-		Role: identity.MembershipRoleViewer, LocationPrecision: places.PrecisionCoarse,
+		Role: identity.MembershipRoleViewer, LocationPrecision: identity.LocationCoarse,
 	}, "folder-photo-password"); err != nil {
 		t.Fatal(err)
 	}

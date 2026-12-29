@@ -281,7 +281,6 @@ func (repository *Repository) Store(ctx context.Context, space Space, photo Phot
 	if err != nil {
 		return err
 	}
-	defer clearQueryVector(normalized)
 	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
 		if err := requirePhotoTx(ctx, transaction, space, photo); err != nil {
 			return err

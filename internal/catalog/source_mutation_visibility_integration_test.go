@@ -7,9 +7,11 @@ import (
 	"errors"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
@@ -17,6 +19,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 // This acceptance keeps the source-mutation lifecycle at the catalog boundary:
@@ -42,7 +45,6 @@ func TestBrowserCatalogManagedSourceMutationVisibilityPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, "mutation-"+suffix, storeKey)
-	actor := catalogTagFixtureActor(t, ctx, pool, fixture.UserID, fixture.LibraryID, "source-mutation-"+suffix)
 	browser, err := NewBrowserCatalog(pool, []storage.ObjectStore{store})
 	if err != nil {
 		t.Fatal(err)
@@ -55,20 +57,14 @@ func TestBrowserCatalogManagedSourceMutationVisibilityPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mutationActor := sourcemutation.Actor{UserID: actor.UserID, SessionID: actor.SessionID, CSRFHash: actor.CSRFHash, RequestID: "catalog-source-mutation-" + suffix}
+	mutationActor := fixture.signIn(t, pool)
 
-	assertManagedTimelinePresence(t, ctx, browser, fixture, true)
+	assertMayOpen(t, browser, fixture.UserID, fixture.ManagedAssetID, true)
 	trashStatus, err := mutationRepository.Apply(ctx, mutationActor, sourcemutation.Input{AssetID: fixture.ManagedAssetID, ExpectedRevisionID: fixture.ManagedRevisionID, ExpectedGeneration: 0, Operation: sourcemutation.Trash, IdempotencyKey: "catalog-trash-" + suffix})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertManagedTimelinePresence(t, ctx, browser, fixture, false)
-	if _, err = browser.OpenOriginal(ctx, fixture.UserID, fixture.ManagedAssetID, ByteRange{}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("pending OpenOriginal = %v, want ErrNotFound", err)
-	}
-	if _, err = browser.DownloadOptions(ctx, fixture.UserID, fixture.ManagedAssetID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("pending DownloadOptions = %v, want ErrNotFound", err)
-	}
+	assertMayOpen(t, browser, fixture.UserID, fixture.ManagedAssetID, false)
 	if _, err = browser.DeepZoomInfo(ctx, fixture.UserID, fixture.ManagedAssetID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("pending DeepZoomInfo = %v, want ErrNotFound", err)
 	}
@@ -88,10 +84,7 @@ func TestBrowserCatalogManagedSourceMutationVisibilityPostgreSQL(t *testing.T) {
 	if err = mutationRepository.ProcessSourceMutation(ctx, claimed); err != nil {
 		t.Fatal(err)
 	}
-	assertManagedTimelinePresence(t, ctx, browser, fixture, false)
-	if _, err = browser.OpenOriginal(ctx, fixture.UserID, fixture.ManagedAssetID, ByteRange{}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("trashed OpenOriginal = %v, want ErrNotFound", err)
-	}
+	assertMayOpen(t, browser, fixture.UserID, fixture.ManagedAssetID, false)
 	if _, err = browser.PrepareDeepZoom(ctx, fixture.UserID, fixture.ManagedAssetID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("trashed PrepareDeepZoom = %v, want ErrNotFound", err)
 	}
@@ -112,7 +105,7 @@ func TestBrowserCatalogManagedSourceMutationVisibilityPostgreSQL(t *testing.T) {
 	if err = mutationRepository.ProcessSourceMutation(ctx, claimed); err != nil {
 		t.Fatal(err)
 	}
-	assertManagedTimelinePresence(t, ctx, browser, fixture, true)
+	assertMayOpen(t, browser, fixture.UserID, fixture.ManagedAssetID, true)
 }
 
 func TestManagedSourceMutationStalesPreclaimedInspectionPostgreSQL(t *testing.T) {
@@ -127,11 +120,7 @@ func TestManagedSourceMutationStalesPreclaimedInspectionPostgreSQL(t *testing.T)
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	storeKey := "catalog.inspection-mutation." + suffix
 	fixture := insertCatalogSourceVisibilityFixture(t, ctx, pool, "inspection-mutation-"+suffix, storeKey)
-	actor := catalogTagFixtureActor(t, ctx, pool, fixture.UserID, fixture.LibraryID, "inspection-mutation-"+suffix)
-	mutationActor := sourcemutation.Actor{
-		UserID: actor.UserID, SessionID: actor.SessionID, CSRFHash: actor.CSRFHash,
-		RequestID: "inspection-mutation-" + suffix,
-	}
+	mutationActor := fixture.signIn(t, pool)
 
 	// A second, not-yet-current revision represents an inspection target that
 	// was claimed before the lifecycle command. The command fences the current
@@ -239,20 +228,15 @@ func TestManagedSourceMutationStalesPreclaimedInspectionPostgreSQL(t *testing.T)
 	}
 }
 
-func assertManagedTimelinePresence(t *testing.T, ctx context.Context, browser *BrowserCatalog, fixture catalogSourceVisibilityFixture, want bool) {
+func (fixture catalogSourceVisibilityFixture) signIn(t *testing.T, pool *pgxpool.Pool) sourcemutation.Actor {
 	t.Helper()
-	page, err := browser.Timeline(ctx, fixture.UserID, TimelineOptions{Limit: 20})
-	if err != nil {
+	actor := sourcemutation.Actor{UserID: fixture.UserID, CSRFHash: strings.Repeat("c", 64), RequestID: "catalog"}
+	testsupport.Exec(t, pool, `UPDATE carlina.library_memberships SET role = 'owner' WHERE user_id = $1::uuid`, fixture.UserID)
+	if err := pool.QueryRow(t.Context(), `
+		INSERT INTO carlina.sessions (user_id, token_hash, csrf_hash, auth_revision, idle_expires_at, absolute_expires_at)
+		SELECT user_id, encode(sha256(user_id::text::bytea), 'hex'), $2, auth_revision, now() + interval '5 minutes', now() + interval '10 minutes'
+		FROM carlina.users WHERE user_id = $1::uuid RETURNING session_id::text`, fixture.UserID, actor.CSRFHash).Scan(&actor.SessionID); err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, item := range page.Items {
-		if item.AssetID == fixture.ManagedAssetID {
-			found = true
-			break
-		}
-	}
-	if found != want {
-		t.Fatalf("managed Timeline presence=%t, want %t; page=%+v", found, want, page)
-	}
+	return actor
 }

@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -69,11 +70,32 @@ func (texts *Texts) libraries(ctx context.Context, database querier, userID stri
 	if err != nil {
 		return Space{}, nil, err
 	}
-	libraries, err := searchedLibraries(ctx, database, space, userID, SearchOptions{LibraryIDs: []string{}})
-	if errors.Is(err, ErrResultScopeUnavailable) {
-		err = nil
-	}
+	libraries, err := searchedLibraries(ctx, database, space, userID)
 	return space, libraries, err
+}
+
+// searchedLibraries returns the libraries of the user that can be searched. An
+// external model gets the text of a search only if one of them has allowed it, at
+// the address and with the key that it has now.
+func searchedLibraries(ctx context.Context, database querier, space Space, userID string) ([]string, error) {
+	rows, err := database.Query(ctx, `
+		SELECT setting.library_id::text
+		FROM carlina.library_search AS setting
+		JOIN carlina.library_memberships AS membership
+		  ON membership.library_id = setting.library_id AND membership.user_id = $1::uuid AND membership.state = 'active'
+		JOIN carlina.users AS actor ON actor.user_id = membership.user_id AND actor.state = 'active'
+		WHERE setting.enabled AND (NOT $2 OR EXISTS (
+			SELECT FROM carlina.search_approvals AS approval
+			WHERE approval.library_id = setting.library_id AND approval.space_id = $3::uuid AND approval.provider_config_digest = $4))`,
+		userID, space.External, space.ID, space.ProviderConfigDigest)
+	if err != nil {
+		return nil, fmt.Errorf("list libraries to search: %w", err)
+	}
+	libraries, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list libraries to search: %w", err)
+	}
+	return libraries, nil
 }
 
 // Vector returns the vector of a text as PostgreSQL writes it, or nothing if the

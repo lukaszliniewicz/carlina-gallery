@@ -141,33 +141,6 @@ func registerGalleryRoutes(mux *http.ServeMux, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/gallery/assets/{assetID}/original", func(writer http.ResponseWriter, request *http.Request) {
 		deliverOriginal(writer, request, dependencies)
 	})
-	mux.HandleFunc("GET /api/v1/gallery/assets/{assetID}/download-options", func(writer http.ResponseWriter, request *http.Request) {
-		noStore(writer)
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok {
-			return
-		}
-		if dependencies.Gallery == nil {
-			writeError(writer, request, http.StatusServiceUnavailable, "gallery_unavailable", "the gallery catalog is unavailable")
-			return
-		}
-		assetID := request.PathValue("assetID")
-		if !galleryUUIDPattern.MatchString(assetID) {
-			writeError(writer, request, http.StatusNotFound, "gallery_asset_not_found", "the gallery asset was not found")
-			return
-		}
-		options, err := dependencies.Gallery.DownloadOptions(request.Context(), session.User.ID, assetID)
-		if err != nil {
-			if errors.Is(err, catalog.ErrNotFound) {
-				writeError(writer, request, http.StatusNotFound, "gallery_asset_not_found", "the gallery asset was not found")
-				return
-			}
-			dependencies.Logger.Error("query gallery download options", "request_id", requestID(request), "error", err)
-			writeError(writer, request, http.StatusInternalServerError, "gallery_download_options_failed", "the download options could not be loaded")
-			return
-		}
-		writeJSON(writer, http.StatusOK, options)
-	})
 }
 
 // setDeepZoomServiceID supplies the safe same-origin service base required by

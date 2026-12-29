@@ -4,12 +4,11 @@ import (
 	"net/http"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 )
 
 type membershipRequest struct {
-	Role              string           `json:"role"`
-	LocationPrecision places.Precision `json:"location_precision"`
+	Role              string                     `json:"role"`
+	LocationPrecision identity.LocationPrecision `json:"location_precision"`
 }
 
 func registerMembershipAdministrationRoutes(mux *http.ServeMux, dependencies Dependencies) {

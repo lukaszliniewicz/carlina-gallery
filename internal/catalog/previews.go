@@ -19,22 +19,6 @@ type PreviewedPhoto struct {
 	Previews   previews.Set `json:"previews"`
 }
 
-// loadPreviews adds the previews to photos that the user may see.
-func loadPreviews(ctx context.Context, transaction pgx.Tx, items []TimelineItem) error {
-	revisionIDs := make([]string, len(items))
-	for index, item := range items {
-		revisionIDs[index] = item.RevisionID
-	}
-	sets, err := previews.ForRevisions(ctx, transaction, revisionIDs)
-	if err != nil {
-		return err
-	}
-	for index := range items {
-		items[index].Previews = sets[items[index].RevisionID]
-	}
-	return nil
-}
-
 // RequestPreviews asks for the missing previews of photos that somebody looks
 // at, and returns what is there already. Photos that this user may not see are
 // missing in the answer.

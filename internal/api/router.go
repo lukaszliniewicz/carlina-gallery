@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
@@ -26,12 +25,9 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/photosurfacepreferences"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/preferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/readiness"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/retention"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
@@ -40,95 +36,39 @@ import (
 
 // Dependencies contains the process services used by the HTTP handler.
 type Dependencies struct {
-	Analysis                analysis.Service
-	DirectAnalysis          analysis.DirectService
-	Config                  config.Config
-	Build                   buildinfo.Info
-	Readiness               readiness.Provider
-	MapSettings             MapSettings
-	Places                  places.ViewportService
-	PlacesFilmstrip         places.FilmstripService
-	PlacesFilmstripPool     PlacesFilmstripTransactionPool
-	PlacesFilmstripCatalog  PlacesFilmstripTimelineCatalog
-	PlacesResults           places.ResultScopeService
-	PlacesResultScopes      PlacesResultScopeResolver
-	PlacesResultPool        PlacesResultTransactionPool
-	PlacesResultCatalog     PlacesResultTimelineCatalog
-	MapAccess               places.AccessResolver
-	Identity                identity.Service
-	FirstAdministrator      FirstAdministratorService
-	Admin                   identity.AdministrationService
-	TimeZones               identity.TimeZoneService
-	Photos                  PhotoLists
-	Onboarding              identity.OnboardingService
-	Nextcloud               nextcloud.Service
-	NextcloudSettings       NextcloudSettings
-	ImportSettings          ImportSettings
-	PreviewSettings         PreviewSettings
-	Sources                 source.Service
-	Gallery                 catalog.GalleryService
-	SearchResults           search.ResultScopeService
-	SearchResultScopes      SearchResultScopeResolver
-	SearchResultPool        SearchResultTransactionPool
-	SearchResultCatalog     SearchResultTimelineCatalog
-	LibrarySearch           LibrarySearch
-	AISettings              AISettings
-	Uploads                 upload.Service
-	CaptureDate             capturedate.Service
-	LocationAuthority       locationauthority.Service
-	Tags                    tags.Service
-	Albums                  Albums
-	PhotoChanges            PhotoChanges
-	Preferences             preferences.Service
-	LibraryPreferences      librarypreferences.Service
-	PhotoSurfacePreferences photosurfacepreferences.Service
-	Retention               retention.Service
-	ManagedPurge            managedpurge.Service
-	SourceMutation          sourcemutation.Service
-	Logger                  *slog.Logger
-	Now                     func() time.Time
-}
-
-// PlacesResultScopeResolver is the transaction-bound authorization half of a
-// Places result. It remains separate from scope creation so the API can keep
-// the scope lookup and catalog page in one PostgreSQL transaction.
-type PlacesResultScopeResolver interface {
-	ResolveTimelineScopeInTransaction(context.Context, pgx.Tx, places.ResultActor, string) (places.TimelineScope, error)
-}
-
-type PlacesResultTransactionPool interface {
-	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
-}
-
-type PlacesResultTimelineCatalog interface {
-	TimelinePlacesResultInTransaction(context.Context, pgx.Tx, places.TimelineScope, catalog.TimelineOptions) (catalog.TimelinePage, error)
-}
-
-// PlacesFilmstripTransactionPool keeps current map-token revalidation, the
-// private map member frontier, and catalog hydration in one snapshot.
-type PlacesFilmstripTransactionPool interface {
-	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
-}
-
-// PlacesFilmstripTimelineCatalog performs ordinary safe Timeline hydration for
-// an already-selected private Places frontier. It does not own map authority.
-type PlacesFilmstripTimelineCatalog interface {
-	FilmstripItemsInTransaction(context.Context, pgx.Tx, string, []places.FilmstripMember) ([]catalog.TimelineItem, error)
-}
-
-// SearchResultScopeResolver is the transaction-bound authorization half of a
-// Search result. It remains separate from scope creation so the scope lookup
-// and relevance page are performed in one PostgreSQL snapshot.
-type SearchResultScopeResolver interface {
-	ResolveResultTimelineScopeInTransaction(context.Context, pgx.Tx, search.ResultScopeActor, string) (search.ResultTimelineScope, error)
-}
-
-type SearchResultTransactionPool interface {
-	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
-}
-
-type SearchResultTimelineCatalog interface {
-	SearchResultPageInTransaction(context.Context, pgx.Tx, catalog.SearchResultPageScope, string, int) (catalog.TimelinePage, error)
+	Analysis           analysis.Service
+	DirectAnalysis     analysis.DirectService
+	Config             config.Config
+	Build              buildinfo.Info
+	Readiness          readiness.Provider
+	MapSettings        MapSettings
+	Identity           identity.Service
+	FirstAdministrator FirstAdministratorService
+	Admin              identity.AdministrationService
+	TimeZones          identity.TimeZoneService
+	Photos             PhotoLists
+	Onboarding         identity.OnboardingService
+	Nextcloud          nextcloud.Service
+	NextcloudSettings  NextcloudSettings
+	ImportSettings     ImportSettings
+	PreviewSettings    PreviewSettings
+	Sources            source.Service
+	Gallery            catalog.GalleryService
+	LibrarySearch      LibrarySearch
+	AISettings         AISettings
+	Uploads            upload.Service
+	CaptureDate        capturedate.Service
+	LocationAuthority  locationauthority.Service
+	Tags               tags.Service
+	Albums             Albums
+	PhotoChanges       PhotoChanges
+	Preferences        preferences.Service
+	LibraryPreferences librarypreferences.Service
+	Retention          retention.Service
+	ManagedPurge       managedpurge.Service
+	SourceMutation     sourcemutation.Service
+	Logger             *slog.Logger
+	Now                func() time.Time
 }
 
 // New creates the complete API and static web handler.
@@ -139,9 +79,6 @@ func New(dependencies Dependencies) http.Handler {
 	dependencies.Logger = slog.New(errorFilter{dependencies.Logger.Handler()})
 	if dependencies.Now == nil {
 		dependencies.Now = time.Now
-	}
-	if dependencies.MapAccess == nil && dependencies.Identity != nil {
-		dependencies.MapAccess = dependencies.Identity
 	}
 
 	mux := http.NewServeMux()
@@ -175,7 +112,7 @@ func New(dependencies Dependencies) http.Handler {
 			"nextcloud_linking_enabled":       nextcloudEnabled(request, dependencies),
 			"source_management_enabled":       dependencies.Identity != nil && dependencies.Sources != nil,
 			"gallery_enabled":                 dependencies.Identity != nil && dependencies.Gallery != nil,
-			"search_results_enabled":          dependencies.Identity != nil && dependencies.SearchResults != nil && dependencies.SearchResultScopes != nil && dependencies.SearchResultPool != nil && dependencies.SearchResultCatalog != nil,
+			"search_results_enabled":          dependencies.Identity != nil && dependencies.LibrarySearch != nil,
 			"browser_upload_enabled":          dependencies.Identity != nil && dependencies.Uploads != nil,
 			"capture_date_correction_enabled": dependencies.Identity != nil && dependencies.CaptureDate != nil,
 			"location_authority_enabled":      dependencies.Identity != nil && dependencies.LocationAuthority != nil,
@@ -186,7 +123,6 @@ func New(dependencies Dependencies) http.Handler {
 			"managed_purge_enabled":           dependencies.Identity != nil && dependencies.ManagedPurge != nil,
 			"source_mutation_enabled":         dependencies.Identity != nil && dependencies.SourceMutation != nil,
 			"source_mutation_batches_enabled": dependencies.Identity != nil && dependencies.SourceMutation != nil,
-			"places_results_enabled":          dependencies.Identity != nil && dependencies.Places != nil && dependencies.PlacesResults != nil && dependencies.PlacesResultScopes != nil && dependencies.PlacesResultPool != nil && dependencies.PlacesResultCatalog != nil,
 			"trash_view_enabled":              dependencies.Identity != nil && dependencies.SourceMutation != nil,
 		})
 	})
@@ -204,7 +140,6 @@ func New(dependencies Dependencies) http.Handler {
 	registerAnalysisProcessingEligibilityRoute(mux, dependencies)
 	registerGalleryRoutes(mux, dependencies)
 	registerPreviewRoutes(mux, dependencies)
-	registerSearchResultRoutes(mux, dependencies)
 	registerLibrarySearchRoutes(mux, dependencies)
 	registerAISettingsRoutes(mux, dependencies)
 	registerUploadRoutes(mux, dependencies)
@@ -219,11 +154,9 @@ func New(dependencies Dependencies) http.Handler {
 	registerAlbumRoutes(mux, dependencies)
 	registerPreferenceRoutes(mux, dependencies)
 	registerLibraryPreferenceRoutes(mux, dependencies)
-	registerPhotoSurfacePreferenceRoutes(mux, dependencies)
 	registerRetentionRoutes(mux, dependencies)
 	registerManagedPurgeRoutes(mux, dependencies)
 	registerSourceMutationRoutes(mux, dependencies)
-	registerPlacesResultRoutes(mux, dependencies)
 	registerMapRoutes(mux, dependencies)
 	mux.Handle("/", webHandler(dependencies))
 

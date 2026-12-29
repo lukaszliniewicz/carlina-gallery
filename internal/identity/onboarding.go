@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/places"
 )
 
 const (
@@ -110,7 +109,7 @@ func (repository *Repository) createInitialLibraryOnce(ctx context.Context, sess
 	}
 	return OnboardingLibraryResult{Membership: Membership{
 		LibraryID: libraryID, LibraryKey: initialLibraryKey, LibraryName: name,
-		Role: MembershipRoleOwner, LocationPrecision: places.PrecisionExact, Revision: 1,
+		Role: MembershipRoleOwner, LocationPrecision: LocationExact, Revision: 1,
 	}, Created: true}, nil
 }
 
@@ -177,11 +176,11 @@ func (repository *Repository) exactInitialLibraryReplay(ctx context.Context, tra
 	if err != nil {
 		return Membership{}, fmt.Errorf("inspect initial-library owner membership: %w", err)
 	}
-	if role != MembershipRoleOwner || state != "active" || precision != string(places.PrecisionExact) || revision != 1 || createdBy != actorUserID {
+	if role != MembershipRoleOwner || state != "active" || precision != string(LocationExact) || revision != 1 || createdBy != actorUserID {
 		return Membership{}, ErrConflict
 	}
 	return Membership{LibraryID: shape.libraryID, LibraryKey: shape.libraryKey, LibraryName: shape.name,
-		Role: role, LocationPrecision: places.Precision(precision), Revision: revision}, nil
+		Role: role, LocationPrecision: LocationPrecision(precision), Revision: revision}, nil
 }
 
 func ensureInitialLocalStore(ctx context.Context, transaction pgx.Tx, backendKey string) (string, error) {

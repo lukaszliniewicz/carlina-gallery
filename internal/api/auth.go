@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/catalogpredicate"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 )
 
@@ -30,11 +29,6 @@ type createUserRequest struct {
 	Email       string `json:"email"`
 	SystemRole  string `json:"system_role"`
 	Password    string `json:"password"`
-}
-
-type mapFilterRequest struct {
-	LibraryIDs []string `json:"library_ids"`
-	Selector   catalogpredicate.Selector
 }
 
 func registerIdentityRoutes(mux *http.ServeMux, dependencies Dependencies) {
@@ -196,61 +190,6 @@ func registerIdentityRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		writer.WriteHeader(http.StatusNoContent)
 	})
 
-	mux.HandleFunc("POST /api/v1/maps/filter", func(writer http.ResponseWriter, request *http.Request) {
-		noStore(writer)
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok {
-			return
-		}
-		if !requireUnsafeAuthorization(writer, request, dependencies, session) {
-			return
-		}
-		body, valid := decodeMapFilterRequest(writer, request)
-		if !valid {
-			return
-		}
-		token, expiresAt, err := dependencies.Identity.IssueMapFilterWithSelector(request.Context(), session, body.LibraryIDs, body.Selector)
-		if err != nil {
-			writeIdentityServiceError(writer, request, dependencies, "issue map filter", err)
-			return
-		}
-		writeJSON(writer, http.StatusCreated, map[string]any{"filter_token": token, "expires_at": expiresAt})
-	})
-}
-
-func decodeMapFilterRequest(writer http.ResponseWriter, request *http.Request) (mapFilterRequest, bool) {
-	mediaType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		writeError(writer, request, http.StatusUnsupportedMediaType, "json_required", "Content-Type must be application/json")
-		return mapFilterRequest{}, false
-	}
-	request.Body = http.MaxBytesReader(writer, request.Body, maxIdentityBodyBytes)
-	raw, err := io.ReadAll(request.Body)
-	if err != nil {
-		writeError(writer, request, http.StatusBadRequest, "invalid_identity_request", "the request body is invalid")
-		return mapFilterRequest{}, false
-	}
-	fields, valid := decodeExactJSONObject(raw)
-	if !valid || len(fields) != 2 {
-		writeError(writer, request, http.StatusBadRequest, "invalid_identity_request", "the request body is invalid")
-		return mapFilterRequest{}, false
-	}
-	libraries, valid := decodeExactJSONStringArray(fields["library_ids"])
-	if !valid {
-		writeError(writer, request, http.StatusBadRequest, "invalid_identity_request", "the request body is invalid")
-		return mapFilterRequest{}, false
-	}
-	selectorRaw, exists := fields["selector"]
-	if !exists || len(bytes.TrimSpace(selectorRaw)) == 0 {
-		writeError(writer, request, http.StatusBadRequest, "invalid_identity_request", "the request body is invalid")
-		return mapFilterRequest{}, false
-	}
-	selector, err := catalogpredicate.DecodeSelectorJSON(selectorRaw)
-	if err != nil {
-		writeError(writer, request, http.StatusBadRequest, "invalid_identity_request", "the request body is invalid")
-		return mapFilterRequest{}, false
-	}
-	return mapFilterRequest{LibraryIDs: libraries, Selector: selector}, true
 }
 
 func resolveOptionalSession(request *http.Request, dependencies Dependencies) (identity.Session, error) {

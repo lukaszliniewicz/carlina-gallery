@@ -349,8 +349,8 @@ func assertReadsDoNotWait(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	if _, err := browser.DeepZoomInfo(ctx, userID, assetID); err != nil {
 		t.Errorf("DeepZoomInfo() while a worker holds the photo: %v", err)
 	}
-	if _, err := browser.DownloadOptions(ctx, userID, assetID); err != nil {
-		t.Errorf("DownloadOptions() while a worker holds the photo: %v", err)
+	if _, err := browser.OpenOriginal(ctx, userID, assetID, ByteRange{Present: true, Start: 1 << 40, End: -1}); !errors.Is(err, storage.ErrRangeNotSatisfiable) {
+		t.Errorf("OpenOriginal() while a worker holds the photo: %v", err)
 	}
 	delivery, err := browser.OpenDeepZoomTile(ctx, userID, assetID, tile)
 	if err != nil {

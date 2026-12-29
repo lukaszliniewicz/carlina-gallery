@@ -287,14 +287,6 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 		authorization.Delivery.Bytes != int64(len(jpegBytes)) || authorization.Delivery.MediaType != "image/jpeg" {
 		t.Fatalf("AuthorizeSourceOriginal(after input reclaim) = %+v, allowed=%t, err=%v", authorization, allowed, err)
 	}
-	optionsBeforeExclusion, err := browser.DownloadOptions(ctx, fixture.UserID, fixture.SourceAssetID)
-	if err != nil || optionsBeforeExclusion.AssetID != fixture.SourceAssetID ||
-		optionsBeforeExclusion.RevisionID != result.RevisionID || optionsBeforeExclusion.Filename != request.Filename ||
-		optionsBeforeExclusion.MediaType != "image/jpeg" || optionsBeforeExclusion.Bytes != int64(len(jpegBytes)) ||
-		!optionsBeforeExclusion.RangeSupported {
-		t.Fatalf("DownloadOptions(after input reclaim) = %+v, %v", optionsBeforeExclusion, err)
-	}
-
 	if _, err := pool.Exec(ctx, `
 		UPDATE carlina.source_selection_decisions
 		SET action='exclude'
