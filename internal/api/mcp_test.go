@@ -476,6 +476,8 @@ func TestWhatToolsAnswer(t *testing.T) {
 		"a change of a tag taken back":    {"undo_change", map[string]any{"change": authTestUUID(63)}, "This has been taken back.", false},
 		"a change of somebody else":       {"undo_change", map[string]any{"change": authTestUUID(62)}, "this is gone, or you may not see it", true},
 		"a new album":                     {"change_album", map[string]any{"name": "Trees", "selection": map[string]any{"tag": "t"}}, `"name":"Holiday"`, false},
+		"a deletion of no album":          {"change_album", map[string]any{"delete": true}, "which album is to be deleted", true},
+		"an album without a change":       {"change_album", map[string]any{"album": "a"}, "say what is to change", true},
 		"a big picture":                   {"view_photos", map[string]any{"photos": []string{one, two, one}, "size": "large"}, "up to 2 large ones", true},
 	} {
 		text, _, failed := use(t, session, test.tool, test.input)

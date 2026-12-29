@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -99,14 +101,18 @@ type albumInput struct {
 
 func editAlbum(visit *visit, input albumInput) ([]mcp.Content, error) {
 	address := func() string { return "/api/v1/albums/" + url.PathEscape(input.Album) }
-	if input.Delete && input.Album != "" {
+	made := input.Album == ""
+	if input.Delete && made {
+		return nil, errors.New("say with its ID which album is to be deleted")
+	}
+	if input.Delete {
 		if _, err := visit.fetch(http.MethodDelete, address(), nil); err != nil {
 			return nil, err
 		}
 		return []mcp.Content{&mcp.TextContent{Text: "The album is deleted."}}, nil
 	}
 	var album photolist.Album
-	if input.Album == "" {
+	if made {
 		if err := visit.ask(http.MethodPost, "/api/v1/albums", struct {
 			Name      *string   `json:"name"`
 			Private   *bool     `json:"private"`
@@ -116,6 +122,13 @@ func editAlbum(visit *visit, input albumInput) ([]mcp.Content, error) {
 			return nil, err
 		}
 		input.Album, input.Name, input.Private = album.ID, nil, nil
+	}
+	// Without its ID, the program would make the album a second time.
+	but := func(err error) error {
+		if made {
+			return fmt.Errorf("the album is there now, with the ID %s, but not everything else has worked: %w", album.ID, err)
+		}
+		return err
 	}
 	if input.Order == nil && len(input.Photos) > 0 {
 		input.Order = new("hand")
@@ -131,12 +144,14 @@ func editAlbum(visit *visit, input albumInput) ([]mcp.Content, error) {
 	}
 	if len(change) > 0 {
 		if err := visit.ask(http.MethodPatch, address(), change, &album); err != nil {
-			return nil, err
+			return nil, but(err)
 		}
+	} else if !made {
+		return nil, errors.New("say what is to change")
 	}
 	if len(input.Photos) > 0 {
 		if _, err := visit.fetch(http.MethodPost, address()+"/order", map[string]any{"photos": input.Photos, "before": input.Before}); err != nil {
-			return nil, err
+			return nil, but(err)
 		}
 	}
 	return data(struct {
