@@ -160,8 +160,4 @@
   h3 {
     margin-top: 20px;
   }
-
-  .actions {
-    margin-top: 20px;
-  }
 </style>

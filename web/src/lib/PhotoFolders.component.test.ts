@@ -281,3 +281,53 @@ describe('folders with photos', () => {
     await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Holidays' })).toBeNull());
   });
 });
+
+describe('what the gallery may do in a folder', () => {
+  const open = async (server: ReturnType<typeof fakeServer>, role: 'admin' | 'user' = 'admin') => {
+    const user = userEvent.setup();
+    show(role);
+    const card = within(await screen.findByRole('listitem', { name: 'Holidays' }));
+    if (role === 'admin') await user.click(card.getByText('What the gallery may do here'));
+    return { user, card, server };
+  };
+
+  it('is only to look, until an administrator has read what a change means', async () => {
+    const { user, card, server } = await open(fakeServer({ 'GET /api/v1/sources': { sources: [{ ...source, also_in: ['Family', 'Work'] }] }, 'GET /api/v1/sources/local-roots': { roots: [] }, [`PATCH /api/v1/sources/${source.id}`]: { ...source, may_change: true } }));
+    const [look, change] = card.getAllByRole<HTMLInputElement>('radio');
+    expect([look.checked, change.checked]).toEqual([true, false]);
+    await user.click(change);
+    const question = within(await screen.findByRole('dialog', { name: 'Let the gallery change files in “Holidays”?' }));
+    expect(question.getByText(/hidden folder in it, named “.carlina-trash”/)).toBeTruthy();
+    expect(question.getByText(/^This folder is also shown in Family and Work\./)).toBeTruthy();
+    expect(question.getByText(/^Then Nextcloud only sees changes after it has scanned the folder\./)).toBeTruthy();
+    expect(change.checked).toBe(false);
+    expect(server.calls(`PATCH /api/v1/sources/${source.id}`)).toHaveLength(0);
+
+    server.on('GET /api/v1/sources', { sources: [{ ...source, may_change: true }] });
+    await user.click(question.getByRole('button', { name: 'Let it change files' }));
+    expect(await card.findByText('The gallery may change files in this folder now.')).toBeTruthy();
+    expect(server.calls(`PATCH /api/v1/sources/${source.id}`)[0].body).toEqual({ may_change: true });
+    await waitFor(() => expect(change.checked).toBe(true));
+
+    server.on(`PATCH /api/v1/sources/${source.id}`, { ...source, may_change: false });
+    server.on('GET /api/v1/sources', { sources: [source] });
+    await user.click(look);
+    expect(await card.findByText(/^The gallery only looks now\./)).toBeTruthy();
+    await waitFor(() => expect(look.checked).toBe(true));
+  });
+
+  it('stays as it is if the folder does not allow it, and says why', async () => {
+    const refusal = status(409, { error: { code: 'folder_read_only', message: 'mounted that way' } });
+    const { user, card } = await open(fakeServer({ 'GET /api/v1/sources': { sources: [source] }, 'GET /api/v1/sources/local-roots': { roots: [] }, [`PATCH /api/v1/sources/${source.id}`]: refusal }));
+    const [look, change] = card.getAllByRole<HTMLInputElement>('radio');
+    await user.click(change);
+    await user.click(await screen.findByRole('button', { name: 'Let it change files' }));
+    expect((await card.findByRole('alert')).textContent).toContain('Take away the “:ro” behind it');
+    expect([look.checked, change.checked]).toEqual([true, false]);
+  });
+
+  it('is for administrators to decide', async () => {
+    const { card } = await open(fakeServer({ 'GET /api/v1/sources': { sources: [source] } }), 'user');
+    expect(card.queryByText('What the gallery may do here')).toBeNull();
+  });
+});

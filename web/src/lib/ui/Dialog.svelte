@@ -52,6 +52,11 @@
     padding: 20px;
   }
 
+  /* A form in it has distances of its own. */
+  div > :global(.actions) {
+    margin-top: 20px;
+  }
+
   header {
     display: flex;
     align-items: start;

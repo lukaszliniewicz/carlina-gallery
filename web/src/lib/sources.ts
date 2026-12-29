@@ -47,6 +47,10 @@ export type LocalReadonlySource = SourceBindingBase & {
   kind: 'local_readonly';
   root_reference: string;
   root_label?: string;
+  /** The gallery may put photos into it and move them to the trash. */
+  may_change?: boolean;
+  /** The names of other libraries that show photos from this folder. */
+  also_in?: string[];
 };
 
 export type SourceBinding = NextcloudDAVSource | LocalReadonlySource;
@@ -297,6 +301,13 @@ export async function removeSource(
     `/api/v1/sources/${encodeURIComponent(sourceID)}`,
     mutation('DELETE', csrfToken)
   );
+}
+
+/** Before the gallery begins, it tries in the folder whether it can. */
+export async function setMayChange(sourceID: string, mayChange: boolean, csrfToken: string, fetcher: Fetcher = fetch): Promise<LocalReadonlySource> {
+  return requestJSON(fetcher, `/api/v1/sources/${encodeURIComponent(sourceID)}`, {
+    ...mutation('PATCH', csrfToken), body: JSON.stringify({ may_change: mayChange })
+  });
 }
 
 /** The last ones first. Only the owner of a source may see them. */

@@ -202,7 +202,7 @@
     {#if leaving.examples.length}
       <ul class="examples" aria-label={t.folderChoice.examples}>{#each leaving.examples as path (path)}<li>{path}</li>{/each}{#if leaving.examples.length < leaving.photos}<li aria-hidden="true">…</li>{/if}</ul>
     {/if}
-    <div class="actions answers">
+    <div class="actions">
       <button class="primary-action" type="button" onclick={() => run(apply)}>{t.folderChoice.takeOut}</button>
       <button class="quiet-action" type="button" onclick={() => (leaving = undefined)}>{t.common.cancel}</button>
     </div>
@@ -266,10 +266,6 @@
     color: var(--quiet);
     list-style: none;
     overflow-wrap: anywhere;
-  }
-
-  .answers {
-    margin-top: 20px;
   }
 
   @media (max-width: 600px) {

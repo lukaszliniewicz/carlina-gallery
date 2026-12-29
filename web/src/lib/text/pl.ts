@@ -660,7 +660,7 @@ export const pl: Text = {
     some: (files) => `Prześlij ${many('plik', 'pliki', 'plików')(files)}`,
     where: 'Dokąd',
     whereHelp: 'Aby umieścić je w innym folderze, otwórz go na stronie „Foldery” i prześlij je tam.',
-    destination: (folder, library) => `${folder ? `${folder}, w Nextcloud` : 'Własne miejsce galerii'}${library ? ` (${library})` : ''}`,
+    destination: (folder, library) => `${folder ?? 'Własne miejsce galerii'}${library ? ` (${library})` : ''}`,
     goesTo: (destination) => `Trafią do: ${destination}`,
     nowhere: 'Nie ma jeszcze miejsca, do którego możesz przesyłać zdjęcia.',
     choose: 'Wybierz zdjęcia',
@@ -838,7 +838,7 @@ export const pl: Text = {
       other_library: (photos) => `Nie dodano: ${photos}. Album należy do innej biblioteki.`,
       new_tag: (photos) => `Bez tagu pozostają: ${photos}. Nowy tag może utworzyć tylko zarządzający biblioteką.`,
       read_only: (photos) => `Nie przeniesiono: ${photos}. Galeria może tylko czytać ten folder.`,
-      not_in_trash: (photos) => `Nie przywrócono: ${photos}. Nextcloud nie ma już tych plików.`,
+      not_in_trash: (photos) => `Nie przywrócono: ${photos}. Tych plików nie ma już w koszu ich folderu.`,
       busy: (photos) => `Teraz nie można zmienić: ${photos}. Pliki są jeszcze przenoszone.`,
       changed_since: (photos) => `Zmienione od tamtej pory jeszcze raz: ${photos}. To pozostaje.`
     }
@@ -855,6 +855,12 @@ export const pl: Text = {
       no_trash: 'Nextcloud nie przechowuje teraz usuniętych plików, więc zdjęcie by przepadło.',
       not_allowed: 'Galeria nie ma już dostępu do jego folderu.',
       unknown: 'Galeria nie zdołała ustalić, co stało się z plikiem. Zdjęcie pojawi się znowu, gdy tylko go znajdzie.',
+      changed: 'Ktoś właśnie zmienił lub przeniósł ten plik.',
+      away: 'Jego folderu nie było. Może dysk nie jest podłączony.',
+      read_only: 'Galeria może jego folder tylko czytać.',
+      not_permitted: 'Galeria działa jako użytkownik, który nie może zmienić tego pliku.',
+      disk_full: 'Dysk z jego folderem jest pełny.',
+      drive_unsuitable: 'Na jego dysku nie można przenieść pliku bez ryzyka, że zastąpi inny.',
       failed: 'Coś poszło nie tak po drodze.'
     },
     all: (photos) => `Pokaż wszystkie: ${number(photos)}`

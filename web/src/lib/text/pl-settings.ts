@@ -101,6 +101,37 @@ export const polishSettingsTexts: typeof settingsTexts = {
     skippedOther: many('inny plik', 'inne pliki', 'innych plików')
   },
 
+  mayChange: {
+    title: 'Co galeria może tu robić',
+    look: 'Tylko oglądać',
+    lookHelp: 'Galeria pokazuje zdjęcia i niczego w folderze nie zmienia.',
+    change: 'Także zmieniać pliki',
+    changeHelp: 'Możesz przesyłać zdjęcia do tego folderu, przenosić je do kosza i przywracać.',
+    question: (folder) => `Pozwolić galerii zmieniać pliki w folderze „${folder}”?`,
+    means: (library, others) => [
+      `Każdy, kto może zmieniać zdjęcia w bibliotece ${library}, może przesyłać je do tego folderu, także z telefonu.`,
+      `Kto zarządza biblioteką ${library}, może przenieść do kosza każde zdjęcie z tego folderu, także takie, które umieścił w nim ktoś inny.`,
+      'Zdjęcia w koszu trafiają do ukrytego folderu „.carlina-trash” w tym folderze. Można je przywrócić, a miejsce zajmują, dopóki właściciel biblioteki nie usunie ich na dobre.',
+      ...(others ? [`Ten folder widać też tutaj: ${others}. Co trafi do kosza, zniknie i tam.`] : [])
+    ],
+    nextcloud: 'Czy ten folder należy do Nextcloud?',
+    nextcloudHelp:
+      'Wtedy Nextcloud zauważa zmiany dopiero po przeskanowaniu folderu. Przeniesione zdjęcie jest dla niego nowym plikiem, bez udostępnień i ulubionych, a tego, co usuniesz tutaj, nie ma w koszu Nextcloud. Jeśli zamiast tego połączysz swoje konto Nextcloud i tam dodasz ten folder, nic takiego się nie dzieje.',
+    allow: 'Pozwól zmieniać pliki',
+    trying: 'Galeria sprawdza, czy potrafi…',
+    on: 'Galeria może teraz zmieniać pliki w tym folderze.',
+    off: 'Galeria teraz tylko ogląda. To, co jest w koszu tego folderu, tam zostaje.',
+    problem: 'Nie udało się tego zmienić. Spróbuj ponownie.',
+    problems: {
+      folder_away: 'Tego folderu teraz nie ma. Może jego dysk nie jest podłączony.',
+      folder_read_only: 'Galeria może ten folder tylko czytać. Usuń „:ro” za nim w pliku compose.override.yaml, uruchom „docker compose up --detach” i spróbuj ponownie.',
+      folder_not_permitted: 'Galeria działa jako użytkownik, który nie może zmieniać plików w tym folderze. Instrukcja instalacji mówi, jak wybrać innego.',
+      folder_disk_full: 'Dysk z tym folderem jest pełny.',
+      folder_drive_unsuitable: 'Na tym dysku galeria nie może przenieść pliku bez ryzyka, że zastąpi inny. Dlatego tylko ogląda.',
+      folder_changed: 'Coś w folderze właśnie się zmieniło. Spróbuj ponownie.'
+    }
+  },
+
   picker: {
     folder: 'Folder',
     above: 'Foldery nadrzędne',

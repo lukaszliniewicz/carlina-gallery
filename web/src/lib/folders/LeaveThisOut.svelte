@@ -79,9 +79,3 @@
     <button class="quiet-action" type="button" onclick={onclose}>{t.common.cancel}</button>
   </div>
 </Dialog>
-
-<style>
-  .actions {
-    margin-top: 20px;
-  }
-</style>
