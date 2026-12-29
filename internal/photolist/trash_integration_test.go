@@ -179,7 +179,8 @@ func TestWhatBecameOfMovedPhotos(t *testing.T) {
 	move("busy.jpg", gallery.UserID, "restore", "source.busy", 2)
 	move("no right.jpg", gallery.UserID, "trash", "source.authority_lost", 3)
 	unknown := move("unknown.jpg", gallery.UserID, "trash", "source.outcome_unknown", 4)
-	move("broken.jpg", gallery.UserID, "trash", "source.execution_failed", 5)
+	move("no trash.jpg", gallery.UserID, "trash", "source.no_trash", 5)
+	move("broken.jpg", gallery.UserID, "trash", "source.execution_failed", 6)
 
 	expect := func(what string, pending int, want ...string) {
 		t.Helper()
@@ -195,7 +196,7 @@ func TestWhatBecameOfMovedPhotos(t *testing.T) {
 			t.Errorf("%s: %d pending, %q, want %d, %q", what, moves.Pending, got, pending, want)
 		}
 	}
-	all := []string{"refused.jpg trash refused", "busy.jpg restore busy", "no right.jpg trash not_allowed", "unknown.jpg trash unknown", "broken.jpg trash failed"}
+	all := []string{"refused.jpg trash refused", "busy.jpg restore busy", "no right.jpg trash not_allowed", "unknown.jpg trash unknown", "no trash.jpg trash no_trash", "broken.jpg trash failed"}
 	expect("everything", 2, all...)
 	// The photo is moved once more, and this time it arrives.
 	testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {

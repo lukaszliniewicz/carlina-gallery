@@ -160,6 +160,7 @@ func publish(ctx context.Context, transaction pgx.Tx, binding nextcloudBinding) 
 type davMutationClient interface {
 	davLister
 	davStatter
+	KeepsDeletedFiles(ctx context.Context, loginName string, password []byte) (bool, error)
 	DeleteDAVObject(context.Context, string, string, []byte, nextcloud.DAVDeleteRequest) error
 	ListDAVTrash(context.Context, string, string, []byte) ([]nextcloud.DAVTrashEntry, error)
 	RestoreDAVTrashObject(context.Context, string, string, []byte, nextcloud.DAVTrashEntry) error
@@ -724,7 +725,7 @@ func (coordinator *Coordinator) ReconcileUploadedNextcloudObject(ctx context.Con
 	publication := object.Publication
 	if !publication.Valid() {
 		var err error
-		publication, err = coordinator.confirmEarlierNextcloudUpload(ctx, session, target, object)
+		object, publication, err = coordinator.confirmEarlierNextcloudUpload(ctx, session, target, object)
 		if err != nil {
 			return NextcloudUploadReconcileResult{Publication: publication}, err
 		}
@@ -736,52 +737,57 @@ func (coordinator *Coordinator) ReconcileUploadedNextcloudObject(ctx context.Con
 
 // confirmEarlierNextcloudUpload supports only a retry hand-off whose
 // process-local publication has been lost. It reauthorizes the exact opaque
-// destination and asks the server of the account whether the file is still the
-// one that was uploaded. That can be long ago, and at another address. With
-// ErrChanged it returns the publication as well, because the server has said so.
+// destination and asks the server of the account whether the uploaded file is
+// still there. That can be long ago, and at another address, and somebody can have
+// edited the file since, so the object it returns is what the server says now.
+// With ErrChanged it returns the publication as well, because the server has said so.
 func (coordinator *Coordinator) confirmEarlierNextcloudUpload(ctx context.Context, session identity.Session,
 	target NextcloudUploadTarget, object VerifiedNextcloudUploadObject,
-) (NextcloudPublication, error) {
+) (VerifiedNextcloudUploadObject, NextcloudPublication, error) {
 	current, authority, err := coordinator.repository.resolveNextcloudUploadPublication(ctx, session,
 		NextcloudUploadTargetInput{DestinationID: target.DestinationID, RelativeChild: target.RelativeChild, Filename: target.Filename})
 	if err != nil {
-		return NextcloudPublication{}, classifyNextcloudUploadReconcileTargetError(err)
+		return object, NextcloudPublication{}, classifyNextcloudUploadReconcileTargetError(err)
 	}
 	if !sameNextcloudUploadTarget(target, current) {
-		return NextcloudPublication{}, ErrConflict
+		return object, NextcloudPublication{}, ErrConflict
 	}
 	credential, err := coordinator.credentials.LoadNextcloudCredential(ctx, session, authority.connectorID)
 	defer clearBytes(credential.AppPassword)
 	if err != nil {
 		if errors.Is(err, identity.ErrForbidden) || errors.Is(err, identity.ErrUnauthenticated) {
-			return NextcloudPublication{}, ErrNotFound
+			return object, NextcloudPublication{}, ErrNotFound
 		}
-		return NextcloudPublication{}, fmt.Errorf("load retry Nextcloud upload credential: %w", err)
+		return object, NextcloudPublication{}, fmt.Errorf("load retry Nextcloud upload credential: %w", err)
 	}
 	if !credentialMatchesNextcloudUploadAuthority(credential, authority) {
-		return NextcloudPublication{}, ErrConflict
+		return object, NextcloudPublication{}, ErrConflict
 	}
 	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
-		return NextcloudPublication{}, err
+		return object, NextcloudPublication{}, err
 	}
 	client, ok := binding.DAV().(davStatter)
 	if !ok {
-		return NextcloudPublication{}, ErrNotFound
+		return object, NextcloudPublication{}, ErrNotFound
 	}
 	stat, err := client.StatDAVObject(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword,
 		nextcloud.DAVObjectStatRequest{Path: target.FinalPath})
 	if errors.Is(err, nextcloud.ErrDAVNotFound) {
-		return NextcloudPublication{binding: binding}, ErrChanged
+		return object, NextcloudPublication{binding: binding}, ErrChanged
 	}
 	if err != nil {
-		return NextcloudPublication{}, fmt.Errorf("%w: look for an earlier Nextcloud upload", ErrRemote)
+		return object, NextcloudPublication{}, fmt.Errorf("%w: look for an earlier Nextcloud upload", ErrRemote)
 	}
-	// Some uploads only learn the ETag.
-	if stat.ETag != object.ETag || stat.Bytes != object.Bytes || object.FileID != "" && stat.FileID != object.FileID {
-		return NextcloudPublication{binding: binding}, ErrChanged
+	same := stat.FileID == object.FileID
+	if object.FileID == "" { // some uploads only learn the ETag
+		same = stat.ETag == object.ETag && stat.Bytes == object.Bytes
 	}
-	return NextcloudPublication{binding: binding}, nil
+	if !same {
+		return object, NextcloudPublication{binding: binding}, ErrChanged
+	}
+	object.ETag, object.Bytes, object.ModifiedAt = stat.ETag, stat.Bytes, stat.ModifiedAt
+	return object, NextcloudPublication{binding: binding}, nil
 }
 
 func immediateDAVChild(parent, candidate string) bool {
@@ -830,22 +836,14 @@ func (coordinator *Coordinator) ActivateSelectionPolicy(ctx context.Context, ses
 	return coordinator.repository.activateSelectionPolicy(ctx, session, grantID, policyID, requestID)
 }
 
-func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identity.Session, grantID,
+// OpenOriginal opens a file for somebody who sees its photo. Files in Nextcloud
+// are read with the account of whoever connected them, as the workers do.
+func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identity.Session, sourceID,
 	objectID string, input OriginalRequest) (Original, error) {
 	if input.Method != http.MethodGet && input.Method != http.MethodHead {
 		return Original{}, ErrInvalidInput
 	}
-	kind, err := coordinator.repository.sourceKind(ctx, grantID)
-	if err != nil {
-		return Original{}, err
-	}
-	if kind == "local_readonly" {
-		return coordinator.openLocalOriginal(ctx, session, grantID, objectID, input)
-	}
-	if kind != "nextcloud_dav" {
-		return Original{}, ErrNotFound
-	}
-	target, err := coordinator.repository.resolveOriginal(ctx, session, grantID, objectID)
+	target, err := coordinator.repository.resolveOriginal(ctx, session, sourceID, objectID)
 	if err != nil {
 		return Original{}, err
 	}
@@ -861,21 +859,16 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 	if err != nil {
 		return Original{}, err
 	}
-	credential, err := coordinator.credentials.LoadNextcloudCredential(ctx, session, target.ConnectorID)
-	if err != nil {
-		if errors.Is(err, identity.ErrForbidden) || errors.Is(err, identity.ErrUnauthenticated) {
-			return Original{}, ErrNotFound
-		}
-		return Original{}, fmt.Errorf("load original connector credential: %w", err)
+	if target.Kind == "local_readonly" {
+		return coordinator.openLocalOriginal(target, input.Method, normalizedRange)
 	}
+	credential, binding, err := coordinator.sourceCredential(ctx, target.sourceAccess)
 	defer clearBytes(credential.AppPassword)
-	if credential.Account.ID != target.ConnectorID || credential.Account.ExternalSubject != target.CanonicalUserID ||
-		credential.Account.State != "active" {
+	if errors.Is(err, ErrNotFound) {
 		return Original{}, ErrNotFound
 	}
-	binding, err := coordinator.bindNextcloud(ctx, credential)
 	if err != nil {
-		return Original{}, err
+		return Original{}, fmt.Errorf("%w: %w", ErrRemote, err)
 	}
 
 	remoteContext, cancelRemote := context.WithTimeout(ctx, coordinator.originalTimeout)
@@ -884,7 +877,7 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 		return Original{}, err
 	}
 	reader := davBindingReader{client: binding.DAV(), user: target.CanonicalUserID,
-		login: credential.Account.LoginName, password: credential.AppPassword}
+		login: credential.LoginName, password: credential.AppPassword}
 	response, err := reader.Open(remoteContext, pinnedReadRequest{Method: input.Method, Path: target.Path,
 		ExpectedETag: target.ETag, ExpectedBytes: target.Bytes, Range: normalizedRange})
 	if err != nil {
@@ -892,8 +885,7 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 		cancelRemote()
 		switch {
 		case errors.Is(err, nextcloud.ErrUnauthorized):
-			return Original{}, coordinator.passwordRejected(ctx, sourceAccess{
-				ConnectorID: target.ConnectorID, ConnectorUpdated: credential.Account.UpdatedAt}, binding)
+			return Original{}, coordinator.passwordRejected(ctx, target.sourceAccess, binding)
 		case errors.Is(err, nextcloud.ErrDAVForbidden), errors.Is(err, nextcloud.ErrDAVNotFound):
 			return Original{}, ErrNotFound
 		case errors.Is(err, nextcloud.ErrDAVPrecondition):

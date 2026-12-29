@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
@@ -99,6 +100,8 @@ type May struct {
 	// Trash is about moving it there, or out of it again.
 	Trash    bool `json:"trash"`
 	Download bool `json:"download"`
+	// NoDownload is why the original of this photo is not for this person.
+	NoDownload string `json:"no_download,omitempty"`
 	// Like is about finding photos that are like it.
 	Like bool `json:"like"`
 }
@@ -137,6 +140,7 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 	var located Location
 	var folder InPath
 	var source, description string
+	var placeWithheld bool
 	if err := transaction.QueryRow(ctx, `
 		SELECT CASE photo.taken_from WHEN 'correction' THEN 'person' WHEN 'corrected day' THEN 'person' WHEN 'day in name' THEN 'name' WHEN 'import' THEN '' ELSE photo.taken_from END,
 			to_char(revision.captured_local, 'YYYY-MM-DD"T"HH24:MI:SS'),
@@ -155,7 +159,7 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 				WHERE upload.asset_id = photo.asset_id LIMIT 1),
 				(SELECT display_name FROM carlina.users WHERE user_id = source_binding.created_by), ''),
 			membership.role <> 'viewer', membership.role IN ('owner', 'manager') OR membership.role = 'contributor' AND `+ownSQL+`,
-			`+fixedSQL+` = ''
+			`+fixedSQL+` = '', `+access.PlaceWithheldSQL+`
 		FROM carlina.listed_photos AS photo
 		JOIN carlina.asset_revisions AS revision ON revision.revision_id = photo.revision_id
 		JOIN carlina.library_memberships AS membership ON membership.library_id = revision.library_id AND membership.user_id = $2::uuid
@@ -173,10 +177,12 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 		&details.TakenFrom, &details.CameraTaken, &latitude, &longitude, &located.Exact, &located.From, &located.Place,
 		&camera.Make, &camera.Model, &camera.Lens, &camera.FocalLength, &camera.FocalLength35mm, &camera.Aperture, &camera.Exposure, &camera.ISO,
 		&details.File.Type, &details.File.Size, &source, &folder.ID, &folder.Path, &details.Caption, &description,
-		&details.LibraryFavourite, &details.AddedBy, &details.May.Change, &details.May.Correct, &details.May.Trash); err != nil {
+		&details.LibraryFavourite, &details.AddedBy, &details.May.Change, &details.May.Correct, &details.May.Trash, &placeWithheld); err != nil {
 		return err
 	}
-	details.May.Download = true
+	if details.May.Download = !placeWithheld; placeWithheld {
+		details.May.NoDownload = PlaceWithheld
+	}
 	search := &search{transaction: transaction, model: model, userID: userID}
 	if space, libraries, err := search.byMeaning(ctx); err != nil {
 		return err
@@ -252,6 +258,10 @@ const (
 	OtherNextcloud = "other_nextcloud"
 	ReadOnly       = "read_only"
 )
+
+// PlaceWithheld is why somebody cannot download a photo: its file says exactly
+// where it was taken, and this person may not know that.
+const PlaceWithheld = "place_withheld"
 
 // fixedSQL is why a person cannot move a photo to the trash or back, or nothing.
 const fixedSQL = `CASE

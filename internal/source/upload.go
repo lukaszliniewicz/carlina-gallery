@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -50,18 +49,9 @@ type nextcloudUploadAuthority struct {
 }
 
 type storedNextcloudUploadObject struct {
-	id            string
-	externalID    string
-	identityKind  string
-	path          string
-	name          string
-	mediaType     string
-	etag          string
-	bytes         int64
-	modifiedAt    *time.Time
-	permissions   string
-	state         string
-	sourceBinding string
+	id    string
+	path  string
+	state string
 }
 
 func (repository *Repository) listNextcloudUploadDestinations(ctx context.Context,
@@ -230,13 +220,9 @@ func (repository *Repository) reconcileUploadedNextcloudObject(ctx context.Conte
 	if err != nil {
 		return NextcloudUploadReconcileResult{}, err
 	}
-	if found && !sameStoredNextcloudUploadObject(existing, verified) {
-		return NextcloudUploadReconcileResult{}, ErrConflict
-	}
-	objectID := ""
-	if found && existing.state == "active" {
-		objectID = existing.id
-	} else {
+	objectID, known := existing.id, found && existing.state == "active" && existing.path == verified.path
+	if !known {
+		// A scan can have seen the file before it had its name.
 		objectID, err = repository.upsertTargetedNextcloudUploadObject(ctx, transaction, authority, verified)
 		if err != nil {
 			return NextcloudUploadReconcileResult{}, err
@@ -253,7 +239,7 @@ func (repository *Repository) reconcileUploadedNextcloudObject(ctx context.Conte
 	if err != nil {
 		return NextcloudUploadReconcileResult{}, err
 	}
-	if !found || existing.state != "active" {
+	if !known {
 		if err := insertAudit(ctx, transaction, session, authority.libraryID, "source.upload_reconciled",
 			"source_object", objectID, requestID, map[string]any{
 				"destination_id": authority.destinationID, "byte_length": verified.bytes, "media_type": verified.mediaType,
@@ -390,8 +376,6 @@ func buildNextcloudUploadTarget(authority nextcloudUploadAuthority,
 	return NextcloudUploadTarget{
 		DestinationID: authority.destinationID, SourceBindingID: authority.sourceBindingID, LibraryID: authority.libraryID,
 		RelativeChild: child, Filename: filename, ParentPath: parent, FinalPath: canonicalFinal,
-		AuthorityRevision: authority.authorityRevision, SelectionPolicyID: authority.selectionPolicyID,
-		SelectionGeneration: authority.selectionGeneration, SelectionDigest: authority.selectionDigest,
 	}, nil
 }
 
@@ -409,7 +393,7 @@ func parseNextcloudUploadDestination(value string) (string, error) {
 func normalizeNextcloudUploadChild(value string) (string, error) {
 	value = norm.NFC.String(value)
 	canonical, err := NormalizeSelectionPath(value)
-	if err != nil || canonical != value || strings.ContainsAny(canonical, `%\`) || containsSelectionControl(canonical) {
+	if err != nil || canonical != value || strings.Contains(canonical, `\`) || containsSelectionControl(canonical) {
 		return "", ErrInvalidInput
 	}
 	for _, segment := range strings.Split(strings.TrimPrefix(canonical, "/"), "/") {
@@ -422,7 +406,7 @@ func normalizeNextcloudUploadChild(value string) (string, error) {
 
 func normalizeNextcloudUploadFilename(value string) (string, error) {
 	if value == "" || value != strings.TrimSpace(value) || !utf8.ValidString(value) || len(value) > 1024 ||
-		strings.ContainsAny(value, "/\\%") || value == "." || value == ".." {
+		strings.ContainsAny(value, `/\`) || value == "." || value == ".." {
 		return "", ErrInvalidInput
 	}
 	for _, character := range value {
@@ -453,9 +437,7 @@ func joinNextcloudUploadPath(parent, child string) string {
 
 func validateNextcloudUploadTarget(target NextcloudUploadTarget) (string, error) {
 	bindingID, err := parseNextcloudUploadDestination(target.DestinationID)
-	if err != nil || target.SourceBindingID != bindingID || !uuidPattern.MatchString(target.LibraryID) ||
-		target.AuthorityRevision < 1 || !uuidPattern.MatchString(target.SelectionPolicyID) ||
-		target.SelectionGeneration < 1 || len(target.SelectionDigest) != 64 {
+	if err != nil || target.SourceBindingID != bindingID || !uuidPattern.MatchString(target.LibraryID) {
 		return "", ErrInvalidInput
 	}
 	if _, err := normalizeNextcloudUploadChild(target.RelativeChild); err != nil {
@@ -484,9 +466,7 @@ func isNextcloudUploadImmediateChild(parent, filename, candidate string) bool {
 func sameNextcloudUploadTarget(left, right NextcloudUploadTarget) bool {
 	return left.DestinationID == right.DestinationID && left.SourceBindingID == right.SourceBindingID &&
 		left.LibraryID == right.LibraryID && left.RelativeChild == right.RelativeChild && left.Filename == right.Filename &&
-		left.ParentPath == right.ParentPath && left.FinalPath == right.FinalPath &&
-		left.AuthorityRevision == right.AuthorityRevision && left.SelectionPolicyID == right.SelectionPolicyID &&
-		left.SelectionGeneration == right.SelectionGeneration && left.SelectionDigest == right.SelectionDigest
+		left.ParentPath == right.ParentPath && left.FinalPath == right.FinalPath
 }
 
 type normalizedVerifiedNextcloudUploadObject struct {
@@ -551,38 +531,18 @@ func (repository *Repository) lockNextcloudUploadObject(ctx context.Context, tra
 	externalID string,
 ) (storedNextcloudUploadObject, bool, error) {
 	var object storedNextcloudUploadObject
-	var modifiedAt sql.NullTime
 	err := transaction.QueryRow(ctx, `
-		SELECT source_object_id::text, external_id, identity_kind, path, name,
-			COALESCE(media_type, ''), COALESCE(etag, ''), COALESCE(content_length, -1),
-			modified_at, COALESCE(permissions, ''), state, source_binding_id::text
-		FROM carlina.source_objects
+		SELECT source_object_id::text, path, state FROM carlina.source_objects
 		WHERE source_binding_id = $1::uuid AND external_id = $2
 		FOR UPDATE
-	`, bindingID, externalID).Scan(&object.id, &object.externalID, &object.identityKind, &object.path, &object.name,
-		&object.mediaType, &object.etag, &object.bytes, &modifiedAt, &object.permissions, &object.state,
-		&object.sourceBinding)
+	`, bindingID, externalID).Scan(&object.id, &object.path, &object.state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedNextcloudUploadObject{}, false, nil
 	}
 	if err != nil {
 		return storedNextcloudUploadObject{}, false, fmt.Errorf("lock Nextcloud upload source object: %w", err)
 	}
-	if modifiedAt.Valid {
-		value := modifiedAt.Time.UTC()
-		object.modifiedAt = &value
-	}
 	return object, true, nil
-}
-
-func sameStoredNextcloudUploadObject(stored storedNextcloudUploadObject,
-	verified normalizedVerifiedNextcloudUploadObject,
-) bool {
-	return stored.externalID == verified.externalID && stored.identityKind == verified.identityKind &&
-		stored.path == verified.path && stored.name == verified.name && stored.mediaType == verified.mediaType &&
-		stored.etag == verified.etag && stored.bytes == verified.bytes &&
-		(verified.permissions == "" || stored.permissions == verified.permissions) && // an upload does not learn them
-		sameModified(stored.modifiedAt, verified.modifiedAt)
 }
 
 func (repository *Repository) upsertTargetedNextcloudUploadObject(ctx context.Context, transaction pgx.Tx,
@@ -705,7 +665,7 @@ func publishNextcloudUpload(ctx context.Context, publisher davUploadPublisher,
 		}
 		verified = VerifiedNextcloudUploadObject{
 			Path: result.Path, FileID: result.FileID, ETag: result.ETag,
-			Bytes: result.ContentLength, MediaType: result.MediaType,
+			Bytes: result.ContentLength, MediaType: request.MediaType,
 		}
 	case NextcloudUploadPublishChunkedV2:
 		if request.StagingName != "" || request.StagingSuffix != "" || request.ChunkBytes < 1 {
@@ -722,12 +682,12 @@ func publishNextcloudUpload(ctx context.Context, publisher davUploadPublisher,
 		}
 		verified = VerifiedNextcloudUploadObject{
 			Path: result.Path, FileID: result.FileID, ETag: result.ETag,
-			Bytes: result.ContentLength, MediaType: result.MediaType,
+			Bytes: result.ContentLength, MediaType: request.MediaType,
 		}
 	default:
 		return VerifiedNextcloudUploadObject{}, ErrInvalidInput
 	}
-	if verified.Path != target.FinalPath || verified.Bytes != request.Bytes || verified.MediaType != request.MediaType ||
+	if verified.Path != target.FinalPath || verified.Bytes != request.Bytes ||
 		!validStrongNextcloudUploadETag(verified.ETag) {
 		return VerifiedNextcloudUploadObject{}, ErrConflict
 	}
@@ -763,8 +723,7 @@ func verifyPublishedNextcloudUpload(ctx context.Context, reader davReader,
 		return VerifiedNextcloudUploadObject{}, ErrConflict
 	}
 	if response.StatusCode != http.StatusOK || response.ContentLength != published.Bytes ||
-		response.TotalLength != published.Bytes || response.ETag != published.ETag ||
-		(response.MediaType != "" && response.MediaType != published.MediaType) {
+		response.TotalLength != published.Bytes || response.ETag != published.ETag {
 		_ = response.Body.Close()
 		return VerifiedNextcloudUploadObject{}, ErrChanged
 	}

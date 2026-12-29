@@ -356,20 +356,17 @@ type NextcloudUploadTargetInput struct {
 
 // NextcloudUploadTarget is an internal upload boundary value. It may be
 // passed between Carlina packages but must never be serialized to the browser:
-// FinalPath and ParentPath are provider paths, while the source binding,
-// authority, and selection snapshot are revalidated before reconciliation.
+// FinalPath and ParentPath are paths in Nextcloud. Whether the person may still
+// upload there, and whether the folder still belongs to the library, is asked again
+// before each step.
 type NextcloudUploadTarget struct {
-	DestinationID       string `json:"-"`
-	SourceBindingID     string `json:"-"`
-	LibraryID           string `json:"-"`
-	RelativeChild       string `json:"-"`
-	Filename            string `json:"-"`
-	ParentPath          string `json:"-"`
-	FinalPath           string `json:"-"`
-	AuthorityRevision   int64  `json:"-"`
-	SelectionPolicyID   string `json:"-"`
-	SelectionGeneration int64  `json:"-"`
-	SelectionDigest     string `json:"-"`
+	DestinationID   string `json:"-"`
+	SourceBindingID string `json:"-"`
+	LibraryID       string `json:"-"`
+	RelativeChild   string `json:"-"`
+	Filename        string `json:"-"`
+	ParentPath      string `json:"-"`
+	FinalPath       string `json:"-"`
 }
 
 // NextcloudUploadPublishMode chooses the closed DAV publishing primitive.

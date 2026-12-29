@@ -12,22 +12,16 @@ import (
 
 func TestCoordinatorNextcloudMutationExactTrashAndRestore(t *testing.T) {
 	request := sourcemutation.NextcloudMutationRequest{Operation: sourcemutation.Trash, ConnectorID: "connector", CredentialID: "credential", FileID: "17", Path: "/photos/a.jpg", Name: "a.jpg", ETag: `"etag"`, Bytes: 11, MediaType: "image/jpeg", Permissions: "D"}
-	client := &mutationDAV{stat: nextcloud.DAVObjectStat{Path: request.Path, FileID: request.FileID, ETag: request.ETag, Bytes: request.Bytes, MediaType: request.MediaType, Permissions: "D"}, trash: []nextcloud.DAVTrashEntry{{Href: "/a.d1", FileID: request.FileID, Filename: request.Name, OriginalLocation: "photos/a.jpg"}}}
+	client := &mutationDAV{stat: nextcloud.DAVObjectStat{Path: request.Path, FileID: request.FileID, ETag: request.ETag, Bytes: request.Bytes, Permissions: "D"}, trash: []nextcloud.DAVTrashEntry{{Href: "/a.d1", FileID: request.FileID, Filename: request.Name, OriginalLocation: "photos/a.jpg"}}}
 	coordinator := &Coordinator{credentials: mutationCredentialLoader{}, nextcloud: testDAVBinder{client: client}, slots: make(chan struct{}, 1)}
-	if err := coordinator.PreflightNextcloudMutation(context.Background(), request); err != nil {
-		t.Fatalf("trash preflight: %v", err)
-	}
-	execution, err := coordinator.ExecuteNextcloudMutation(context.Background(), request)
+	execution, err := send(coordinator, request)
 	evidence := execution.Evidence
 	if err != nil || client.deleted != 1 || evidence.PrivateHref != "/a.d1" || evidence.RemoteFileID != request.FileID {
 		t.Fatalf("trash evidence=%+v deletes=%d err=%v", evidence, client.deleted, err)
 	}
 	request.Operation = sourcemutation.Restore
 	request.TrashHref = "/a.d1"
-	if err := coordinator.PreflightNextcloudMutation(context.Background(), request); err != nil {
-		t.Fatalf("restore preflight: %v", err)
-	}
-	execution, err = coordinator.ExecuteNextcloudMutation(context.Background(), request)
+	execution, err = send(coordinator, request)
 	evidence = execution.Evidence
 	if err != nil || client.restored != 1 || evidence.ObservedPath != request.Path || evidence.ObservedName != request.Name {
 		t.Fatalf("restore evidence=%+v restores=%d err=%v", evidence, client.restored, err)
@@ -36,19 +30,16 @@ func TestCoordinatorNextcloudMutationExactTrashAndRestore(t *testing.T) {
 
 func TestCoordinatorNextcloudMutationDefersAmbiguousTrash(t *testing.T) {
 	request := sourcemutation.NextcloudMutationRequest{Operation: sourcemutation.Trash, ConnectorID: "connector", CredentialID: "credential", FileID: "17", Path: "/photos/a.jpg", Name: "a.jpg", ETag: `"etag"`, Bytes: 11, MediaType: "image/jpeg", Permissions: "D"}
-	client := &mutationDAV{stat: nextcloud.DAVObjectStat{Path: request.Path, FileID: request.FileID, ETag: request.ETag, Bytes: request.Bytes, MediaType: request.MediaType, Permissions: "D"}, trash: []nextcloud.DAVTrashEntry{{Href: "/one", FileID: request.FileID, Filename: request.Name, OriginalLocation: "photos/a.jpg"}, {Href: "/two", FileID: request.FileID, Filename: request.Name, OriginalLocation: "photos/a.jpg"}}}
+	client := &mutationDAV{stat: nextcloud.DAVObjectStat{Path: request.Path, FileID: request.FileID, ETag: request.ETag, Bytes: request.Bytes, Permissions: "D"}, trash: []nextcloud.DAVTrashEntry{{Href: "/one", FileID: request.FileID, Filename: request.Name, OriginalLocation: "photos/a.jpg"}, {Href: "/two", FileID: request.FileID, Filename: request.Name, OriginalLocation: "photos/a.jpg"}}}
 	coordinator := &Coordinator{credentials: mutationCredentialLoader{}, nextcloud: testDAVBinder{client: client}, slots: make(chan struct{}, 1)}
-	if err := coordinator.PreflightNextcloudMutation(context.Background(), request); err != nil {
-		t.Fatalf("trash preflight: %v", err)
-	}
-	if _, err := coordinator.ExecuteNextcloudMutation(context.Background(), request); !errors.Is(err, sourcemutation.ErrRemoteTruthUncertain) {
+	if _, err := send(coordinator, request); !errors.Is(err, sourcemutation.ErrRemoteTruthUncertain) {
 		t.Fatalf("ambiguous trash error=%v, want remote-truth uncertainty", err)
 	}
 	if client.deleted != 1 {
 		t.Fatalf("ambiguous correlation delete calls=%d, want one non-retried request", client.deleted)
 	}
 	request.Reconcile = true
-	if _, err := coordinator.ExecuteNextcloudMutation(context.Background(), request); !errors.Is(err, sourcemutation.ErrRemoteTruthUncertain) {
+	if _, err := coordinator.LookForNextcloudMutation(context.Background(), request); !errors.Is(err, sourcemutation.ErrRemoteTruthUncertain) {
 		t.Fatalf("reconcile ambiguity error=%v, want remote-truth uncertainty", err)
 	}
 	if client.deleted != 1 {
@@ -60,16 +51,16 @@ func TestCoordinatorNextcloudMutationReconcilesWithoutRepeatingDelete(t *testing
 	request := sourcemutation.NextcloudMutationRequest{Operation: sourcemutation.Trash, Reconcile: true, ConnectorID: "connector", CredentialID: "credential", FileID: "17", Path: "/photos/a.jpg", Name: "a.jpg", ETag: `"etag"`, Bytes: 11, MediaType: "image/jpeg", Permissions: "D"}
 	client := &mutationDAV{stat: nextcloud.DAVObjectStat{}, trash: []nextcloud.DAVTrashEntry{{Href: "/a.d1", FileID: request.FileID, Filename: request.Name, OriginalLocation: "photos/a.jpg"}}}
 	coordinator := &Coordinator{credentials: mutationCredentialLoader{}, nextcloud: testDAVBinder{client: client}, slots: make(chan struct{}, 1)}
-	execution, err := coordinator.ExecuteNextcloudMutation(context.Background(), request)
+	execution, err := coordinator.LookForNextcloudMutation(context.Background(), request)
 	evidence := execution.Evidence
 	if err != nil || client.deleted != 0 || evidence.PrivateHref != "/a.d1" {
 		t.Fatalf("reconciled evidence=%+v deletes=%d err=%v", evidence, client.deleted, err)
 	}
 }
 
-func TestExecuteNextcloudMutationReturnsPublicationOnlyAfterBoundDAV(t *testing.T) {
+func TestAMutationReturnsPublicationOnlyAfterBoundDAV(t *testing.T) {
 	request := sourcemutation.NextcloudMutationRequest{Operation: sourcemutation.Trash, ConnectorID: "connector", CredentialID: "credential", FileID: "17", Path: "/photos/a.jpg", Name: "a.jpg", ETag: `"etag"`, Bytes: 11, MediaType: "image/jpeg", Permissions: "D"}
-	client := &mutationDAV{stat: nextcloud.DAVObjectStat{Path: request.Path, FileID: request.FileID, ETag: request.ETag, Bytes: request.Bytes, MediaType: request.MediaType, Permissions: "D"}, trash: []nextcloud.DAVTrashEntry{{Href: "/a.d1", FileID: request.FileID, Filename: request.Name, OriginalLocation: "photos/a.jpg"}}}
+	client := &mutationDAV{stat: nextcloud.DAVObjectStat{Path: request.Path, FileID: request.FileID, ETag: request.ETag, Bytes: request.Bytes, Permissions: "D"}, trash: []nextcloud.DAVTrashEntry{{Href: "/a.d1", FileID: request.FileID, Filename: request.Name, OriginalLocation: "photos/a.jpg"}}}
 	bound := 0
 	coordinator := &Coordinator{credentials: mutationCredentialLoader{}, nextcloud: testDAVBinder{
 		client: client,
@@ -81,7 +72,7 @@ func TestExecuteNextcloudMutationReturnsPublicationOnlyAfterBoundDAV(t *testing.
 			return nil
 		},
 	}, slots: make(chan struct{}, 1)}
-	execution, err := coordinator.ExecuteNextcloudMutation(t.Context(), request)
+	execution, err := send(coordinator, request)
 	if err != nil || execution.Publication == nil || execution.Evidence.RemoteFileID != request.FileID || client.deleted != 1 || bound != 1 {
 		t.Fatalf("execution=%+v err=%v deletes=%d binds=%d", execution.Evidence, err, client.deleted, bound)
 	}
@@ -117,13 +108,13 @@ func (m *mutationDAV) OpenDAVFile(context.Context, string, string, []byte, nextc
 	return nextcloud.DAVFileResponse{}, errors.New("not used")
 }
 func (m *mutationDAV) StatDAVObject(context.Context, string, string, []byte, nextcloud.DAVObjectStatRequest) (nextcloud.DAVObjectStat, error) {
-	if m.stat.MediaType == "" {
-		m.stat.MediaType = "image/jpeg"
-	}
 	if m.stat.Permissions == "" {
 		m.stat.Permissions = "D"
 	}
 	return m.stat, nil
+}
+func (m *mutationDAV) KeepsDeletedFiles(context.Context, string, []byte) (bool, error) {
+	return true, nil
 }
 func (m *mutationDAV) DeleteDAVObject(context.Context, string, string, []byte, nextcloud.DAVDeleteRequest) error {
 	m.deleted++

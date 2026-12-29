@@ -92,14 +92,20 @@ func registerPhotoArchiveRoutes(mux *routes, dependencies Dependencies) {
 				Bytes   int64  `json:"bytes"`
 				// Unavailable counts the photos whose source cannot be reached now.
 				Unavailable int `json:"unavailable,omitempty"`
+				// PlaceWithheld counts those that are left out, because this person must
+				// not know the place that is in the file.
+				PlaceWithheld int `json:"place_withheld,omitempty"`
 			}{Photos: len(photos)}
 			for _, photo := range photos {
 				answer.Bytes += photo.Bytes
-				if photo.Unavailable {
+				switch {
+				case photo.PlaceWithheld:
+					answer.PlaceWithheld++
+				case photo.Unavailable:
 					answer.Unavailable++
 				}
 			}
-			if answer.Unavailable < answer.Photos {
+			if answer.Unavailable+answer.PlaceWithheld < answer.Photos {
 				answer.Address, err = archives.add(session.ID, dependencies.Now(), photos)
 			}
 			return answer, err
@@ -140,7 +146,7 @@ func sendArchive(writer http.ResponseWriter, request *http.Request, dependencies
 	receiver := &patientWriter{writer: writer, controller: http.NewResponseController(writer)}
 	archive := zip.NewWriter(receiver)
 	names := archiveNames{missingName: true}
-	var missing []string
+	var missing, withheld []string
 	for _, photo := range photos {
 		current, err := resolveOptionalSession(request, dependencies)
 		if err != nil {
@@ -156,6 +162,10 @@ func sendArchive(writer http.ResponseWriter, request *http.Request, dependencies
 		if err != nil {
 			if request.Context().Err() != nil {
 				return request.Context().Err()
+			}
+			if errors.Is(err, catalog.ErrPlaceWithheld) {
+				withheld = append(withheld, photo.Name)
+				continue
 			}
 			if !errors.Is(err, catalog.ErrNotFound) {
 				dependencies.Logger.Warn("an original is missing in an archive", "request_id", requestID(request), "photo", photo.ID, "error", err)
@@ -179,12 +189,20 @@ func sendArchive(writer http.ResponseWriter, request *http.Request, dependencies
 			missing = append(missing, name+" (only the beginning is here)")
 		}
 	}
+	var explanation []string
 	if len(missing) > 0 {
+		explanation = append(explanation, "These photos could not be read:\r\n\r\n"+strings.Join(missing, "\r\n")+"\r\n")
+	}
+	if len(withheld) > 0 {
+		explanation = append(explanation, "These photos are left out, because their files say exactly where they were taken:\r\n\r\n"+
+			strings.Join(withheld, "\r\n")+"\r\n")
+	}
+	if len(explanation) > 0 {
 		entry, err := archive.CreateHeader(&zip.FileHeader{Name: missingName, Method: zip.Store, Modified: dependencies.Now()})
 		if err != nil {
 			return err
 		}
-		if _, err := io.WriteString(entry, "These photos could not be read:\r\n\r\n"+strings.Join(missing, "\r\n")+"\r\n"); err != nil {
+		if _, err := io.WriteString(entry, strings.Join(explanation, "\r\n")); err != nil {
 			return err
 		}
 	}

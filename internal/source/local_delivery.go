@@ -7,35 +7,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-
-	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 )
 
 // openLocalOriginal opens a file of the inventory if it is still the one that
 // was listed. The body ends early if the file changes on the way.
-func (coordinator *Coordinator) openLocalOriginal(ctx context.Context, session identity.Session, bindingID,
-	objectID string, input OriginalRequest,
-) (Original, error) {
-	target, err := coordinator.repository.resolveLocalOriginal(ctx, session, bindingID, objectID)
-	if err != nil {
-		return Original{}, err
-	}
-	if target.Bytes < 1 || target.ETag == "" || !imageformat.IsCanonicalMediaType(target.MediaType) {
-		return Original{}, ErrConflict
-	}
-	largest, err := coordinator.largestFile(ctx)
-	if err != nil {
-		return Original{}, err
-	}
-	if target.Bytes > largest {
-		return Original{}, ErrTooLarge
-	}
-	normalizedRange, err := normalizeByteRange(input.Range, target.Bytes)
-	if err != nil {
-		return Original{}, err
-	}
-	file, err := coordinator.localRoots.openFile(target.RootID, target.FolderPath, target.Path, target.ETag)
+func (coordinator *Coordinator) openLocalOriginal(target originalTarget, method, normalizedRange string) (Original, error) {
+	file, err := coordinator.localRoots.openFile(target.RootReference, target.FolderPath, target.Path, target.ETag)
 	if err != nil {
 		return Original{}, localDeliveryError(err)
 	}
@@ -44,7 +21,7 @@ func (coordinator *Coordinator) openLocalOriginal(ctx context.Context, session i
 		StatusCode: http.StatusOK, ContentLength: target.Bytes, TotalLength: target.Bytes,
 		ETag: target.ETag, ModifiedAt: target.ModifiedAt, Body: file,
 	}
-	if input.Method == http.MethodHead {
+	if method == http.MethodHead {
 		_ = file.Close()
 		original.Body = http.NoBody
 		return original, nil

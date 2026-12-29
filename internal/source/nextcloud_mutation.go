@@ -27,33 +27,31 @@ type pinnedMutationCredentialLoader interface {
 	ForgetRejectedNextcloudPassword(context.Context, identity.Publication, string) error
 }
 
-// PreflightNextcloudMutation observes only the exact object which the durable
-// target already pins. It runs before the processor persists request_started:
-// a definite stale object, revoked D permission, or missing persisted Trashbin
-// entry therefore remains safely rollbackable as not_sent.
-func (coordinator *Coordinator) PreflightNextcloudMutation(ctx context.Context, request sourcemutation.NextcloudMutationRequest) error {
-	remoteCtx, client, credential, _, release, err := coordinator.openNextcloudMutationClient(ctx, request)
-	if err != nil {
-		return err
-	}
-	defer release()
-	return preflightNextcloudMutation(remoteCtx, client, credential, request)
-}
-
+// preflightNextcloudMutation makes sure that the file is still the one that the
+// person meant, and that the request can be undone: Nextcloud has to have a trash
+// at this moment, or the item has to be in it. Nothing has been sent by then.
 func preflightNextcloudMutation(ctx context.Context, client davMutationClient, credential identity.ConnectorCredential, request sourcemutation.NextcloudMutationRequest) error {
-	if request.Operation == sourcemutation.Trash {
-		stat, statErr := client.StatDAVObject(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword, nextcloud.DAVObjectStatRequest{Path: request.Path})
-		if statErr != nil {
-			return uncertain(statErr)
+	switch request.Operation {
+	case sourcemutation.Trash:
+		stat, err := client.StatDAVObject(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword, nextcloud.DAVObjectStatRequest{Path: request.Path})
+		if err != nil {
+			return uncertain(err)
 		}
 		if !unchangedSince(request, stat) {
 			return sourcemutation.ErrRemoteTruthUncertain
 		}
+		// The last question before the DELETE, because the answer can change.
+		keeps, err := client.KeepsDeletedFiles(ctx, credential.LoginName, credential.AppPassword)
+		if err != nil {
+			return uncertain(err)
+		}
+		if !keeps {
+			return sourcemutation.ErrNoTrash
+		}
 		return nil
-	}
-	if request.Operation == sourcemutation.Restore {
-		if _, listErr := findExactTrashEntry(ctx, client, credential, request); listErr != nil {
-			return uncertain(listErr)
+	case sourcemutation.Restore:
+		if _, err := findExactTrashEntry(ctx, client, credential, request); err != nil {
+			return uncertain(err)
 		}
 		return nil
 	}
@@ -72,10 +70,11 @@ func uncertain(err error) error {
 }
 
 // unchangedSince reports whether a file is still exactly the one that somebody
-// asked to trash, and may still be deleted.
+// asked to trash, and may still be deleted. Its type is not compared: Nextcloud
+// has one name for all RAW formats, and none for some others.
 func unchangedSince(request sourcemutation.NextcloudMutationRequest, stat nextcloud.DAVObjectStat) bool {
 	return stat.FileID == request.FileID && stat.ETag == request.ETag && stat.Bytes == request.Bytes &&
-		stat.MediaType == request.MediaType && sameModified(stat.ModifiedAt, request.ModifiedAt) &&
+		sameModified(stat.ModifiedAt, request.ModifiedAt) &&
 		(request.Permissions == "" || stat.Permissions == request.Permissions) &&
 		strings.Contains(strings.ToUpper(stat.Permissions), "D")
 }
@@ -101,7 +100,7 @@ func (coordinator *Coordinator) PreflightAndExecuteNextcloudMutation(ctx context
 	}
 	defer release()
 	if err = preflightNextcloudMutation(remoteCtx, client, credential, request); err != nil {
-		return sourcemutation.NextcloudMutationExecution{}, err
+		return sourcemutation.NextcloudMutationExecution{Publication: publication}, err
 	}
 	if err = markStarted(remoteCtx); err != nil {
 		return sourcemutation.NextcloudMutationExecution{}, err
@@ -206,18 +205,15 @@ func (coordinator *Coordinator) qualifyRestoredObject(ctx context.Context, tx pg
 	return true, photos.RefreshFiles(ctx, tx, append(displaced, request.SourceObjectID))
 }
 
-// ExecuteNextcloudMutation implements sourcemutation.NextcloudMutationAdapter.
-func (coordinator *Coordinator) ExecuteNextcloudMutation(ctx context.Context, request sourcemutation.NextcloudMutationRequest) (sourcemutation.NextcloudMutationExecution, error) {
+// LookForNextcloudMutation finds out what became of a request that may have been
+// sent. It never sends one itself.
+func (coordinator *Coordinator) LookForNextcloudMutation(ctx context.Context, request sourcemutation.NextcloudMutationRequest) (sourcemutation.NextcloudMutationExecution, error) {
 	remoteCtx, client, credential, publication, release, err := coordinator.openNextcloudMutationClient(ctx, request)
 	if err != nil {
 		return sourcemutation.NextcloudMutationExecution{}, err
 	}
 	defer release()
-	if !request.Reconcile {
-		evidence, err := sendNextcloudMutation(remoteCtx, client, credential, request)
-		return sourcemutation.NextcloudMutationExecution{Evidence: evidence, Publication: publication}, err
-	}
-	execution, err := lookForNextcloudMutation(remoteCtx, client, credential, request)
+	execution, err := whereIsNextcloudMutation(remoteCtx, client, credential, request)
 	execution.Publication = publication
 	if errors.Is(err, nextcloud.ErrUnauthorized) && !credential.Replaced {
 		if forgetErr := coordinator.credentials.(pinnedMutationCredentialLoader).ForgetRejectedNextcloudPassword(ctx, publication, request.CredentialID); forgetErr != nil {
@@ -292,7 +288,7 @@ func sendNextcloudMutation(ctx context.Context, client davMutationClient, creden
 	if err != nil {
 		return sourcemutation.NextcloudMutationEvidence{}, uncertain(err)
 	}
-	return restoredEvidence(stat), nil
+	return restoredEvidence(request, stat), nil
 }
 
 // refusal sorts the error of a DELETE or MOVE. Only some answers say for certain
@@ -315,10 +311,10 @@ func refusal(err error) error {
 	}
 }
 
-// lookForNextcloudMutation says where the file of an earlier request is now. It
+// whereIsNextcloudMutation says where the file of an earlier request is now. It
 // looks first where the file was and then where the request would have put it.
 // If the request takes effect in between, the second look finds the file.
-func lookForNextcloudMutation(ctx context.Context, client davMutationClient, credential identity.ConnectorCredential, request sourcemutation.NextcloudMutationRequest) (sourcemutation.NextcloudMutationExecution, error) {
+func whereIsNextcloudMutation(ctx context.Context, client davMutationClient, credential identity.ConnectorCredential, request sourcemutation.NextcloudMutationRequest) (sourcemutation.NextcloudMutationExecution, error) {
 	if request.Operation == sourcemutation.Trash {
 		stat, statErr := client.StatDAVObject(ctx, credential.Account.ExternalSubject, credential.LoginName, credential.AppPassword, nextcloud.DAVObjectStatRequest{Path: request.Path})
 		entry, err := findExactTrashEntry(ctx, client, credential, request)
@@ -341,7 +337,7 @@ func lookForNextcloudMutation(ctx context.Context, client davMutationClient, cre
 	stat, err := findRestoredObject(ctx, client, credential, request)
 	switch {
 	case err == nil:
-		return sourcemutation.NextcloudMutationExecution{Evidence: restoredEvidence(stat)}, nil
+		return sourcemutation.NextcloudMutationExecution{Evidence: restoredEvidence(request, stat)}, nil
 	case !errors.Is(err, errNotRestored):
 		return sourcemutation.NextcloudMutationExecution{}, uncertain(err)
 	case trashErr == nil:
@@ -390,8 +386,8 @@ func findRestoredObject(ctx context.Context, client davMutationClient, credentia
 	return nextcloud.DAVObjectStat{}, notFound
 }
 
-func restoredEvidence(stat nextcloud.DAVObjectStat) sourcemutation.NextcloudMutationEvidence {
-	return sourcemutation.NextcloudMutationEvidence{RemoteFileID: stat.FileID, PrivateHref: stat.Path, ObservedPath: stat.Path, ObservedName: path.Base(stat.Path), ObservedETag: stat.ETag, ObservedBytes: stat.Bytes, ObservedMediaType: stat.MediaType, ObservedModifiedAt: stat.ModifiedAt, ObservedPermissions: stat.Permissions}
+func restoredEvidence(request sourcemutation.NextcloudMutationRequest, stat nextcloud.DAVObjectStat) sourcemutation.NextcloudMutationEvidence {
+	return sourcemutation.NextcloudMutationEvidence{RemoteFileID: stat.FileID, PrivateHref: stat.Path, ObservedPath: stat.Path, ObservedName: path.Base(stat.Path), ObservedETag: stat.ETag, ObservedBytes: stat.Bytes, ObservedMediaType: request.MediaType, ObservedModifiedAt: stat.ModifiedAt, ObservedPermissions: stat.Permissions}
 }
 
 // unchangedEvidence is a file that was found at href as the request knew it.
@@ -419,8 +415,14 @@ func findExactTrashEntry(ctx context.Context, client davMutationClient, credenti
 		return nextcloud.DAVTrashEntry{}, err
 	}
 	var found *nextcloud.DAVTrashEntry
+	unsure := false
 	for index := range entries {
 		entry := entries[index]
+		if entry.Unreadable {
+			// It can be the file. Whoever says then that it is gone may be wrong.
+			unsure = unsure || entry.FileID == "" || entry.FileID == request.FileID
+			continue
+		}
 		if request.TrashHref != "" && entry.Href != request.TrashHref {
 			continue
 		}
@@ -431,6 +433,9 @@ func findExactTrashEntry(ctx context.Context, client davMutationClient, credenti
 			return nextcloud.DAVTrashEntry{}, fmt.Errorf("ambiguous nextcloud trash correlation")
 		}
 		found = &entry
+	}
+	if found == nil && unsure {
+		return nextcloud.DAVTrashEntry{}, errors.New("an item in the trash of Nextcloud cannot be read")
 	}
 	if found == nil {
 		return nextcloud.DAVTrashEntry{}, errNoTrashEntry

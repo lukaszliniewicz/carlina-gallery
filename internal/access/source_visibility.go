@@ -77,6 +77,13 @@ const keptByGallerySQL = `(
 			AND current_revision_blob.purpose = 'original'
 		)`
 
+// PlaceWithheldSQL says that the person of a "membership" must not have the
+// original of a "revision": the file has the exact place in it, and this person
+// sees places only roughly or not at all. It does not matter whether somebody has
+// put the photo elsewhere on the map, because the file still says the same.
+const PlaceWithheldSQL = `(membership.location_precision <> 'exact' AND EXISTS (
+	SELECT FROM carlina.asset_revision_location_facts AS place_in_file WHERE place_in_file.revision_id = revision.revision_id))`
+
 const (
 	// ListedStateSQL is about the photos that lists have: also those in the trash,
 	// and on the way there and back.

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
@@ -207,6 +208,8 @@ func deliverOriginal(writer http.ResponseWriter, request *http.Request, dependen
 		switch {
 		case errors.Is(err, catalog.ErrNotFound):
 			writeError(writer, request, http.StatusNotFound, "gallery_object_not_found", "the gallery object was not found")
+		case errors.Is(err, catalog.ErrPlaceWithheld):
+			writeError(writer, request, http.StatusForbidden, photolist.PlaceWithheld, "this file says exactly where the photo was taken, which this library does not show to you")
 		case errors.Is(err, storage.ErrRangeNotSatisfiable):
 			writeError(writer, request, http.StatusRequestedRangeNotSatisfiable, "invalid_byte_range", "the requested byte range is not satisfiable")
 		default:

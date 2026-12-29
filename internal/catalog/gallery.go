@@ -17,6 +17,9 @@ import (
 
 var (
 	ErrAccessDenied = errors.New("catalog access is not permitted")
+	// ErrPlaceWithheld is about an original that says more about its place than
+	// this person may know. The photo itself they can see.
+	ErrPlaceWithheld = errors.New("the original has the exact place in it")
 )
 
 // ByteRange is one normalized single range. End=-1 means through EOF. When
@@ -90,7 +93,7 @@ func (catalog *BrowserCatalog) OpenOriginal(ctx context.Context, userID, assetID
 	return catalog.openAuthorized(ctx, requested, true, `
 		SELECT store.backend_key, current_revision_blob.object_key,
 			current_revision_blob.sha256, current_revision_blob.byte_length,
-			current_revision_blob.media_type, revision.source_filename
+			current_revision_blob.media_type, revision.source_filename, `+access.PlaceWithheldSQL+`
 	`+currentOriginalAuthorizationSQL, assetID, userID)
 }
 
@@ -123,16 +126,20 @@ func (catalog *BrowserCatalog) openAuthorized(ctx context.Context, requested Byt
 	query string, arguments ...any,
 ) (Delivery, error) {
 	var backendKey, objectKey string
+	var placeWithheld bool
 	var delivery Delivery
 	err := catalog.pool.QueryRow(ctx, query, arguments...).Scan(
 		&backendKey, &objectKey, &delivery.SHA256, &delivery.Bytes,
-		&delivery.MediaType, &delivery.Filename,
+		&delivery.MediaType, &delivery.Filename, &placeWithheld,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Delivery{}, ErrNotFound
 	}
 	if err != nil {
 		return Delivery{}, fmt.Errorf("authorize gallery object delivery: %w", err)
+	}
+	if placeWithheld {
+		return Delivery{}, ErrPlaceWithheld
 	}
 	offset, length, err := normalizeByteRange(requested, delivery.Bytes)
 	if err != nil {

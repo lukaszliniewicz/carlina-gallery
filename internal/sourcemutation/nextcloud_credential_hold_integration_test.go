@@ -305,10 +305,6 @@ func TestNextcloudRestoreQuarantinesOutOfRootFallbackPostgreSQL(t *testing.T) {
 
 type holdTerminalAdapter struct{}
 
-func (holdTerminalAdapter) PreflightNextcloudMutation(context.Context, NextcloudMutationRequest) error {
-	return nil
-}
-
 func (holdTerminalAdapter) PreflightAndExecuteNextcloudMutation(ctx context.Context, request NextcloudMutationRequest, mark func(context.Context) error) (NextcloudMutationExecution, error) {
 	if err := mark(ctx); err != nil {
 		return NextcloudMutationExecution{}, err
@@ -316,7 +312,7 @@ func (holdTerminalAdapter) PreflightAndExecuteNextcloudMutation(ctx context.Cont
 	return testNextcloudMutationExecution(holdTerminalEvidence(request)), nil
 }
 
-func (holdTerminalAdapter) ExecuteNextcloudMutation(_ context.Context, request NextcloudMutationRequest) (NextcloudMutationExecution, error) {
+func (holdTerminalAdapter) LookForNextcloudMutation(_ context.Context, request NextcloudMutationRequest) (NextcloudMutationExecution, error) {
 	return testNextcloudMutationExecution(holdTerminalEvidence(request)), nil
 }
 
@@ -335,10 +331,6 @@ func holdTerminalEvidence(request NextcloudMutationRequest) NextcloudMutationEvi
 
 type rootFallbackRestoreAdapter struct{}
 
-func (rootFallbackRestoreAdapter) PreflightNextcloudMutation(context.Context, NextcloudMutationRequest) error {
-	return nil
-}
-
 func (rootFallbackRestoreAdapter) PreflightAndExecuteNextcloudMutation(ctx context.Context, request NextcloudMutationRequest, mark func(context.Context) error) (NextcloudMutationExecution, error) {
 	if err := mark(ctx); err != nil {
 		return NextcloudMutationExecution{}, err
@@ -346,7 +338,7 @@ func (rootFallbackRestoreAdapter) PreflightAndExecuteNextcloudMutation(ctx conte
 	return testNextcloudMutationExecution(rootFallbackRestoreEvidence(request)), nil
 }
 
-func (rootFallbackRestoreAdapter) ExecuteNextcloudMutation(_ context.Context, request NextcloudMutationRequest) (NextcloudMutationExecution, error) {
+func (rootFallbackRestoreAdapter) LookForNextcloudMutation(_ context.Context, request NextcloudMutationRequest) (NextcloudMutationExecution, error) {
 	return testNextcloudMutationExecution(rootFallbackRestoreEvidence(request)), nil
 }
 

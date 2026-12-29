@@ -16,7 +16,6 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -244,9 +243,7 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 	remoteAuthority := &nextcloudUploadAuthorityFake{target: source.NextcloudUploadTarget{
 		DestinationID:   DestinationKindNextcloudDAV + ":" + bindingID,
 		SourceBindingID: bindingID, LibraryID: libraryID, RelativeChild: "/", Filename: "remote.png",
-		ParentPath: "/Photos", FinalPath: "/Photos/remote.png", AuthorityRevision: 1,
-		SelectionPolicyID: authTestUUIDForUpload(41), SelectionGeneration: 1,
-		SelectionDigest: strings.Repeat("a", 64),
+		ParentPath: "/Photos", FinalPath: "/Photos/remote.png",
 	}, publishErr: nextcloud.ErrDAVUploadPending, reconcileErr: source.ErrRemote,
 		publication: source.NewIntegrationNextcloudPublication(func(callbackContext context.Context, tx pgx.Tx) error {
 			publicationState.calls++
@@ -539,10 +536,6 @@ func (fake *nextcloudUploadAuthorityFake) ReconcileUploadedNextcloudObject(_ con
 		return source.NextcloudUploadReconcileResult{Publication: fake.publication}, fake.reconcileErr
 	}
 	return source.NextcloudUploadReconcileResult{}, fake.reconcileErr
-}
-
-func authTestUUIDForUpload(value int) string {
-	return fmt.Sprintf("00000000-0000-4000-8000-%012d", value)
 }
 
 type readyRacingIngestor struct {

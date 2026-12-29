@@ -311,6 +311,19 @@ func (client *Client) currentUser(ctx context.Context, loginName string, passwor
 	return currentUser{ID: data.ID, DisplayName: displayName, Email: email}, nil
 }
 
+// KeepsDeletedFiles asks the server whether it has a trash at this moment. An
+// administrator can switch the app for that off at any time, and then a DELETE is
+// for good.
+func (client *Client) KeepsDeletedFiles(ctx context.Context, loginName string, password []byte) (bool, error) {
+	capabilities, err := client.capabilities(ctx, loginName, password)
+	if err != nil {
+		return false, err
+	}
+	files, _ := capabilities["files"].(map[string]any)
+	keeps, _ := files["undelete"].(bool)
+	return keeps, nil
+}
+
 func (client *Client) capabilities(ctx context.Context, loginName string, password []byte) (map[string]any, error) {
 	endpoint := client.endpoint("ocs", "v2.php", "cloud", "capabilities")
 	query := endpoint.Query()
@@ -326,6 +339,9 @@ func (client *Client) capabilities(ctx context.Context, loginName string, passwo
 		return nil, fmt.Errorf("read Nextcloud capabilities: %w", err)
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusUnauthorized {
+		return nil, ErrUnauthorized
+	}
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("read Nextcloud capabilities: unexpected HTTP status %d", response.StatusCode)
 	}

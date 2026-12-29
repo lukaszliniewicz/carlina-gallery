@@ -214,7 +214,7 @@ func (cloud *FakeNextcloud) StatDAVObject(_ context.Context, _, _ string, _ []by
 	}
 	modifiedAt := file.modifiedAt
 	return nextcloud.DAVObjectStat{Path: request.Path, FileID: file.id, ETag: file.etag, Bytes: int64(len(file.content)),
-		MediaType: "image/jpeg", ModifiedAt: &modifiedAt}, nil
+		ModifiedAt: &modifiedAt}, nil
 }
 
 func (cloud *FakeNextcloud) ListDAVDirectory(_ context.Context, _, _ string, _ []byte, directory string) ([]nextcloud.DAVEntry, error) {

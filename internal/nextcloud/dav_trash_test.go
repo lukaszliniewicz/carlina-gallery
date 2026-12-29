@@ -20,8 +20,8 @@ func TestStatDAVObjectReturnsClosedExactProjection(t *testing.T) {
 			t.Errorf("stat request = %s %s depth=%q", request.Method, request.URL.Path, request.Header.Get("Depth"))
 		}
 		requestBody, _ := io.ReadAll(request.Body)
-		if !strings.Contains(string(requestBody), "<d:getcontenttype/>") || !strings.Contains(string(requestBody), "<d:getlastmodified/>") {
-			t.Errorf("stat request did not ask for exact media/time properties: %s", requestBody)
+		if !strings.Contains(string(requestBody), "<d:getlastmodified/>") {
+			t.Errorf("stat request did not ask for the time: %s", requestBody)
 		}
 		assertTestAuthentication(t, request)
 		writer.Header().Set("Content-Type", "application/xml")
@@ -29,7 +29,7 @@ func TestStatDAVObjectReturnsClosedExactProjection(t *testing.T) {
 		_, _ = fmt.Fprint(writer, `<?xml version="1.0"?>
 <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
  <d:response><d:href>/nextcloud/remote.php/dav/files/user/Photos/photo.jpg</d:href>
-  <d:propstat><d:prop><d:getetag>&quot;photo-v1&quot;</d:getetag><d:getcontentlength>1234</d:getcontentlength><d:getcontenttype>IMAGE/JPEG</d:getcontenttype><d:getlastmodified>Wed, 21 Oct 2015 07:28:00 GMT</d:getlastmodified><oc:fileid>991</oc:fileid><oc:permissions>RDNV</oc:permissions></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+  <d:propstat><d:prop><d:getetag>&quot;photo-v1&quot;</d:getetag><d:getcontentlength>1234</d:getcontentlength><d:getlastmodified>Wed, 21 Oct 2015 07:28:00 GMT</d:getlastmodified><oc:fileid>991</oc:fileid><oc:permissions>RDNV</oc:permissions></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
  </d:response>
 </d:multistatus>`)
 	}))
@@ -42,49 +42,8 @@ func TestStatDAVObjectReturnsClosedExactProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stat.Path != "/Photos/photo.jpg" || stat.FileID != "991" || stat.ETag != `"photo-v1"` || stat.Bytes != 1234 || stat.MediaType != "image/jpeg" || stat.Permissions != "RDNV" || stat.ModifiedAt == nil || stat.ModifiedAt.UTC().Format(time.RFC3339) != "2015-10-21T07:28:00Z" {
+	if stat.Path != "/Photos/photo.jpg" || stat.FileID != "991" || stat.ETag != `"photo-v1"` || stat.Bytes != 1234 || stat.Permissions != "RDNV" || stat.ModifiedAt == nil || stat.ModifiedAt.UTC().Format(time.RFC3339) != "2015-10-21T07:28:00Z" {
 		t.Fatalf("stat = %+v", stat)
-	}
-}
-
-func TestStatDAVObjectRejectsMissingAndMalformedMediaType(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name  string
-		value string
-	}{
-		{name: "missing"},
-		{name: "not a media type", value: "not a media type"},
-		{name: "parameters", value: "image/jpeg; charset=binary"},
-		{name: "wildcard", value: "image/*"},
-		{name: "newline", value: "image/jpeg&#xA;evil"},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-				writer.Header().Set("Content-Type", "application/xml")
-				writer.WriteHeader(http.StatusMultiStatus)
-				contentType := ""
-				if test.value != "" {
-					contentType = "<d:getcontenttype>" + test.value + "</d:getcontenttype>"
-				}
-				_, _ = fmt.Fprintf(writer, `<?xml version="1.0"?>
-<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
- <d:response><d:href>/nextcloud/remote.php/dav/files/user/photo.jpg</d:href>
-  <d:propstat><d:prop><d:getetag>&quot;photo-v1&quot;</d:getetag><d:getcontentlength>1234</d:getcontentlength>%s<oc:fileid>991</oc:fileid><oc:permissions>RDNV</oc:permissions></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
- </d:response>
-</d:multistatus>`, contentType)
-			}))
-			client, err := newLegacyClient(server.URL+"/nextcloud", 5*time.Second)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = client.StatDAVObject(context.Background(), "user", "login", []byte(strings.Repeat("s", 32)), DAVObjectStatRequest{Path: "/photo.jpg"})
-			server.Close()
-			if !errors.Is(err, ErrInvalidResponse) {
-				t.Fatalf("StatDAVObject(media type %q) = %v, want ErrInvalidResponse", test.value, err)
-			}
-		})
 	}
 }
 
@@ -99,7 +58,7 @@ func TestStatDAVObjectRejectsMalformedLastModified(t *testing.T) {
 				_, _ = fmt.Fprintf(writer, `<?xml version="1.0"?>
 <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
  <d:response><d:href>/nextcloud/remote.php/dav/files/user/photo.jpg</d:href>
-  <d:propstat><d:prop><d:getetag>&quot;photo-v1&quot;</d:getetag><d:getcontentlength>1234</d:getcontentlength><d:getcontenttype>image/jpeg</d:getcontenttype><d:getlastmodified>%s</d:getlastmodified><oc:fileid>991</oc:fileid><oc:permissions>RDNV</oc:permissions></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+  <d:propstat><d:prop><d:getetag>&quot;photo-v1&quot;</d:getetag><d:getcontentlength>1234</d:getcontentlength><d:getlastmodified>%s</d:getlastmodified><oc:fileid>991</oc:fileid><oc:permissions>RDNV</oc:permissions></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
  </d:response>
 </d:multistatus>`, value)
 			}))
@@ -126,7 +85,7 @@ func TestStatDAVObjectAllowsMissingLastModified(t *testing.T) {
 	stat, err := parseDAVObjectStat([]byte(`<?xml version="1.0"?>
 <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
  <d:response><d:href>/remote.php/dav/files/user/photo.jpg</d:href>
-  <d:propstat><d:prop><d:getetag>&quot;photo-v1&quot;</d:getetag><d:getcontentlength>1234</d:getcontentlength><d:getcontenttype>image/jpeg</d:getcontenttype><oc:fileid>991</oc:fileid><oc:permissions>RDNV</oc:permissions></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+  <d:propstat><d:prop><d:getetag>&quot;photo-v1&quot;</d:getetag><d:getcontentlength>1234</d:getcontentlength><oc:fileid>991</oc:fileid><oc:permissions>RDNV</oc:permissions></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
  </d:response>
 </d:multistatus>`), client, root, "/photo.jpg")
 	if err != nil {
@@ -142,7 +101,7 @@ func TestDeleteDAVObjectUsesIfMatchAndNeverSkipsTrashbin(t *testing.T) {
 	var seen bool
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		seen = true
-		if request.Method != http.MethodDelete || request.URL.Path != "/nextcloud/remote.php/dav/files/user/photo.jpg" || request.Header.Get("If-Match") != `"photo-v1"` {
+		if request.Method != http.MethodDelete || request.RequestURI != "/nextcloud/remote.php/dav/files/user/100%25%20%231%3F.jpg" || request.Header.Get("If-Match") != `"photo-v1"` {
 			t.Errorf("delete request = %s %s If-Match=%q", request.Method, request.URL.Path, request.Header.Get("If-Match"))
 		}
 		if value := request.Header.Get("X-NC-Skip-Trashbin"); value != "" {
@@ -156,7 +115,7 @@ func TestDeleteDAVObjectUsesIfMatchAndNeverSkipsTrashbin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = client.DeleteDAVObject(context.Background(), "user", "login@example.test", []byte(strings.Repeat("s", 72)), DAVDeleteRequest{Path: "/photo.jpg", ExpectedETag: `"photo-v1"`})
+	err = client.DeleteDAVObject(context.Background(), "user", "login@example.test", []byte(strings.Repeat("s", 72)), DAVDeleteRequest{Path: "/100% #1?.jpg", ExpectedETag: `"photo-v1"`})
 	if err != nil || !seen {
 		t.Fatalf("DeleteDAVObject() = %v, request seen=%t", err, seen)
 	}
@@ -208,7 +167,7 @@ func TestDAVMutationsNeverFollowRedirects(t *testing.T) {
 		{
 			name: "restore 308", code: http.StatusPermanentRedirect,
 			call: func(client *Client) error {
-				return client.RestoreDAVTrashObject(context.Background(), "user", "login", []byte(strings.Repeat("s", 32)), DAVTrashEntry{Href: "/photo.d1", FileID: "17", Filename: "photo.jpg", OriginalLocation: "/Photos/photo.jpg", DeletionTime: time.Now().UTC()})
+				return client.RestoreDAVTrashObject(context.Background(), "user", "login", []byte(strings.Repeat("s", 32)), DAVTrashEntry{Href: "/photo.d1", FileID: "17", Filename: "photo.jpg", OriginalLocation: "/Photos/photo.jpg"})
 			},
 		},
 	} {
@@ -257,13 +216,13 @@ func TestDAVTrashListingAndRestoreUseBoundedSafeAuthority(t *testing.T) {
 			_, _ = fmt.Fprint(writer, `<?xml version="1.0"?>
 <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
  <d:response><d:href>/nextcloud/remote.php/dav/trashbin/user/trash/</d:href><d:propstat><d:prop/><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
- <d:response><d:href>/nextcloud/remote.php/dav/trashbin/user/trash/photo%20raw.d42</d:href>
-  <d:propstat><d:prop><nc:trashbin-filename>photo.jpg</nc:trashbin-filename><nc:trashbin-original-location>Photos/photo.jpg</nc:trashbin-original-location><nc:trashbin-deletion-time>2026-08-21T08:09:10+00:00</nc:trashbin-deletion-time><oc:fileid>trash-42</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+ <d:response><d:href>/nextcloud/remote.php/dav/trashbin/user/trash/100%25%20%231%3F.jpg.d42</d:href>
+  <d:propstat><d:prop><nc:trashbin-filename>photo.jpg</nc:trashbin-filename><nc:trashbin-original-location>Photos/photo.jpg</nc:trashbin-original-location><oc:fileid>trash-42</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
  </d:response>
 </d:multistatus>`)
-		case request.Method == "MOVE" && request.URL.Path == "/nextcloud/remote.php/dav/trashbin/user/trash/photo raw.d42":
+		case request.Method == "MOVE" && request.URL.Path == "/nextcloud/remote.php/dav/trashbin/user/trash/100% #1?.jpg.d42":
 			moved = true
-			wantDestination := server.URL + "/nextcloud/remote.php/dav/trashbin/user/restore/photo%20raw.d42"
+			wantDestination := server.URL + "/nextcloud/remote.php/dav/trashbin/user/restore/100%25%20%231%3F.jpg.d42"
 			if request.Header.Get("Destination") != wantDestination || request.Header.Get("Overwrite") != "" {
 				t.Errorf("restore headers Destination=%q Overwrite=%q", request.Header.Get("Destination"), request.Header.Get("Overwrite"))
 			}
@@ -286,33 +245,12 @@ func TestDAVTrashListingAndRestoreUseBoundedSafeAuthority(t *testing.T) {
 		t.Fatalf("ListDAVTrash() = %+v, %v", entries, err)
 	}
 	entry := entries[0]
-	if entry.Href != "/photo raw.d42" || entry.FileID != "trash-42" || entry.Filename != "photo.jpg" ||
-		entry.OriginalLocation != "/Photos/photo.jpg" || entry.DeletionTime.UTC().Format(time.RFC3339) != "2026-08-21T08:09:10Z" {
+	if entry.Href != "/100% #1?.jpg.d42" || entry.FileID != "trash-42" || entry.Filename != "photo.jpg" ||
+		entry.OriginalLocation != "/Photos/photo.jpg" || entry.Unreadable {
 		t.Fatalf("trash entry = %+v", entry)
 	}
 	if err := client.RestoreDAVTrashObject(context.Background(), "user", "login@example.test", []byte(strings.Repeat("s", 72)), entry); err != nil || !moved {
 		t.Fatalf("RestoreDAVTrashObject() = %v, moved=%t", err, moved)
-	}
-}
-
-func TestDAVTrashDeletionTimeAcceptsCanonicalUnixSeconds(t *testing.T) {
-	t.Parallel()
-	want := time.Date(2026, time.August, 21, 8, 9, 10, 0, time.UTC)
-	unix := fmt.Sprintf("%d", want.Unix())
-	parsed, err := parseDAVTrashDeletionTime(unix)
-	if err != nil || !parsed.Equal(want) {
-		t.Fatalf("parseDAVTrashDeletionTime(%q) = %v, %v; want %v", unix, parsed, err, want)
-	}
-	for _, value := range []string{
-		"0", "01", "+1787299750", "-1787299750", "1787299750.0", " 1787299750", "1787299750 ",
-		"9223372036854775808", "253402300800", "not-a-timestamp",
-	} {
-		if parsed, err := parseDAVTrashDeletionTime(value); err == nil {
-			t.Errorf("parseDAVTrashDeletionTime(%q) = %v, nil; want invalid", value, parsed)
-		}
-	}
-	if parsed, err := parseDAVTrashDeletionTime("2026-08-21T08:09:10+00:00"); err != nil || !parsed.Equal(want) {
-		t.Fatalf("RFC3339 compatibility parse = %v, %v; want %v", parsed, err, want)
 	}
 }
 
@@ -347,35 +285,88 @@ func TestDAVTrashOriginalLocationCanonicalizesRelativeAndRootForms(t *testing.T)
 	}
 }
 
-func TestDAVTrashRejectsCrossRootNestedDuplicateAndMalformedResponses(t *testing.T) {
+func TestAStrangeItemDoesNotHideTheOthers(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name string
-		xml  string
-	}{
-		{name: "cross root", xml: `<d:multistatus xmlns:d="DAV:"><d:response><d:href>/nextcloud/remote.php/dav/trashbin/other/trash/a.d1</d:href></d:response></d:multistatus>`},
-		{name: "nested", xml: `<d:multistatus xmlns:d="DAV:"><d:response><d:href>/nextcloud/remote.php/dav/trashbin/user/trash/a/b.d1</d:href></d:response></d:multistatus>`},
-		{name: "duplicate", xml: `<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns"><d:response><d:href>/nextcloud/remote.php/dav/trashbin/user/trash/a.d1</d:href><d:propstat><d:prop><nc:trashbin-filename>a</nc:trashbin-filename><nc:trashbin-original-location>/a</nc:trashbin-original-location><nc:trashbin-deletion-time>2026-08-21T08:09:10Z</nc:trashbin-deletion-time><oc:fileid>1</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>/nextcloud/remote.php/dav/trashbin/user/trash/a.d1</d:href></d:response></d:multistatus>`},
-		{name: "missing properties", xml: `<d:multistatus xmlns:d="DAV:"><d:response><d:href>/nextcloud/remote.php/dav/trashbin/user/trash/a.d1</d:href><d:propstat><d:prop/><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`},
+	item := func(href, properties string) string {
+		return `<d:response><d:href>/nextcloud/remote.php/dav/trashbin/` + href + `</d:href><d:propstat><d:prop>` + properties +
+			`</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`
 	}
-	for _, test := range tests {
-		test := test
+	properties := func(name, place, id string) string {
+		return `<nc:trashbin-filename>` + name + `</nc:trashbin-filename><nc:trashbin-original-location>` + place +
+			`</nc:trashbin-original-location><oc:fileid>` + id + `</oc:fileid>`
+	}
+	good := DAVTrashEntry{Href: "/a.d1", FileID: "1", Filename: "a", OriginalLocation: "/a"}
+	for _, test := range []struct {
+		name, xml string
+		want      DAVTrashEntry
+	}{
+		{"of another person", item("other/trash/b.d2", properties("b", "b", "2")), DAVTrashEntry{Unreadable: true, FileID: "2"}},
+		{"inside a folder", item("user/trash/b/c.d2", properties("c", "b/c", "2")), DAVTrashEntry{Unreadable: true, FileID: "2"}},
+		{"without properties", item("user/trash/b.d2", ""), DAVTrashEntry{Unreadable: true}},
+		{"without a name", item("user/trash/b.d2", properties("", "b", "2")), DAVTrashEntry{Unreadable: true, FileID: "2"}},
+		{"from an impossible place", item("user/trash/b.d2", properties("b", "../b", "2")), DAVTrashEntry{Unreadable: true, FileID: "2"}},
+		{"without an answer", `<d:response><d:href>/nextcloud/remote.php/dav/trashbin/user/trash/b.d2</d:href></d:response>`, DAVTrashEntry{Unreadable: true}},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 				writer.Header().Set("Content-Type", "application/xml")
 				writer.WriteHeader(http.StatusMultiStatus)
-				_, _ = fmt.Fprint(writer, test.xml)
+				_, _ = fmt.Fprint(writer, `<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">`+
+					item("user/trash/", "")+test.xml+item("user/trash/a.d1", properties("a", "a", "1"))+`</d:multistatus>`)
 			}))
+			defer server.Close()
 			client, err := newLegacyClient(server.URL+"/nextcloud", 5*time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = client.ListDAVTrash(context.Background(), "user", "login", []byte(strings.Repeat("s", 32)))
-			server.Close()
-			if err == nil {
-				t.Fatal("invalid trash listing was accepted")
+			entries, err := client.ListDAVTrash(t.Context(), "user", "login", []byte(strings.Repeat("s", 32)))
+			if err != nil || len(entries) != 2 || entries[0] != test.want || entries[1] != good {
+				t.Fatalf("ListDAVTrash() = %+v, %v", entries, err)
 			}
 		})
+	}
+}
+
+// The administrator of Nextcloud can switch its trash off and on.
+func TestKeepsDeletedFiles(t *testing.T) {
+	t.Parallel()
+	status, files := http.StatusOK, `"files":{"undelete":true}`
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet || request.URL.Path != "/nextcloud/ocs/v2.php/cloud/capabilities" {
+			t.Errorf("unexpected request: %s %s", request.Method, request.URL.Path)
+		}
+		assertTestAuthentication(t, request)
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(status)
+		_, _ = fmt.Fprint(writer, `{"ocs":{"meta":{"status":"ok","statuscode":200},"data":{"version":{"major":31},"capabilities":{`+files+`}}}}`)
+	}))
+	defer server.Close()
+	client, err := newLegacyClient(server.URL+"/nextcloud", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		status int
+		files  string
+		keeps  bool
+		fails  bool
+	}{
+		{http.StatusOK, `"files":{"undelete":true}`, true, false},
+		{http.StatusOK, `"files":{"bigfilechunking":true}`, false, false},
+		{http.StatusOK, `"files":{"undelete":false}`, false, false},
+		{http.StatusOK, ``, false, false},
+		{http.StatusOK, `"files":{"undelete":true}`, true, false},
+		{http.StatusServiceUnavailable, `"files":{"undelete":true}`, false, true},
+	} {
+		status, files = test.status, test.files
+		keeps, err := client.KeepsDeletedFiles(t.Context(), "login@example.test", []byte(strings.Repeat("s", 72)))
+		if keeps != test.keeps || (err != nil) != test.fails {
+			t.Errorf("KeepsDeletedFiles() = %t, %v with status %d and {%s}", keeps, err, test.status, test.files)
+		}
+	}
+	status = http.StatusUnauthorized
+	if _, err := client.KeepsDeletedFiles(t.Context(), "login@example.test", []byte(strings.Repeat("s", 72))); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("with a refused password: %v", err)
 	}
 }
 
@@ -400,7 +391,7 @@ func TestDAVTrashClassifiesDisabledAndRestoreRemoteOutcomesWithoutSecrets(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			entry := DAVTrashEntry{Href: "/a.d1", FileID: "1", Filename: "a", OriginalLocation: "/a", DeletionTime: time.Now().UTC()}
+			entry := DAVTrashEntry{Href: "/a.d1", FileID: "1", Filename: "a", OriginalLocation: "/a"}
 			if test.name == "disabled" || test.name == "permission" {
 				_, err = client.ListDAVTrash(context.Background(), "user", "login", []byte(strings.Repeat("s", 32)))
 			} else {
@@ -422,7 +413,7 @@ func TestDAVTrashClassifiesDisabledAndRestoreRemoteOutcomesWithoutSecrets(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			entry := DAVTrashEntry{Href: "/a.d1", FileID: "1", Filename: "a", OriginalLocation: "/a", DeletionTime: time.Now().UTC()}
+			entry := DAVTrashEntry{Href: "/a.d1", FileID: "1", Filename: "a", OriginalLocation: "/a"}
 			err = client.RestoreDAVTrashObject(context.Background(), "user", "login", []byte(strings.Repeat("s", 32)), entry)
 			if code == http.StatusInsufficientStorage {
 				if !errors.Is(err, ErrDAVInsufficientStorage) {
