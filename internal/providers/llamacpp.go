@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -124,10 +125,22 @@ func (adapter *llamaCPPAdapter) embedImage(ctx context.Context, provider Provide
 	if instruction == "" {
 		instruction = "Represent the user's input."
 	}
-	return adapter.embed(ctx, provider, llamaEmbeddingInput{
-		PromptString:   llamaPrompt(instruction, props.MediaMarker),
-		MultimodalData: []string{base64.StdEncoding.EncodeToString(data)},
-	})
+	picture := []string{base64.StdEncoding.EncodeToString(data)}
+	embed := func(marker string) ([]float32, error) {
+		return adapter.embed(ctx, provider, llamaEmbeddingInput{
+			PromptString: llamaPrompt(instruction, marker), MultimodalData: picture,
+		})
+	}
+	vector, err := embed(props.MediaMarker)
+	// llama-server makes a new marker every time it starts, and fails to read a
+	// prompt with the old one (status 500).
+	var refused *ProviderError
+	if errors.As(err, &refused) && (refused.HTTPStatus == http.StatusInternalServerError || refused.HTTPStatus == http.StatusBadRequest) {
+		if fresh, propsErr := adapter.props(ctx, provider, true); propsErr == nil && fresh.MediaMarker != props.MediaMarker {
+			return embed(fresh.MediaMarker)
+		}
+	}
+	return vector, err
 }
 
 func (adapter *llamaCPPAdapter) embedText(ctx context.Context, provider ProviderConfig,

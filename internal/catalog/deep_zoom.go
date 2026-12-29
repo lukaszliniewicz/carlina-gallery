@@ -473,18 +473,20 @@ func deepZoomInfoFromPyramid(state deepZoomPyramidState, plan DeepZoomPlan) (Dee
 	}, nil
 }
 
+// deepZoomPublicState goes by the job. All tiles can be there before it is done,
+// because the last one is saved first.
 func deepZoomPublicState(jobState string, ready, total int) (string, bool) {
 	switch jobState {
 	case string(jobs.StateQueued), string(jobs.StateWaiting):
-		return "queued", ready < total
+		return "queued", true
 	case string(jobs.StateRunning):
-		return "processing", ready < total
+		return "processing", true
 	case string(jobs.StateSucceeded):
 		return "ready", ready == total
 	case string(jobs.StateCancelled):
-		return "cancelled", ready < total
+		return "cancelled", true
 	case string(jobs.StateDead):
-		return "failed", ready < total
+		return "failed", true
 	default:
 		return "", false
 	}

@@ -60,7 +60,7 @@ func (service *Service) Connect(ctx context.Context, actor settings.Actor, input
 		if config, err = measured(ctx, config, []byte(credential), remembered); err != nil {
 			return Provider{}, err
 		}
-	} else if err := verified(ctx, config, []byte(credential)); err != nil {
+	} else if config, err = verified(ctx, config, []byte(credential)); err != nil {
 		return Provider{}, err
 	}
 	err = service.save(ctx, actor, config, credential, func(saved *record, _ map[string]storedKey) error {
@@ -104,8 +104,14 @@ func (service *Service) Change(ctx context.Context, actor settings.Actor, key st
 		}
 	}
 	defer clear(material)
-	if _, builtin := providers.Builtin(config.Kind); builtin {
-		err = verified(ctx, config, material)
+	_, builtin := providers.Builtin(config.Kind)
+	referenced := !slices.ContainsFunc(config.Spaces, func(space providers.SpaceConfig) bool { return space.Reference == nil })
+	var kept providers.ProviderConfig
+	if builtin || referenced {
+		kept, err = verified(ctx, config, material)
+	}
+	if builtin || referenced && err == nil {
+		config = kept
 	} else {
 		// The server may hold another model under the same name by now, or at the
 		// new address. Measuring it again shows whether the vectors still fit.
@@ -201,11 +207,12 @@ func (service *Service) save(ctx context.Context, actor settings.Actor, config p
 	return err
 }
 
-// verified tries a provider whose model is known.
-func verified(ctx context.Context, config providers.ProviderConfig, credential []byte) error {
+// verified tries a provider whose model is known, or was measured before.
+func verified(ctx context.Context, config providers.ProviderConfig, credential []byte) (providers.ProviderConfig, error) {
 	ctx, cancel := context.WithTimeout(ctx, TestTimeout)
 	defer cancel()
-	return testOutcome(providers.Verify(ctx, config, credential))
+	config, err := providers.Verify(ctx, config, credential)
+	return config, testOutcome(err)
 }
 
 // measured tries a provider with any other model and finds out which space its

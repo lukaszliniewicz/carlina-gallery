@@ -12,6 +12,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -137,7 +138,7 @@ func (registry *Registry) Probe(ctx context.Context, space search.Space) ProbeRe
 		ProviderKey: space.ProviderKey, Kind: space.ProviderKind, Code: "ok",
 	}
 	if err == nil {
-		result.Dimension, err = runtime.check(ctx, config)
+		result.Dimension, _, err = runtime.check(ctx, config, false)
 	}
 	result.LatencyMS = float64(time.Since(started).Microseconds()) / 1000
 	if err != nil {
@@ -148,84 +149,124 @@ func (registry *Registry) Probe(ctx context.Context, space search.Space) ProbeRe
 	return result
 }
 
-// Verify tries a provider with a known model before it is saved.
-func Verify(ctx context.Context, config ProviderConfig, credential []byte) error {
+// Verify tries a provider before it is saved and returns it as it is to be
+// saved. A space without reference answers takes those that it gets now; the
+// provider has said before which model it holds.
+func Verify(ctx context.Context, config ProviderConfig, credential []byte) (ProviderConfig, error) {
 	registry := NewRegistry()
 	if err := registry.Add(config, credential); err != nil {
-		return err
+		return ProviderConfig{}, err
 	}
 	runtime := registry.providers[config.Key]
-	for _, space := range runtime.config.Spaces {
-		if _, err := runtime.check(ctx, space); err != nil {
-			return err
+	config.Spaces = slices.Clone(config.Spaces)
+	for index, space := range runtime.config.Spaces {
+		_, reference, err := runtime.check(ctx, space, space.Reference == nil)
+		if err != nil {
+			return ProviderConfig{}, err
+		}
+		if space.Reference == nil {
+			config.Spaces[index].Reference = reference
 		}
 	}
-	return nil
+	return config, nil
 }
 
-func (runtime providerRuntime) check(ctx context.Context, space SpaceConfig) (int, error) {
+// check asks the provider about its model and compares its answers. With learn,
+// whatever it answers is accepted as long as it looks at pictures.
+func (runtime providerRuntime) check(ctx context.Context, space SpaceConfig, learn bool) (int, *Reference, error) {
 	dimension, err := runtime.adapter.probe(ctx, runtime.config, space)
 	if err != nil {
-		return dimension, err
+		return dimension, nil, err
 	}
+	var reference *Reference
 	if space.AttestationText != "" {
-		if err := probeAttestation(ctx, runtime, space); err != nil {
-			return dimension, err
+		if reference, err = probeAttestation(ctx, runtime, space, learn); err != nil {
+			return dimension, nil, err
 		}
 	}
 	if dimension != space.NativeDimension && dimension != space.Dimension {
-		return dimension, &ProviderError{Code: "provider.dimension_mismatch", Err: ErrProviderResponse}
+		return dimension, nil, &ProviderError{Code: "provider.dimension_mismatch", Err: ErrProviderResponse}
 	}
-	return dimension, nil
+	return dimension, reference, nil
 }
 
-func probeAttestation(ctx context.Context, runtime providerRuntime, config SpaceConfig) error {
+// Reference holds the answers of a model to the attestation inputs.
+type Reference struct {
+	Text  []float32 `json:"text"`
+	Image []float32 `json:"image"`
+}
+
+// sameModelSimilarity is how close the answers of one model to one input are.
+// Another processor rounds differently; another model is far further off.
+const sameModelSimilarity = 0.999
+
+// similar compares two normalised vectors.
+func similar(first, second []float32) bool {
+	if len(first) != len(second) {
+		return false
+	}
+	var cosine float64
+	for index := range first {
+		cosine += float64(first[index]) * float64(second[index])
+	}
+	return cosine >= sameModelSimilarity
+}
+
+// sameAnswer compares an answer with the one in the reference. A space that was
+// saved without reference has only the hash of the exact answer.
+func sameAnswer(vector, reference []float32, fingerprint string) bool {
+	if reference != nil {
+		return similar(vector, reference)
+	}
+	return subtle.ConstantTimeCompare([]byte(vectorFingerprint(vector)), []byte(fingerprint)) == 1
+}
+
+func probeAttestation(ctx context.Context, runtime providerRuntime, config SpaceConfig, learn bool) (*Reference, error) {
+	mismatch := &ProviderError{Code: "provider.attestation_mismatch", Retryable: false, Err: ErrProviderUnavailable}
+	var expected Reference
+	if config.Reference != nil {
+		expected = *config.Reference
+	}
 	textVector, err := runtime.adapter.embedText(ctx, runtime.config, config, config.AttestationText)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	textVector, err = normalizeProviderVector(textVector, config)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if subtle.ConstantTimeCompare([]byte(vectorFingerprint(textVector)), []byte(config.AttestationSHA256)) != 1 {
-		return &ProviderError{Code: "provider.attestation_mismatch", Retryable: false,
-			Err: ErrProviderUnavailable}
+	if !learn && !sameAnswer(textVector, expected.Text, config.AttestationSHA256) {
+		return nil, mismatch
 	}
 	imageVector, err := runtime.adapter.embedImage(ctx, runtime.config, config, "image/png", attestationImagePNG())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	imageVector, err = normalizeProviderVector(imageVector, config)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if subtle.ConstantTimeCompare([]byte(vectorFingerprint(imageVector)), []byte(config.AttestationImageSHA256)) != 1 {
-		return &ProviderError{Code: "provider.attestation_mismatch", Retryable: false,
-			Err: ErrProviderUnavailable}
+	if !learn && !sameAnswer(imageVector, expected.Image, config.AttestationImageSHA256) {
+		return nil, mismatch
 	}
-	// The vectors of a known model prove that it looks at the picture.
-	if _, known := Builtin(runtime.config.Kind); !known {
-		secondImage, err := contrastAttestationImagePNG()
-		if err != nil {
-			return &ProviderError{Code: "provider.capability_mismatch", Retryable: false,
-				Err: ErrProviderUnavailable}
-		}
-		secondVector, err := runtime.adapter.embedImage(ctx, runtime.config, config, "image/png", secondImage)
-		if err != nil {
-			return err
-		}
-		secondVector, err = normalizeProviderVector(secondVector, config)
-		if err != nil {
-			return err
-		}
-		if subtle.ConstantTimeCompare([]byte(vectorFingerprint(secondVector)),
-			[]byte(vectorFingerprint(imageVector))) == 1 {
-			return &ProviderError{Code: "provider.capability_mismatch", Retryable: false,
-				Err: ErrProviderUnavailable}
-		}
+	// Another picture has to give another answer, or the model does not look.
+	blind := &ProviderError{Code: "provider.capability_mismatch", Retryable: false, Err: ErrProviderUnavailable}
+	secondImage, err := contrastAttestationImagePNG()
+	if err != nil {
+		return nil, blind
 	}
-	return nil
+	secondVector, err := runtime.adapter.embedImage(ctx, runtime.config, config, "image/png", secondImage)
+	if err != nil {
+		return nil, err
+	}
+	secondVector, err = normalizeProviderVector(secondVector, config)
+	if err != nil {
+		return nil, err
+	}
+	if similar(secondVector, imageVector) {
+		return nil, blind
+	}
+	return &Reference{Text: textVector, Image: imageVector}, nil
 }
 
 func contrastAttestationImagePNG() ([]byte, error) {
