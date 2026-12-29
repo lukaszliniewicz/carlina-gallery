@@ -1,6 +1,7 @@
 <!-- How to talk to a model that describes photos. Most people never need this. -->
 <script lang="ts">
   import { t } from '../text';
+  import Icon from '../ui/Icon.svelte';
 
   let { atOnce = $bindable(), wait = $bindable(), extra = $bindable() }: { atOnce: number; wait: number; extra: string } = $props();
 
@@ -8,7 +9,7 @@
 </script>
 
 <details>
-  <summary>{t.ai.more}</summary>
+  <summary><Icon name="right" />{t.ai.more}</summary>
   <div>
     <div class="field">
       <label for="{id}-at-once">{t.ai.atOnce}</label>
@@ -33,13 +34,6 @@
     display: grid;
     padding-top: 10px;
     gap: 20px;
-  }
-
-  summary {
-    min-height: 44px;
-    padding: 10px 0;
-    font-weight: 600;
-    cursor: pointer;
   }
 
   textarea,

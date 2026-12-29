@@ -6,6 +6,7 @@
   import { session } from '../session.svelte';
   import { locale, t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
+  import Icon from '../ui/Icon.svelte';
   import { details, estimate, facts, queue, selectionOf, start, type Detail, type Entry, type Fact, type Order, type Provider } from './api';
 
   let { which, title, onstarted, onclose }: {
@@ -115,7 +116,7 @@
     {/if}
     {#if !('photos' in which)}<label class="choice"><input type="checkbox" bind:checked={live} /><span>{t.descriptions.live}</span></label>{/if}
     <details>
-      <summary>{t.descriptions.more}</summary>
+      <summary><Icon name="right" />{t.descriptions.more}</summary>
       <div>
         <div class="field">
           <label for="order-language">{t.descriptions.language}</label>
@@ -171,13 +172,6 @@
   legend {
     margin-bottom: 10px;
     padding: 0;
-  }
-
-  summary {
-    min-height: 44px;
-    padding: 10px 0;
-    font-weight: 600;
-    cursor: pointer;
   }
 
   details > div {

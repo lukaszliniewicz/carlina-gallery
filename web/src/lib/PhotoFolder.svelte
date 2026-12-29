@@ -233,24 +233,6 @@
     font-size: 15px;
   }
 
-  summary {
-    display: flex;
-    align-items: center;
-    min-height: 44px;
-    gap: 6px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  summary :global(svg) {
-    width: 18px;
-    color: var(--quiet);
-  }
-
-  [open] > summary :global(svg) {
-    rotate: 90deg;
-  }
-
   details > ul {
     padding: 0 0 8px;
   }

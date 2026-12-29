@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import { APIError, type AuthenticatedSession, type Membership } from '../auth';
   import { locale, t } from '../text';
+  import Icon from '../ui/Icon.svelte';
   import { changeTags, tagsOf, type Step, type Tag, type Tags } from './taxonomy';
 
   let { auth, membership }: { auth: AuthenticatedSession; membership: Membership } = $props();
@@ -13,16 +14,19 @@
   let name = $state('');
   let parent = $state('');
   let below = $state('');
+  let meaning = $state('');
+  /** The tag that this one becomes a part of */
+  let into = $state('');
   let busy = $state(false);
   let message = $state('');
   let problem = $state('');
 
   const id = $props.id();
   const moment = (time: string) => new Date(time).toLocaleString(locale, { dateStyle: 'long', timeStyle: 'short' });
-  const children = $derived(Map.groupBy(
-    (status?.nodes ?? []).toSorted((a, b) => a.label.localeCompare(b.label)),
-    (tag) => tag.parent_id ?? ''
-  ));
+  const sorted = $derived((status?.nodes ?? []).toSorted((a, b) => a.label.localeCompare(b.label)));
+  const children = $derived(Map.groupBy(sorted.filter(({ merged }) => !merged), (tag) => tag.parent_id ?? ''));
+  /** The tags that are a part of another one, by the ID of that one */
+  const parts = $derived(Map.groupBy(sorted.filter(({ merged }) => merged), (tag) => tag.parent_id ?? ''));
   const open = $derived(status?.nodes.find((tag) => tag.id === changing));
 
   onMount(load);
@@ -35,23 +39,35 @@
     }
   }
 
+  /** Brings the open form up to date, except for what the person has changed in it. */
+  async function reload() {
+    const before = open;
+    await load();
+    if (!before || changing !== before.id || !open) return;
+    if (name === before.label) name = open.label;
+    if (parent === (before.parent_id ?? '')) parent = open.parent_id ?? '';
+    if (meaning === (before.description ?? '')) meaning = open.description ?? '';
+  }
+
   function change(tag: Tag) {
     changing = changing === tag.id ? '' : tag.id;
     name = tag.label;
     parent = tag.parent_id ?? '';
+    meaning = tag.description ?? '';
+    into = '';
     below = '';
     message = '';
     problem = '';
   }
 
-  /** Every tag that this one can belong to, with the names above it. */
-  function parents(tag: Tag) {
-    const found: { id: string; path: string }[] = [];
+  /** Every tag that this one can belong to or become a part of, with the names above it. */
+  function others(tag: Tag) {
+    const found: { id: string; label: string; path: string; group: boolean }[] = [];
     const walk = (above: string, path: string) => {
       for (const next of children.get(above) ?? []) {
         if (next.id === tag.id) continue;
         const here = path ? `${path} / ${next.label}` : next.label;
-        if (!next.deprecated && next.cardinality === tag.cardinality) found.push({ id: next.id, path: here });
+        if (!next.deprecated && next.cardinality === tag.cardinality) found.push({ id: next.id, label: next.label, path: here, group: !next.parent_id });
         walk(next.id, here);
       }
     };
@@ -59,18 +75,18 @@
     return found;
   }
 
-  async function apply(...steps: Step[]) {
+  async function apply(steps: Step[], done = t.tags.saved, refused = t.tags.problem) {
     if (!status || busy) return false;
     busy = true;
     message = '';
     problem = '';
     try {
       for (const step of steps) status = await changeTags(membership.library_id, status.generation, step);
-      message = t.tags.saved;
+      message = done;
       return true;
     } catch (error) {
-      problem = error instanceof APIError && error.status === 409 ? t.tags.changedElsewhere : t.tags.problem;
-      await load();
+      problem = error instanceof APIError && error.status === 409 ? t.tags.changedElsewhere : refused;
+      await reload();
       return false;
     } finally {
       busy = false;
@@ -82,12 +98,19 @@
     const steps: Step[] = [];
     if (name.trim() !== tag.label) steps.push({ operation: 'rename', node_id: tag.id, label: name.trim() });
     if (parent !== (tag.parent_id ?? '')) steps.push({ operation: 'move', node_id: tag.id, parent_node_id: parent });
-    if (await apply(...steps)) changing = '';
+    if (meaning.trim() !== (tag.description ?? '')) steps.push({ operation: 'describe', node_id: tag.id, description: meaning.trim() });
+    if (await apply(steps) && changing === tag.id) changing = '';
+  }
+
+  async function join(event: SubmitEvent, tag: Tag) {
+    event.preventDefault();
+    const stays = status?.nodes.find(({ id }) => id === into);
+    if (stays && await apply([{ operation: 'merge', node_id: tag.id, into_node_id: into }], t.tags.joined(tag.label, stays.label), t.tags.joinProblem) && changing === tag.id) changing = '';
   }
 
   async function add(event: SubmitEvent, tag: Tag) {
     event.preventDefault();
-    if (await apply({ operation: 'create', parent_node_id: tag.id, label: below.trim() })) below = '';
+    if (await apply([{ operation: 'create', parent_node_id: tag.id, label: below.trim() }]) && changing === tag.id) below = '';
   }
 </script>
 
@@ -96,9 +119,12 @@
     {#each children.get(above) ?? [] as tag (tag.id)}
       <li>
         <button class={['tag', { retired: tag.deprecated }]} type="button" aria-expanded={changing === tag.id} onclick={() => change(tag)}>
-          {tag.label}{#if tag.deprecated}<span>{t.tags.retired}</span>{/if}
+          {tag.label}
+          {#if tag.deprecated}<span>{t.tags.retired}</span>
+          {:else if parts.has(tag.id)}<span>{t.tags.with(parts.get(tag.id)!.map(({ label }) => label).join(', '))}</span>{/if}
         </button>
         {#if open === tag}
+          {@const possible = others(tag)}
           <div class="form">
             {#if tag.parent_id}
               <form onsubmit={(event) => save(event, tag)}>
@@ -106,17 +132,59 @@
                 <div class="field">
                   <label for="{id}-parent">{t.tags.parent}</label>
                   <select id="{id}-parent" bind:value={parent}>
-                    {#each parents(tag) as entry (entry.id)}<option value={entry.id}>{entry.path}</option>{/each}
+                    {#each possible as entry (entry.id)}<option value={entry.id}>{entry.path}</option>{/each}
                   </select>
                 </div>
+                <div class="field">
+                  <label for="{id}-meaning">{t.tags.meaning}</label>
+                  <input id="{id}-meaning" bind:value={meaning} maxlength="200" autocomplete="off" aria-describedby="{id}-meaning-help" />
+                  <small id="{id}-meaning-help">{t.tags.meaningHelp}</small>
+                </div>
                 <div class="actions">
-                  <button class="primary-action" type="submit" disabled={busy || (name.trim() === tag.label && parent === tag.parent_id)}>{t.tags.save}</button>
+                  <button
+                    class="primary-action" type="submit"
+                    disabled={busy || (name.trim() === tag.label && parent === tag.parent_id && meaning.trim() === (tag.description ?? ''))}
+                  >{t.tags.save}</button>
                   <button
                     class="secondary-action" type="button" disabled={busy}
-                    onclick={() => apply({ operation: tag.deprecated ? 'reactivate' : 'deprecate', node_id: tag.id })}
+                    onclick={() => apply([{ operation: tag.deprecated ? 'reactivate' : 'deprecate', node_id: tag.id }])}
                   >{tag.deprecated ? t.tags.offerAgain : t.tags.retire}</button>
                 </div>
               </form>
+              {#if parts.has(tag.id)}
+                <div role="group" aria-labelledby="{id}-parts">
+                  <strong id="{id}-parts">{t.tags.parts}</strong>
+                  <ul class="parts">
+                    {#each parts.get(tag.id) ?? [] as part (part.id)}
+                      <li>
+                        <span>{part.label}</span>
+                        <button
+                          class="text-action" type="button" disabled={busy} aria-label={t.tags.separate(part.label)}
+                          onclick={() => apply([{ operation: 'reactivate', node_id: part.id }], t.tags.separated(part.label), t.tags.separateProblem)}
+                        >{t.tags.separateShort}</button>
+                      </li>
+                    {/each}
+                  </ul>
+                </div>
+              {/if}
+              {#if possible.some(({ group }) => !group)}
+                <details>
+                  <summary><Icon name="right" />{t.tags.join}</summary>
+                  <form onsubmit={(event) => join(event, tag)}>
+                    <div class="field">
+                      <label for="{id}-into">{t.tags.into}</label>
+                      <select id="{id}-into" bind:value={into} required>
+                        <option value="">{t.tags.choose}</option>
+                        {#each possible.filter(({ group }) => !group) as entry (entry.id)}<option value={entry.id}>{entry.path}</option>{/each}
+                      </select>
+                      {#each possible.filter((entry) => entry.id === into) as { label } (label)}
+                        <small>{t.tags.joinHelp(tag.label, label)} {#if children.has(tag.id)}{t.tags.joinBelow(tag.label, label)}{/if}</small>
+                      {/each}
+                    </div>
+                    <div class="actions"><button class="secondary-action" type="submit" disabled={busy || !into}>{t.tags.joinNow}</button></div>
+                  </form>
+                </details>
+              {/if}
             {/if}
             {#if !tag.deprecated}
               <form class="add" onsubmit={(event) => add(event, tag)}>
@@ -141,12 +209,12 @@
     <div class="tree">{@render branch('')}</div>
     {#if status.history.length > 1}
       <details>
-        <summary>{t.tags.earlier}</summary>
+        <summary><Icon name="right" />{t.tags.earlier}</summary>
         <ol>
           {#each status.history.slice(1) as version (version.version_id)}
             <li>
               <span>{moment(version.created_at)}, {version.created_by}</span>
-              <button class="text-action" type="button" disabled={busy} onclick={() => apply({ operation: 'restore', restore_version_id: version.version_id })}>{t.tags.goBack}</button>
+              <button class="text-action" type="button" disabled={busy} onclick={() => apply([{ operation: 'restore', restore_version_id: version.version_id }])}>{t.tags.goBack}</button>
             </li>
           {/each}
         </ol>
@@ -158,6 +226,14 @@
 </section>
 
 <style>
+  /* The tag that was changed can be far down. */
+  .form-message {
+    position: sticky;
+    top: calc(var(--bar) + 4px);
+    z-index: 1;
+    box-shadow: 0 0 0 8px var(--ground);
+  }
+
   ul,
   ol {
     margin: 0;
@@ -222,6 +298,20 @@
     gap: 16px;
   }
 
+  .parts {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .parts li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 44px;
+    gap: 16px;
+  }
+
   .add {
     display: flex;
     flex-wrap: wrap;
@@ -231,14 +321,6 @@
 
   .add .field {
     flex: 1 1 200px;
-  }
-
-  summary {
-    display: flex;
-    align-items: center;
-    min-height: 44px;
-    font-weight: 600;
-    cursor: pointer;
   }
 
   ol li {
