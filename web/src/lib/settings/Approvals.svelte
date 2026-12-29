@@ -14,10 +14,12 @@
   } = $props();
 
   let names = $state.raw<Record<string, string>>({});
-  /** What somebody has ticked and not saved yet */
+  /** What somebody has ticked and not saved yet. A folder in it can be gone by now. */
   let chosen = $state.raw<string[]>();
 
-  const ticked = $derived(chosen ?? approvals.filter((one) => one.yours && (one.allowed || one.outdated)).map((one) => one.source_id));
+  const ticked = $derived(
+    approvals.filter((one) => one.yours && (chosen ? chosen.includes(one.source_id) : one.allowed || one.outdated)).map((one) => one.source_id)
+  );
   /** Whether saving would change something, or confirm or take back what is out of date */
   const unsaved = $derived(approvals.some((one) => one.yours && (one.outdated || one.allowed !== ticked.includes(one.source_id))));
 
