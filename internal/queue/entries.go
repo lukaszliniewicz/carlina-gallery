@@ -264,12 +264,17 @@ func (service *Service) Retry(ctx context.Context, actor Actor, id string) (phot
 // have again what they had before. An entry with many results needs some time for
 // that, and if it is interrupted, the entry is still there.
 func (service *Service) Remove(ctx context.Context, actor Actor, id string, discard bool) error {
+	which := pgx.NamedArgs{"entry": id, "person": actor.UserID}
 	if err := service.write(ctx, actor, func(transaction pgx.Tx) error {
-		if err := noted(ctx, transaction, actor, "deleted", pgx.NamedArgs{"entry": id, "person": actor.UserID}, `
-			UPDATE carlina.queue_entries AS entry SET paused = TRUE WHERE entry_id::text = @entry AND removed_at IS NULL AND `+mayChangeSQL+` RETURNING name`); err != nil {
-			return err
+		paused, err := transaction.Exec(ctx, `
+			UPDATE carlina.queue_entries AS entry SET paused = TRUE WHERE entry_id::text = @entry AND removed_at IS NULL AND `+mayChangeSQL, which)
+		if err != nil {
+			return fmt.Errorf("pause an entry of the queue: %w", err)
 		}
-		_, err := transaction.Exec(ctx, `DELETE FROM carlina.queue_photos WHERE entry_id = $1::uuid`, id)
+		if paused.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		_, err = transaction.Exec(ctx, `DELETE FROM carlina.queue_photos WHERE entry_id = $1::uuid`, id)
 		return err
 	}); err != nil {
 		return err
@@ -294,15 +299,18 @@ func (service *Service) Remove(ctx context.Context, actor Actor, id string, disc
 			return err
 		}
 	}
-	// Results that stay need the entry.
+	// Results that stay need the entry. The log says that it is gone when it is.
 	return service.write(ctx, actor, func(transaction pgx.Tx) error {
-		_, err := transaction.Exec(ctx, `
+		return noted(ctx, transaction, actor, "deleted", which, `
 			WITH kept AS (
-				UPDATE carlina.queue_entries SET removed_at = now()
-				WHERE entry_id = $1::uuid AND EXISTS (SELECT FROM carlina.photo_descriptions WHERE entry_id = $1::uuid) RETURNING entry_id
+				UPDATE carlina.queue_entries AS entry SET removed_at = now()
+				WHERE entry_id::text = @entry AND removed_at IS NULL AND `+mayChangeSQL+`
+				  AND EXISTS (SELECT FROM carlina.photo_descriptions AS seen WHERE seen.entry_id = entry.entry_id) RETURNING name
+			), gone AS (
+				DELETE FROM carlina.queue_entries AS entry
+				WHERE entry_id::text = @entry AND removed_at IS NULL AND `+mayChangeSQL+` AND NOT EXISTS (SELECT FROM kept) RETURNING name
 			)
-			DELETE FROM carlina.queue_entries WHERE entry_id = $1::uuid AND NOT EXISTS (SELECT FROM kept)`, id)
-		return err
+			SELECT name FROM kept UNION ALL SELECT name FROM gone`)
 	})
 }
 
