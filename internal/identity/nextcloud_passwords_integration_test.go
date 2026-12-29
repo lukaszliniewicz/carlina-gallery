@@ -5,6 +5,7 @@ package identity
 import (
 	"slices"
 	"testing"
+	"time"
 )
 
 // cloudTest has people who can connect the account of the family in Nextcloud.
@@ -116,5 +117,58 @@ func TestAPasswordThatIsUsedAgainIsNotDeleted(t *testing.T) {
 	}
 	if left, err := test.HasRetiredNextcloudCredentials(t.Context(), account); err != nil || left {
 		t.Fatalf("after the last one was deleted, one is left: %t, %v", left, err)
+	}
+}
+
+// Nextcloud rejects a password, and before the gallery has written that down, its owner
+// connects the account again.
+func TestALateRejectionDoesNotStopANewPassword(t *testing.T) {
+	test := newCloudTest(t)
+	account := test.connect(t, test.ada(t), "the rejected app password")
+	var rejected string
+	if err := test.pool.QueryRow(t.Context(), `
+		SELECT credential_id::text FROM carlina.connector_credentials WHERE state = 'active'`).Scan(&rejected); err != nil {
+		t.Fatal(err)
+	}
+	connecting, err := test.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connecting.Rollback(t.Context()) //nolint:errcheck
+	for _, statement := range []string{
+		`UPDATE carlina.connector_accounts SET verified_at = now(), updated_at = now() WHERE connector_account_id = $1::uuid`,
+		`UPDATE carlina.connector_credentials SET state = 'superseded', revoked_at = now() WHERE connector_account_id = $1::uuid`,
+		`INSERT INTO carlina.connector_credentials (connector_account_id, secret_kind, nonce, ciphertext, state)
+			SELECT connector_account_id, secret_kind, nonce, ciphertext, 'active' FROM carlina.connector_credentials WHERE connector_account_id = $1::uuid`,
+	} {
+		if _, err := connecting.Exec(t.Context(), statement, account); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recorded := make(chan error, 1)
+	go func() { recorded <- test.RecordRejectedNextcloudPassword(t.Context(), test.server, rejected) }()
+	for waits := false; !waits; time.Sleep(10 * time.Millisecond) {
+		if len(recorded) > 0 {
+			t.Fatalf("the rejection did not wait for the new password: %v", <-recorded)
+		}
+		if err := test.pool.QueryRow(t.Context(), `
+			SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := connecting.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-recorded; err != nil {
+		t.Fatal(err)
+	}
+	var state, old string
+	if err := test.pool.QueryRow(t.Context(), `
+		SELECT account.state, credential.state FROM carlina.connector_accounts AS account
+		JOIN carlina.connector_credentials AS credential USING (connector_account_id) WHERE credential.credential_id = $1::uuid`, rejected).Scan(&state, &old); err != nil {
+		t.Fatal(err)
+	}
+	if state != "active" || old != "revoked" {
+		t.Errorf("the account is %s and the rejected password %s, want active and revoked", state, old)
 	}
 }

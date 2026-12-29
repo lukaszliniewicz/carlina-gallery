@@ -825,6 +825,14 @@ func (repository *Repository) RecordRejectedNextcloudPassword(ctx context.Contex
 		if err := answer.Publish(ctx, transaction); err != nil {
 			return err
 		}
+		// Somebody can be connecting the account at this moment. They lock it first too, and
+		// what comes next has to see their new password.
+		if _, err := transaction.Exec(ctx, `
+			SELECT FROM carlina.connector_accounts WHERE connector_account_id = (
+				SELECT connector_account_id FROM carlina.connector_credentials WHERE credential_id = $1::uuid)
+			FOR UPDATE`, credentialID); err != nil {
+			return fmt.Errorf("lock a Nextcloud account: %w", err)
+		}
 		if _, err := transaction.Exec(ctx, `
 			UPDATE carlina.connector_credentials
 			SET state = 'revoked', revoked_at = $2, nonce = NULL, ciphertext = NULL
