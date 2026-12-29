@@ -63,6 +63,18 @@ export const pl: Text = {
     noMeaning: 'Galeria nie może teraz szukać zdjęć po tym, co przedstawiają. Sama próbuje ponownie.'
   },
 
+  arrivals: {
+    choose: 'Wybierz folder na serwerze albo w Nextcloud. Galeria pokaże zdjęcia, które w nim są, a pliki zostaną na swoim miejscu.',
+    waiting: (photos) => (photos === 1 ? 'Jedno zdjęcie w drodze.' : `${count(photos)} w drodze, od najnowszych.`),
+    looking: 'Galeria jeszcze przegląda foldery.',
+    time: (time) => `Potrwa to mniej więcej ${time}.`,
+    progress: 'Zdjęcia, które już tu są',
+    folders: 'Foldery ze zdjęciami',
+    first: 'Zdjęcia są w drodze',
+    firstHelp: 'Najnowsze pojawią się tu za chwilę. Możesz zamknąć tę stronę, galeria pracuje dalej bez niej.',
+    outOfReach: 'Galeria nie ma teraz dostępu do jednego z folderów. Jego zdjęcia pojawią się, gdy tylko będzie to możliwe.'
+  },
+
   photo: {
     title: 'Zdjęcie',
     close: 'Wróć do zdjęć',

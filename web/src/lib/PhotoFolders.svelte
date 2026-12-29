@@ -1,18 +1,23 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { APIError, listConnectors, type AuthenticatedSession, type ConnectorAccount } from './auth';
   import FolderPicker from './FolderPicker.svelte';
   import PhotoFolder from './PhotoFolder.svelte';
   import { createSource, listConfiguredLocalRoots, listSources, sourcePermissions, type LocalSourceRoot, type SourceBinding } from './sources';
   import { t } from './text';
 
-  let { auth, nextcloudEnabled }: { auth: AuthenticatedSession; nextcloudEnabled: boolean } = $props();
+  let { auth, nextcloudEnabled, onfirst }: {
+    auth: AuthenticatedSession;
+    nextcloudEnabled: boolean;
+    /** Somebody comes from an empty gallery to choose its first folder, and has done so. */
+    onfirst?: () => void;
+  } = $props();
 
   let sources = $state<SourceBinding[] | null>(null);
   let connectors = $state<ConnectorAccount[]>([]);
   let roots = $state<LocalSourceRoot[]>([]);
   let problem = $state('');
-  let adding = $state(false);
+  let adding = $state(untrack(() => !!onfirst));
   let saving = $state(false);
   let saveProblem = $state('');
 
@@ -95,7 +100,8 @@
       sources = [source, ...(sources ?? []).filter((one) => one.id !== source.id)];
       problem = '';
       adding = false;
-      void refresh();
+      if (onfirst) onfirst();
+      else void refresh();
     } catch (error) {
       saveProblem = (error instanceof APIError && t.sources.problems[error.code]) || t.sources.addProblem;
     } finally {
@@ -118,7 +124,7 @@
     </p>
   {/if}
 
-  {#if adding}
+  {#if adding && origins.length > 0}
     <form class="settings-form" onsubmit={add} aria-label={t.sources.add}>
       <fieldset disabled={saving}>
         {#if origins.length > 1}
@@ -152,7 +158,7 @@
   {:else if !sources}
     <p class="hint" role="status">{t.common.loading}</p>
   {:else if sources.length === 0}
-    <p class="hint">{t.sources.none}</p>
+    {#if !adding}<p class="hint">{t.sources.none}</p>{/if}
   {:else}
     <ul>
       {#each sources as source (source.id)}

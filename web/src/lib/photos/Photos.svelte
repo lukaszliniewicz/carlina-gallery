@@ -5,6 +5,8 @@
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import AlbumForm from '../albums/AlbumForm.svelte';
   import { arrange, type Album } from '../albums/api';
+  import type { Arrivals } from '../arrivals/arrivals.svelte';
+  import Arriving from '../arrivals/Arriving.svelte';
   import Bar from '../frame/Bar.svelte';
   import type { Person } from '../people/api';
   import { conditionsIn } from '../search/labels';
@@ -21,7 +23,7 @@
   import Picked from './Picked.svelte';
   import Timeline from './Timeline.svelte';
 
-  let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, above, album, person, collect, before, end, onperson }: {
+  let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, above, arrivals, album, person, collect, before, end, onperson }: {
     question?: Question;
     /** The same question in the address of an opened photo, so that its arrows lead through these photos. */
     within?: string;
@@ -35,6 +37,8 @@
     help?: string;
     /** What else is on the page, above them. */
     above?: Snippet;
+    /** What is still on its way to this page. */
+    arrivals?: Arrivals;
     /** The album with these photos, which can be taken out and put in order. */
     album?: Album;
     /** These are the photos with somebody, who can be taken out of some of them. */
@@ -76,7 +80,7 @@
     .toSorted((a, b) => (b?.length ?? 0) - (a?.length ?? 0))[0]?.[0];
 
   const empty = $derived(list.months?.length === 0);
-  const mayAdd = $derived(!question.selection && !collect && session.mayAddFolders());
+  const mayAdd = $derived(!question.selection && !collect && !arrivals?.some && session.mayAddFolders());
 
   let timeline = $state<ReturnType<typeof Timeline>>();
   const hrefOf = ({ id }: Photo) => `/photo/${id}${within}`;
@@ -103,12 +107,12 @@
     return () => list.close();
   });
 
-  // New photos appear by themselves, sooner while there are none at all.
+  // New photos appear by themselves, sooner while there are none at all or many are coming.
   $effect(() => {
     const again = setInterval(() => {
       // Asking again what fits best is work for a model, and the answer would be the same.
       if (document.visibilityState === 'visible' && (question.sort !== 'meaning' || list.problem)) void list.refresh();
-    }, empty || list.problem ? 10_000 : 60_000);
+    }, empty && arrivals?.some ? 5_000 : empty || list.problem || arrivals?.some ? 15_000 : 60_000);
     return () => clearInterval(again);
   });
 </script>
@@ -124,12 +128,14 @@
   {#if list.problem}<p class="form-message error problem" role="alert">{list.problem === 'meaning' ? t.photos.noMeaning : t.photos.problem}</p>{/if}
   {#if empty}
     <div class="none">
-      <h2>{conditions.length ? t.search.none : none}</h2>
-      <p>{conditions.length ? t.search.noneHelp : noneHelp}</p>
-      {#if mayAdd}<a class="primary-action" href="/settings/folders">{t.photos.addFolder}</a>{/if}
+      <h2>{conditions.length ? t.search.none : arrivals?.some ? t.arrivals.first : none}</h2>
+      <p>{conditions.length ? t.search.noneHelp : arrivals?.some ? t.arrivals.firstHelp : arrivals?.outOfReach ? t.arrivals.outOfReach : mayAdd ? t.arrivals.choose : noneHelp}</p>
+      {#if mayAdd && arrivals?.outOfReach}<a class="primary-action" href="/settings/folders">{t.arrivals.folders}</a>
+      {:else if mayAdd}<a class="primary-action" href="/settings/folders?first">{t.photos.addFolder}</a>{/if}
     </div>
   {:else}
     {#if help}<p class="help">{help}</p>{/if}
+    {#if arrivals?.many}<Arriving {arrivals} />{/if}
     <Timeline bind:this={timeline} {list} {chosen} choosing={!!collect} {hrefOf} onopen={open} onpick={placing ? place : undefined} bind:month />
   {/if}
 </main>

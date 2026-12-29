@@ -65,6 +65,20 @@ export const en = {
     noMeaning: 'The gallery cannot find photos by what they show right now. It tries again by itself.'
   },
 
+  /** What is still on its way into the gallery */
+  arrivals: {
+    choose: 'Choose a folder on the server or in Nextcloud. The gallery shows the photos in it, and the files stay where they are.',
+    waiting: (photos: number) => (photos === 1 ? 'One photo is on the way.' : `${count(photos)} are on the way, the newest first.`),
+    looking: 'The gallery is still looking through the folders.',
+    /** A rough time such as "3 hours" */
+    time: (time: string) => `It takes about ${time} until all of them are here.`,
+    progress: 'Photos that are here',
+    folders: 'Folders with photos',
+    first: 'The photos are on the way',
+    firstHelp: 'The newest ones appear here in a moment. You can close this page: the gallery carries on without it.',
+    outOfReach: 'The gallery cannot reach a folder at the moment. Its photos come as soon as it can.'
+  },
+
   photo: {
     title: 'Photo',
     close: 'Back to the photos',
