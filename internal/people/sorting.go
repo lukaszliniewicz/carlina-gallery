@@ -36,6 +36,14 @@ func exemplarsSQL(person, model string) string {
 		FROM carlina.exemplars AS exemplar WHERE exemplar.person_id = %s AND exemplar.model = %s)`, several, person, model)
 }
 
+// decidedSQL says whether several faces that can be exemplars of somebody are confirmed. The
+// vectors of some may still be missing, as those of a new version of a photo are at first.
+func decidedSQL(person string) string {
+	return fmt.Sprintf(`(SELECT count(*) = %[1]d FROM (
+		SELECT FROM carlina.person_faces AS sure JOIN carlina.faces AS large USING (face_id)
+		WHERE sure.person_id = %[2]s AND sure.confirmed AND large.pixels >= %[3]d LIMIT %[1]d) AS confirmed)`, several, person, exemplarPixels)
+}
+
 // chosenSQL chooses the exemplars of the people $1 for the model $2. As soon as
 // several faces are confirmed, only those count.
 var chosenSQL = fmt.Sprintf(`
@@ -303,7 +311,8 @@ func (sorter sorter) join(ctx context.Context, alone, person string, likeness fl
 	}{
 		{`UPDATE carlina.person_faces SET person_id = $2::uuid, likeness = $3 WHERE person_id = $1::uuid`, []any{alone, person, likeness}},
 		{`UPDATE carlina.exemplars SET person_id = $2::uuid WHERE person_id = $1::uuid
-			AND (SELECT present.number < $3 AND NOT present.decided FROM ` + exemplarsSQL("$2::uuid", "$4") + ` AS present)`, []any{alone, person, maximumExemplars, sorter.model}},
+			AND (SELECT present.number < $3 AND NOT present.decided FROM ` + exemplarsSQL("$2::uuid", "$4") + ` AS present)
+			AND NOT ` + decidedSQL("$2::uuid"), []any{alone, person, maximumExemplars, sorter.model}},
 		{`DELETE FROM carlina.people WHERE person_id = $1::uuid`, []any{alone}},
 	} {
 		if _, err := sorter.Exec(ctx, change.sql, change.arguments...); err != nil {

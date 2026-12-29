@@ -61,18 +61,7 @@ func wake(ctx context.Context, transaction pgx.Tx, libraryID string) error {
 // Arrived takes in faces of a photo of which the model in use has just got the
 // vectors. Finds that may be no faces are left out.
 func Arrived(ctx context.Context, transaction pgx.Tx, model, libraryID string, faceIDs []string) error {
-	// A face that belongs to somebody already comes from a new version of a photo, see
-	// Memory, or was known to an older model.
-	exemplars, err := transaction.Exec(ctx, `
-		INSERT INTO carlina.exemplars (face_id, person_id, library_id, confirmed, model, embedding)
-		SELECT member.face_id, member.person_id, $3::uuid, member.confirmed, vector.model, vector.embedding
-		FROM carlina.person_faces AS member
-		JOIN carlina.faces AS face USING (face_id)
-		JOIN carlina.face_vectors AS vector ON vector.face_id = member.face_id AND vector.model = $2
-		CROSS JOIN LATERAL `+exemplarsSQL("member.person_id", "$2")+` AS present
-		WHERE member.face_id = ANY($1::uuid[]) AND face.pixels >= $4 AND present.number < $5 AND (member.confirmed OR NOT present.decided)
-		ON CONFLICT (face_id) DO UPDATE SET model = excluded.model, embedding = excluded.embedding`,
-		faceIDs, model, libraryID, exemplarPixels, maximumExemplars)
+	compared, err := compare(ctx, transaction, model, libraryID, faceIDs)
 	if err != nil {
 		return fmt.Errorf("compare with a face that is known: %w", err)
 	}
@@ -92,10 +81,39 @@ func Arrived(ctx context.Context, transaction pgx.Tx, model, libraryID string, f
 	if err != nil {
 		return fmt.Errorf("take in new faces: %w", err)
 	}
-	if added.RowsAffected() == 0 && exemplars.RowsAffected() == 0 {
+	if added.RowsAffected() == 0 && !compared {
 		return nil
 	}
 	return wake(ctx, transaction, libraryID)
+}
+
+// compare lets those of the faces stand for a person that belong to somebody already. They
+// come from a new version of a photo, see Memory, or were known to an older model. It
+// says whether there were any.
+func compare(ctx context.Context, transaction pgx.Tx, model, libraryID string, faceIDs []string) (compared bool, err error) {
+	var known bool
+	if err := transaction.QueryRow(ctx, `SELECT EXISTS (SELECT FROM carlina.person_faces WHERE face_id = ANY($1::uuid[]))`, faceIDs).Scan(&known); err != nil || !known {
+		return false, err
+	}
+	// Somebody may be giving them to another person now.
+	if err := lock(ctx, transaction, libraryID); err != nil {
+		return false, err
+	}
+	exemplars, err := transaction.Exec(ctx, `
+		INSERT INTO carlina.exemplars (face_id, person_id, library_id, confirmed, model, embedding)
+		SELECT face_id, person_id, $3::uuid, confirmed, $2, embedding
+		FROM (
+			SELECT member.face_id, member.person_id, member.confirmed, vector.embedding,
+				present.number + row_number() OVER (PARTITION BY member.person_id ORDER BY member.confirmed DESC, member.face_id) AS number
+			FROM carlina.person_faces AS member
+			JOIN carlina.faces AS face USING (face_id)
+			JOIN carlina.face_vectors AS vector ON vector.face_id = member.face_id AND vector.model = $2
+			CROSS JOIN LATERAL `+exemplarsSQL("member.person_id", "$2")+` AS present
+			WHERE member.face_id = ANY($1::uuid[]) AND face.pixels >= $4 AND (member.confirmed OR NOT present.decided AND NOT `+decidedSQL("member.person_id")+`)
+		) AS member WHERE number <= $5
+		ON CONFLICT (face_id) DO UPDATE SET model = excluded.model, embedding = excluded.embedding`,
+		faceIDs, model, libraryID, exemplarPixels, maximumExemplars)
+	return exemplars.RowsAffected() > 0, err
 }
 
 // Resume calls the job again for whoever has been waiting since it has failed for good.
