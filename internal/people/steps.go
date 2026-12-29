@@ -334,7 +334,12 @@ func (step *step) finish(ctx context.Context) error {
 // log writes down what a program has done.
 func (step *step) log(ctx context.Context, actor changelog.Actor) error {
 	var name string
-	if err := step.QueryRow(ctx, `SELECT COALESCE((SELECT name FROM carlina.people WHERE person_id = $1::uuid), '')`, step.about).Scan(&name); err != nil {
+	for _, person := range step.before.People {
+		if person.ID == step.about { // Whoever has lost all faces is gone by now.
+			name = person.Name
+		}
+	}
+	if err := step.QueryRow(ctx, `SELECT COALESCE((SELECT name FROM carlina.people WHERE person_id = $1::uuid), $2)`, step.about, name).Scan(&name); err != nil {
 		return err
 	}
 	return changelog.Write(ctx, step, actor, changelog.Entry{
