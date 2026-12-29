@@ -21,6 +21,7 @@ const failureExpired = "expired"
 // is found by the next scan. If the file is sent again, the upload goes on.
 func (repository *Repository) Expire(ctx context.Context) (int64, error) {
 	cutoff := repository.now().Add(-UnfinishedFor)
+	linkErr := repository.linkPhotos(ctx, cutoff)
 	// What has become a photo already is up to the import.
 	ended, err := repository.pool.Exec(ctx, `
 		UPDATE carlina.upload_intents
@@ -33,7 +34,28 @@ func (repository *Repository) Expire(ctx context.Context) (int64, error) {
 	if repository.spool != nil {
 		err = errors.Join(err, repository.spool.RemoveUnused(ctx, cutoff))
 	}
-	return ended.RowsAffected(), errors.Join(err, repository.removeLeftParts(ctx))
+	return ended.RowsAffected(), errors.Join(linkErr, err, repository.removeLeftParts(ctx))
+}
+
+// linkPhotos finishes what the gallery did not come to when it stopped right after
+// a photo was in the library. Otherwise nobody would know who has added the photo,
+// and this person could not correct or delete it.
+func (repository *Repository) linkPhotos(ctx context.Context, cutoff time.Time) error {
+	if _, err := repository.pool.Exec(ctx, `
+		UPDATE carlina.upload_intents AS intent
+		SET state = CASE revision.state WHEN 'pending_metadata' THEN 'inspecting' ELSE revision.state END,
+			failure_code = CASE WHEN revision.state = 'failed' THEN 'inspection_failed' END,
+			completed_at = CASE WHEN revision.state <> 'pending_metadata' THEN COALESCE(revision.inspected_at, clock_timestamp()) END,
+			byte_length = ingest.byte_length, sha256 = ingest.sha256, detected_media_type = ingest.media_type,
+			job_id = ingest.job_id, asset_id = ingest.asset_id, revision_id = ingest.revision_id, updated_at = clock_timestamp()
+		FROM carlina.managed_ingests AS ingest JOIN carlina.asset_revisions AS revision ON revision.revision_id = ingest.revision_id
+		WHERE intent.destination_kind = 'managed_originals' AND intent.asset_id IS NULL
+		  AND (intent.state = 'receiving' AND intent.updated_at < $1 OR intent.failure_code = $2)
+		  AND ingest.library_id = intent.library_id AND ingest.idempotency_key = 'upload:' || intent.upload_id::text
+		  AND revision.state IN ('pending_metadata', 'ready', 'failed')`, cutoff, failureExpired); err != nil {
+		return fmt.Errorf("link uploads with their photos: %w", err)
+	}
+	return nil
 }
 
 // goOn marks an upload that is sent again, so that it does not expire meanwhile.
