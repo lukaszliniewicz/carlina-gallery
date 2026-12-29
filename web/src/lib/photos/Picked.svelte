@@ -2,6 +2,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { changeAlbum, type Album } from '../albums/api';
+  import Start from '../descriptions/Start.svelte';
   import { session } from '../session.svelte';
   import { locale, t } from '../text';
   import Icon, { type IconName } from '../ui/Icon.svelte';
@@ -12,9 +13,11 @@
   import type { PhotoList } from './list.svelte';
   import { isTrash } from './question';
 
-  let { list, chosen, album, collect, placing = $bindable(), onend }: {
+  let { list, chosen, title, album, collect, placing = $bindable(), onend }: {
     list: PhotoList;
     chosen: Chosen;
+    /** What the page is called */
+    title: string;
     album?: Album;
     collect?: Album;
     /** The photos are being moved within their album. */
@@ -24,6 +27,7 @@
   } = $props();
 
   let asking = $state<Question>();
+  let describing = $state(false);
   let busy = $state(false);
   let more = $state<HTMLElement>();
 
@@ -80,6 +84,7 @@
       { icon: 'download', name: t.actions.download, title: t.actions.downloadLong, run: save },
       { icon: 'date', name: t.actions.date, title: t.actions.dateLong, run: () => (asking = 'date'), when: mayChange, rare: Boolean(mine) },
       { icon: 'place', name: t.actions.place, title: t.actions.placeLong, run: () => (asking = 'place'), when: session.mayPlace(), rare: Boolean(mine) },
+      { icon: 'words', name: t.actions.describe, title: t.actions.describeLong, run: () => (describing = true), when: mayChange && !trashed, rare: true },
       ...(mine ? [
         { icon: 'remove', name: t.actions.takeOut, title: t.actions.takeOutLong, run: () => takeOut(mine) },
         { icon: 'move', name: t.actions.move, title: t.actions.move, run: () => (placing = true), when: mine.order === 'hand' && !chosen.everything, rare: true },
@@ -143,6 +148,16 @@
       <button type="button" disabled={busy} onclick={() => start(action)}><Icon name={icon} />{title}</button>
     {/each}
   </div>
+{/if}
+{#if describing}
+  <Start
+    which={chosen.which()} title={chosen.everything ? title : t.photos.count(chosen.count)} onclose={() => (describing = false)}
+    onstarted={({ name }) => {
+      describing = false;
+      chosen.clear();
+      message.say(t.descriptions.begun(name), { label: t.descriptions.show, run: () => void goto('/settings/descriptions') });
+    }}
+  />
 {/if}
 {#if asking}
   <Asking

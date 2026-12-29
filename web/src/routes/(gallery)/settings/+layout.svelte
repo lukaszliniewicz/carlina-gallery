@@ -10,13 +10,13 @@
   let { children } = $props();
 
   const pages = $derived(session.current && session.config ? settingsPages(session.current, session.config) : []);
-  const name = $derived(page.url.pathname.split('/')[2] ?? '');
+  const [name = '', within] = $derived(page.url.pathname.split('/').slice(2));
   const open = $derived(pages.find((entry) => entry.name === name));
 </script>
 
 <Bar title={open?.title ?? t.settings.title}>
   {#snippet before()}
-    {#if name}<a class="back" href="/settings" aria-label={t.settings.back}><Icon name="back" /></a>{/if}
+    {#if name}<a class="back" href={within ? `/settings/${name}` : '/settings'} aria-label={within ? open?.title : t.settings.back}><Icon name="back" /></a>{/if}
   {/snippet}
 </Bar>
 
