@@ -518,7 +518,15 @@ export const pl: Text = {
     backTo: (folder) => `Wróć do: ${folder}`,
     all: (photos) => `Wszystko w tym folderze i pod nim: ${count(photos)}`,
     gone: 'Tego folderu tu nie ma',
-    goneHelp: 'Mógł zostać przeniesiony lub przemianowany albo nie ma w nim już żadnego zdjęcia.'
+    goneHelp: 'Mógł zostać przeniesiony lub przemianowany albo nie ma w nim już żadnego zdjęcia.',
+    leaveOut: 'Pomiń ten folder',
+    leaveOutQuestion: (folder) => `Pominąć „${folder}”?`,
+    leaveOutHelp: (photos) =>
+      `Z galerii znikną, u wszystkich: ${count(photos)}. Pliki pozostaną bez zmian. Folder możesz później znów dopuścić w ustawieniach, w części „Foldery ze zdjęciami”.`,
+    counting: 'Liczę zdjęcia…',
+    leaveItOut: 'Pomiń',
+    leftOut: (folder) => `Folder „${folder}” jest teraz pomijany`,
+    leavesSoon: (folder) => `Zdjęcia z folderu „${folder}” za chwilę znikną z galerii`
   },
 
   folderChoice: {

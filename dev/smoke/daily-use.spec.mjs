@@ -413,6 +413,15 @@ test('add a folder of the server, leave a part of it out, and let it in again', 
   await page.goto('/favourites?words=cake');
   await expect(tiles(page)).toHaveCount(1);
 
+  await page.goto('/folders'); // There is only this one, so its page opens at once.
+  for (const name of ['Work', 'Party']) await page.getByRole('main').getByRole('link', { name: new RegExp(`^${name}`) }).click();
+  await button(page, 'Leave this folder out').click();
+  await expect(page.getByRole('dialog').getByText('1 photo will leave the gallery')).toBeVisible();
+  await button(page, 'Leave it out').click();
+  await says(page, '“Party” is left out');
+  await button(page, 'Undo').click();
+  await expect(tiles(page)).toHaveCount(1);
+
   await openChoice();
   await folder.getByRole('textbox', { name: 'Leave out by name' }).fill('PARTY');
   await button(page, 'Leave out').click();

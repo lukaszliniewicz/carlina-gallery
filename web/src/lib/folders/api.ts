@@ -15,7 +15,12 @@ export type Folder = FolderName & {
   folders: Subfolder[];
   /** The photos directly in it. */
   photos: number;
+  /** Where it belongs to, for somebody who may leave it out. */
+  source?: string;
 };
+
+/** The photos in a folder and in all below it. */
+export const allIn = (folder: Folder) => folder.folders.reduce((sum, { photos }) => sum + photos, folder.photos);
 
 export const sourceFolders = async (signal?: AbortSignal) => (await ask<{ folders: SourceFolder[] }>('/api/v1/folders', { signal })).folders;
 

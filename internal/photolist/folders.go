@@ -43,6 +43,8 @@ type Folder struct {
 	Folders []Subfolder  `json:"folders"`
 	// Photos counts those directly in this folder.
 	Photos int `json:"photos"`
+	// Source is only there for somebody who may leave the folder out.
+	Source string `json:"source,omitempty"`
 }
 
 // Folders returns the folder of each source with photos for this person.
@@ -89,10 +91,16 @@ func (repository *Repository) Folder(ctx context.Context, userID, id string) (Fo
 				SELECT folder.folder_id, folder.parent_id, folder.path, folder.source_binding_id
 				FROM above JOIN carlina.source_folders AS folder ON folder.folder_id = above.parent_id
 			)
-			SELECT folder_id::text, path, library_id::text FROM above JOIN carlina.source_bindings USING (source_binding_id)
-			ORDER BY length(path)`, id, search.sources())
+			SELECT folder_id::text, path, source.library_id::text, CASE WHEN EXISTS (
+				SELECT FROM carlina.library_memberships AS membership JOIN carlina.users AS person USING (user_id)
+				WHERE membership.library_id = source.library_id AND membership.user_id = $3::uuid AND membership.state = 'active'
+				  AND membership.role IN ('owner', 'manager')
+				  AND CASE source.kind WHEN 'nextcloud_dav' THEN source.created_by = person.user_id ELSE person.system_role = 'admin' END
+			) THEN source.source_binding_id::text ELSE '' END
+			FROM above JOIN carlina.source_bindings AS source USING (source_binding_id)
+			ORDER BY length(path)`, id, search.sources(), userID)
 		var path string
-		if _, err := pgx.ForEachRow(rows, []any{&folder.ID, &path, &folder.Library}, func() error {
+		if _, err := pgx.ForEachRow(rows, []any{&folder.ID, &path, &folder.Library, &folder.Source}, func() error {
 			folder.Path = append(folder.Path, FolderName{folder.ID, folderName(path)})
 			return nil
 		}); err != nil {
