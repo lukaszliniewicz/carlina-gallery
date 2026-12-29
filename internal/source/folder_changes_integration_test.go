@@ -531,6 +531,22 @@ func TestUndoneWhenOtherThingsHaveChanged(t *testing.T) {
 	})
 }
 
+func TestAFileInThePlaceOfAFolder(t *testing.T) {
+	inEveryFolder(t, map[string]string{"2024/Italy/a.jpg": "a", "Trips/c.jpg": "c"}, func(t *testing.T, g *changing) {
+		moved := g.made(g.changeFolder(g.at("2024/Italy"), "", g.at("Trips")))
+		if _, err := g.trashFolder(g.at("2024"), 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		g.write("2024", "a file")
+		g.wantReason("take back a move from a place where a file is", g.undo(moved.Change), "changed_since")
+		if folders := number(t, g.gallery, `SELECT count(*) FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND path = $2`,
+			g.source, g.path("2024")); folders != 0 {
+			t.Error("the gallery takes the file for a folder")
+		}
+		g.wantFiles(map[string]string{"2024": "a file", "Trips/Italy/a.jpg": "a", "Trips/c.jpg": "c"})
+	})
+}
+
 // Two people begin at the same moment, and one has to wait for the other. Whoever comes
 // second knows what the first one has done.
 func TestAFolderMovesWhileSomebodyWaits(t *testing.T) {

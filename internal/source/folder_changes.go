@@ -957,7 +957,9 @@ func (coordinator *Coordinator) folderAgain(ctx context.Context, session identit
 		next := joinLocalPath(folder.Path, name)
 		made, err := files.MakeFolder(ctx, next)
 		if errors.Is(err, sourcemutation.ErrTaken) {
-			made, err = files.At(ctx, next)
+			if made, err = files.At(ctx, next); err == nil && !made.IsCollection {
+				return storedFolder{}, changelog.ErrChangedSince
+			}
 		}
 		if err != nil {
 			return storedFolder{}, folderProblem(err)
