@@ -64,8 +64,8 @@ const notFailed = `(vector.failure IS NULL OR vector.attempts < 5)`
 // unknownPhotos is a sub-query for unknown photos, called asset by the query around
 // it. That one adds visible.
 const unknownPhotos = `
-	SELECT asset.asset_id, asset.library_id, asset.current_revision_id, asset.source_attachment_generation, asset.created_at,
-		attached.source_binding_id, revision.blob_id` + photosOfModel + ` AND ` + unknownPhoto
+	SELECT asset.asset_id, asset.library_id, asset.current_revision_id, asset.source_attachment_generation,
+		COALESCE(revision.captured_local AT TIME ZONE 'UTC', asset.created_at) AS taken_at, attached.source_binding_id, revision.blob_id` + photosOfModel + ` AND ` + unknownPhoto
 
 const hasPicture = `picture.preview_id IS NOT NULL`
 
@@ -103,8 +103,8 @@ func (repository *Repository) Alone(ctx context.Context, work func(context.Conte
 	return work(ctx)
 }
 
-// Missing lists photos to send to a model, the latest first. A photo without a
-// preview is not among them. It turns up as soon as it has one.
+// Missing lists photos to send to a model, the newest ones first, as previews are
+// made. A photo without a preview is not among them. It turns up as soon as it has one.
 func (repository *Repository) Missing(ctx context.Context, space Space, limit int) ([]Photo, error) {
 	allowed, err := readPermissions(ctx, repository.pool, space.ID, "")
 	if err != nil {
@@ -115,7 +115,7 @@ func (repository *Repository) Missing(ctx context.Context, space Space, limit in
 		SELECT asset.asset_id::text, asset.current_revision_id::text, asset.source_attachment_generation,
 			asset.library_id::text, COALESCE(asset.source_binding_id::text, '')
 		FROM (`+unknownPhotos+` AND `+hasPicture+` AND (vector.failure IS NULL OR vector.retry_at <= clock_timestamp())
-			ORDER BY asset.created_at DESC, asset.asset_id DESC) AS asset
+			ORDER BY taken_at DESC, asset_id DESC) AS asset
 		WHERE `+visible+` LIMIT $4`, space.ID, uploads, sources, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list photos that a search model does not know: %w", err)

@@ -428,9 +428,11 @@ func TestALateFailureCountsForNothing(t *testing.T) {
 // a change of the model.
 func TestAHiddenPhotoHoldsNothingUp(t *testing.T) {
 	f := newSearchFixture(t, false)
-	f.exec(t, `UPDATE carlina.assets SET created_at = now() + interval '1 minute' WHERE asset_id = $1::uuid`, f.AssetIDs[1])
+	// A first import begins with the newest photos, so what comes in last is the oldest.
+	f.exec(t, `UPDATE carlina.assets SET created_at = now() + interval '1 minute' WHERE asset_id = $1::uuid`, f.AssetIDs[0])
+	f.exec(t, `UPDATE carlina.asset_revisions SET captured_local = CASE WHEN asset_id = $1::uuid THEN timestamp '2010-01-01' ELSE '2020-01-01' END`, f.AssetIDs[0])
 	if photos, err := f.repository.Missing(t.Context(), f.space, 1); err != nil || len(photos) != 1 || photos[0].AssetID != f.AssetIDs[1] {
-		t.Fatalf("the latest photo is not the first one: %+v, %v", photos, err)
+		t.Fatalf("the newest photo is not the first one: %+v, %v", photos, err)
 	}
 	f.exec(t, `UPDATE carlina.source_objects SET state = 'missing', missing_at = now()`)
 	photos, err := f.repository.Missing(t.Context(), f.space, 1)
