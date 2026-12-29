@@ -16,14 +16,13 @@
   import type { PhotoList } from './list.svelte';
   import { isTrash } from './question';
 
-  let { list, chosen, title, album, person, onperson, collect, placing = $bindable(), onend }: {
+  let { list, chosen, title, album, person, collect, placing = $bindable(), onend }: {
     list: PhotoList;
     chosen: Chosen;
     /** What the page is called */
     title: string;
     album?: Album;
     person?: Person;
-    onperson?: () => void;
     collect?: Album;
     /** The photos are being moved within their album. */
     placing: boolean;
@@ -72,9 +71,9 @@
   const named = $derived(person?.name && session.mayChange(person.library) ? person : undefined);
   const notIn = ({ id, name }: Person) => run(() => {
     const which = chosen.which();
-    return make(() => sort(id, { not_in: 'photos' in which ? which.photos : [] }), t.people.notIn(t.photos.count(chosen.count), name), onperson);
+    return make(() => sort(id, { not_in: 'photos' in which ? which.photos : [] }), t.people.notIn(t.photos.count(chosen.count), name));
   }, true);
-  const face = ({ id }: Person) => run(() => make(() => change(id, { cover: chosen.one() }), t.people.newCover, onperson));
+  const face = ({ id }: Person) => run(() => make(() => change(id, { cover: chosen.one() }), t.people.newCover));
   const add = (to: Album) => run(async () => {
     if (!(await act(list, chosen, [{ add_to_album: to.id }], (photos) => t.done.album(photos, to.name)))) return false;
     await goto(`/albums/${to.id}`);

@@ -4,11 +4,11 @@
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
   import { change, everybody, join, type Group, type Person } from './api';
-  import { alike, make } from './doing';
+  import { alike, keepUp, make } from './doing';
   import FacePicture from './FacePicture.svelte';
   import NameField from './NameField.svelte';
 
-  let { groups, onchange, onclose }: { groups: Group[]; onchange: () => unknown; onclose: () => void } = $props();
+  let { groups, onclose }: { groups: Group[]; onclose: () => void } = $props();
 
   // The page below changes with every name. The order here stays.
   const all = untrack(() => groups);
@@ -25,8 +25,7 @@
 
   const name = $derived(text.trim());
 
-  const learn = () => everybody().then(({ people }) => (known = people), () => {});
-  $effect(() => void learn());
+  $effect(() => keepUp(everybody, ({ people }) => (known = people), () => {}));
 
   function next() {
     if (at + 1 === all.length) return onclose();
@@ -35,10 +34,10 @@
     out = [];
   }
 
-  async function run(...[work, said]: Parameters<typeof make>) {
+  async function run(...what: Parameters<typeof make>) {
     if (busy) return;
     busy = true;
-    const done = await make(work, said, () => Promise.all([learn(), onchange()]));
+    const done = await make(...what);
     busy = false;
     if (done) next();
   }

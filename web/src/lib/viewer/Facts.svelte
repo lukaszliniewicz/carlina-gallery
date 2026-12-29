@@ -2,7 +2,7 @@
 <script lang="ts">
   import { personOf, sort, unmark, type Group } from '../people/api';
   import CutOut from '../people/CutOut.svelte';
-  import { make } from '../people/doing';
+  import { make, whenPeopleChange } from '../people/doing';
   import FacePicture from '../people/FacePicture.svelte';
   import Naming from '../people/Naming.svelte';
   import { detailsOf, type Details, type Photo } from '../photos/api';
@@ -43,6 +43,7 @@
 
   /** Another number means that somebody here has got a name or lost one. */
   let names = $state(0);
+  $effect(() => whenPeopleChange(() => names++));
   let naming = $state.raw<Group>();
   const mayName = $derived(!readonly && session.mayChange(photo.library));
   const mayMark = $derived(mayName && details && session.config?.people);
@@ -159,12 +160,12 @@
                   {#if mayName && byHand}
                     <button
                       class="not" type="button" aria-label={t.people.unmark(person.name)} title={t.people.unmark(person.name)}
-                      onclick={() => make(() => unmark(face.id), t.people.unmarked(person.name), () => names++)}
+                      onclick={() => make(() => unmark(face.id), t.people.unmarked(person.name))}
                     ><Icon name="close" /></button>
                   {:else if mayName}
                     <button
                       class="not" type="button" aria-label={t.people.not(person.name)} title={t.people.not(person.name)}
-                      onclick={() => make(() => sort(person.id, { are_not: [face.id] }), t.people.notIn(t.photos.count(1), person.name), () => names++)}
+                      onclick={() => make(() => sort(person.id, { are_not: [face.id] }), t.people.notIn(t.photos.count(1), person.name))}
                     ><Icon name="close" /></button>
                   {/if}
                 {:else if mayName}<button type="button" onclick={() => ask(person.id)}>{t.people.who}</button>{/if}
@@ -228,7 +229,7 @@
   {/if}
   {#if problem}<p class="form-message error" role="alert">{t.common.loadProblem}</p>{/if}
 </aside>
-{#if naming}<Naming groups={[naming]} onchange={() => names++} onclose={() => (naming = undefined)} />{/if}
+{#if naming}<Naming groups={[naming]} onclose={() => (naming = undefined)} />{/if}
 
 <style>
   aside {

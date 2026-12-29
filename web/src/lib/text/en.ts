@@ -768,6 +768,7 @@ export const en = {
 
   /** Who is in the photos */
   people: {
+    off: 'This gallery does not look for people in the photos.',
     none: 'Nobody has been found yet',
     noneHelp: 'The gallery goes through all photos in the background, the newest first. People appear here once it has found a face several times.',
     unsearched: (photos: number) =>
