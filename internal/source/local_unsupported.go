@@ -17,8 +17,15 @@ func (*localFolder) Close() {}
 func (*localFolder) list(context.Context, string, bool) ([]LocalEntry, error) {
 	return nil, ErrLocalUnsupported
 }
-func (*localFolder) open(string) (*localFile, error)       { return nil, ErrLocalUnsupported }
-func (*localFolder) look(string) (LocalEntry, error)       { return LocalEntry{}, ErrLocalUnsupported }
+func (*localFolder) open(string) (*localFile, error) { return nil, ErrLocalUnsupported }
+func (*localFolder) look(string) (LocalEntry, error) { return LocalEntry{}, ErrLocalUnsupported }
+func (*localFolder) at(string) (LocalEntry, error)   { return LocalEntry{}, ErrLocalUnsupported }
+func (*localFolder) names(string) ([]string, error)  { return nil, ErrLocalUnsupported }
+func (*localFolder) walk(context.Context, string, func(LocalEntry) error) error {
+	return ErrLocalUnsupported
+}
+func (*localFolder) makeFolder(string) (LocalEntry, error) { return LocalEntry{}, ErrLocalUnsupported }
+func (*localFolder) removeFolder(string) error             { return ErrLocalUnsupported }
 func (*localFolder) free(string, []string) (string, error) { return "", ErrLocalUnsupported }
 func (*localFolder) move(context.Context, string, string, string) (LocalEntry, error) {
 	return LocalEntry{}, ErrLocalUnsupported

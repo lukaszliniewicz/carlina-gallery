@@ -54,7 +54,7 @@ func (r *Repository) Begin(ctx context.Context, tx pgx.Tx, actor Actor, assetID 
 	}); err != nil {
 		return fmt.Errorf("enqueue a move: %w", err)
 	}
-	return setState(ctx, tx, actor, mutationID, operation, photo, "requested", pending, "")
+	return setStates(ctx, tx, []string{mutationID}, "requested", pending, "")
 }
 
 func insertIntent(ctx context.Context, tx pgx.Tx, actor Actor, photo asset, operation Operation, target string) (mutationID string, err error) {
@@ -113,7 +113,7 @@ func (r *Repository) TakeBack(ctx context.Context, tx pgx.Tx, assetID string) (b
 		return false, err
 	}
 	if !inNextcloud {
-		return true, r.finishLifecycle(ctx, tx, intent, photo, false, "source.cancelled")
+		return true, finishLifecycle(ctx, tx, intent, false, "source.cancelled")
 	}
 	if err := (&Processor{repository: r}).finishNextcloudRollback(ctx, tx, intent, photo, "source.cancelled"); err != nil {
 		return false, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,7 +166,7 @@ func (scan *scan) checkLocalTrash(ctx context.Context, tree *localTree, askedAt 
 			return fmt.Errorf("read what is in the trash: %w", err)
 		}
 		if len(files) == 0 {
-			return nil
+			return scan.forgetEmptiedFolders(ctx, tree)
 		}
 		last = files[len(files)-1]
 		var different, etags []string
@@ -200,6 +201,30 @@ func (scan *scan) checkLocalTrash(ctx context.Context, tree *localTree, askedAt 
 	}
 }
 
+// forgetEmptiedFolders is for folders that went to the trash as a whole and are not there
+// any more, because everything in them has come back or is gone for good. One that is just
+// coming back has left the trash as well, but keeps its row.
+func (scan *scan) forgetEmptiedFolders(ctx context.Context, tree *localTree) error {
+	rows, _ := scan.connection.Query(ctx, `SELECT path FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND in_trash`, scan.sourceID)
+	paths, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read which folders are in the trash: %w", err)
+	}
+	gone := slices.DeleteFunc(paths, func(path string) bool {
+		_, err := tree.folder.at(path)
+		return !errors.Is(err, ErrNotFound)
+	})
+	if len(gone) == 0 {
+		return nil
+	}
+	return scan.write(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			DELETE FROM carlina.source_folders
+			WHERE source_binding_id = $1::uuid AND in_trash AND path = ANY($2::text[]) AND NOT carlina.is_moving($1::uuid, path)`, scan.sourceID, gone)
+		return err
+	})
+}
+
 // PhotoReturned implements sourcemutation.Folders. The rules of a source can have
 // changed while the photo was in the trash.
 func (coordinator *Coordinator) PhotoReturned(ctx context.Context, tx pgx.Tx, fileID string) error {
@@ -212,24 +237,30 @@ func (coordinator *Coordinator) PhotoReturned(ctx context.Context, tx pgx.Tx, fi
 	if err != nil {
 		return err
 	}
-	if err := rules.decide(ctx, tx, []string{fileID}, []string{path}); err != nil {
-		return fmt.Errorf("decide about a file that is back: %w", err)
+	return coordinator.photosReturned(ctx, tx, rules, []string{fileID}, []string{path})
+}
+
+func (coordinator *Coordinator) photosReturned(ctx context.Context, tx pgx.Tx, rules *scan, fileIDs, paths []string) error {
+	if err := rules.decide(ctx, tx, fileIDs, paths); err != nil {
+		return fmt.Errorf("decide about files that are back: %w", err)
 	}
-	if err := photos.RefreshFiles(ctx, tx, []string{fileID}); err != nil {
+	if err := photos.RefreshFiles(ctx, tx, fileIDs); err != nil {
 		return err
 	}
-	var wanted bool
-	if err := tx.QueryRow(ctx, `
-		SELECT `+fileToImport+` AND `+selectedFile+`
+	rows, _ := tx.Query(ctx, `
+		SELECT file.source_object_id::text
 		FROM carlina.source_objects AS file JOIN carlina.source_bindings AS source USING (source_binding_id)
-		WHERE file.source_object_id = $1::uuid`, fileID).Scan(&wanted); err != nil {
-		return fmt.Errorf("read whether to import a file that is back: %w", err)
+		WHERE file.source_object_id = ANY($1::uuid[]) AND `+fileToImport+` AND `+selectedFile, fileIDs)
+	wanted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read which files to import that are back: %w", err)
 	}
-	if !wanted {
-		return nil
+	for _, fileID := range wanted {
+		if _, err := coordinator.repository.requestImport(ctx, tx, fileID, priorityWaited); err != nil {
+			return err
+		}
 	}
-	_, err = coordinator.repository.requestImport(ctx, tx, fileID, priorityWaited)
-	return err
+	return nil
 }
 
 // rulesOf is as much of a scan as it takes to decide about a file of a source on this

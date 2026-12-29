@@ -113,6 +113,7 @@ func register(dependencies Dependencies) *routes {
 			"browser_upload_enabled":    dependencies.Identity != nil && dependencies.Uploads != nil,
 			"taxonomy_tags_enabled":     dependencies.Identity != nil && dependencies.Tags != nil,
 			"people":                    facesEnabled(request, dependencies),
+			"manage_files":              managesFiles(request, dependencies),
 		})
 	})
 	registerIdentityRoutes(mux, dependencies)
@@ -127,6 +128,7 @@ func register(dependencies Dependencies) *routes {
 	registerImportSettingsRoutes(mux, dependencies)
 	registerComputerRoute(mux, dependencies)
 	registerSourceRoutes(mux, dependencies)
+	registerFolderRoutes(mux, dependencies)
 	registerSourceProcessingSelectionRoutes(mux, dependencies)
 	registerSourceSelectionActivationRoutes(mux, dependencies)
 	registerGalleryRoutes(mux, dependencies)

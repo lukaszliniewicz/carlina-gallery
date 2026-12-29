@@ -1,5 +1,6 @@
-// Package changelist shows what programs have changed: the log that package changelog
-// writes, with photos and names as somebody may see them.
+// Package changelist shows what programs have changed, and what people have done with
+// files: the log that package changelog writes, with photos and names as somebody may
+// see them.
 package changelist
 
 import (
@@ -25,11 +26,14 @@ const (
 
 // Change is an entry as the page and programs see it.
 type Change struct {
-	ID      string    `json:"id"`
-	At      time.Time `json:"at"`
-	Program Program   `json:"program"`
-	Photos  int       `json:"photos"`
-	Refused int       `json:"refused"`
+	ID string    `json:"id"`
+	At time.Time `json:"at"`
+	// Program is nil if the person has done it.
+	Program *Program `json:"program"`
+	// Person is only there in the list of what has happened to files.
+	Person  *Person `json:"person,omitempty"`
+	Photos  int     `json:"photos"`
+	Refused int     `json:"refused"`
 	// Sample has up to three of the photos, if the person still sees them. For a
 	// program it is empty, because its key may not be for looking at photos.
 	Sample []photolist.Photo `json:"sample"`
@@ -37,11 +41,16 @@ type Change struct {
 	Undo   string          `json:"undo"`
 	About  string          `json:"about"`
 	Change json.RawMessage `json:"change"`
-	// Names are those of the albums and tags in a change of photos, by their IDs.
+	// Names are those of the albums, tags and folders in a change of photos, by their IDs.
 	Names map[string]string `json:"names"`
 }
 
 type Program struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type Person struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
@@ -56,12 +65,34 @@ type Repository struct{ pool *pgxpool.Pool }
 
 func New(pool *pgxpool.Pool) *Repository { return &Repository{pool} }
 
-// ofActor are the entries that somebody gets to see: a person those of all their
-// programs, and a program its own.
+// ofActor are the entries that somebody gets to see: a person their own and those of
+// all their programs, and a program its own.
 const ofActor = `entry.user_id = $1::uuid AND ($2 = '' OR entry.session_id = NULLIF($2, '')::uuid)`
 
-// Page returns entries, the latest first. before is the last one of the page before.
+// Page returns what programs have done, the latest first. before is the last entry of
+// the page before.
 func (repository *Repository) Page(ctx context.Context, actor changelog.Actor, before string) (Page, error) {
+	return repository.page(ctx, actor, before, `entry.session_id IS NOT NULL`)
+}
+
+// Files returns what a person or their programs have done with files and folders. The
+// trash for photos is not in it, because only that of programs is in the log.
+func (repository *Repository) Files(ctx context.Context, actor changelog.Actor, before string) (Page, error) {
+	page, err := repository.page(ctx, actor, before, `(entry.about = 'folder' OR entry.about = 'photos' AND entry.change ?| ARRAY['move', 'rename'])`)
+	if err != nil || len(page.Changes) == 0 {
+		return page, err
+	}
+	person := Person{ID: actor.UserID}
+	if err := repository.pool.QueryRow(ctx, `SELECT display_name FROM carlina.users WHERE user_id = $1::uuid`, actor.UserID).Scan(&person.Name); err != nil {
+		return Page{}, fmt.Errorf("read the name of a person: %w", err)
+	}
+	for index := range page.Changes {
+		page.Changes[index].Person = &person
+	}
+	return page, nil
+}
+
+func (repository *Repository) page(ctx context.Context, actor changelog.Actor, before, wanted string) (Page, error) {
 	if before != "" && !isID(before) {
 		return Page{}, photolist.InputError("this is not the ID of a change")
 	}
@@ -69,27 +100,31 @@ func (repository *Repository) Page(ctx context.Context, actor changelog.Actor, b
 	// EXISTS instead of LIMIT 1 would make the planner read the steps of all entries.
 	err := pgx.BeginTxFunc(ctx, repository.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) error {
 		rows, _ := transaction.Query(ctx, `
-			SELECT entry.change_id::text, entry.at, program.session_id::text, program.name, entry.photos, entry.refused,
+			SELECT entry.change_id::text, entry.at, COALESCE(program.session_id::text, ''), COALESCE(program.name, ''), entry.photos, entry.refused,
 				CASE WHEN $2 = '' THEN entry.sample::text[] ELSE '{}' END,
 				CASE WHEN (SELECT step FROM carlina.change_log_undo WHERE change_id = entry.change_id LIMIT 1) IS NOT NULL THEN 'possible'
 					WHEN entry.undone_at IS NOT NULL THEN 'done' ELSE 'impossible' END, entry.about, entry.change
-			FROM carlina.change_log AS entry JOIN carlina.programs AS program USING (session_id)
-			WHERE `+ofActor+` AND ($3 = '' OR (entry.at, entry.change_id) < (
+			FROM carlina.change_log AS entry LEFT JOIN carlina.programs AS program USING (session_id)
+			WHERE `+ofActor+` AND `+wanted+` AND ($3 = '' OR (entry.at, entry.change_id) < (
 				SELECT at, change_id FROM carlina.change_log WHERE change_id = NULLIF($3, '')::uuid AND user_id = $1::uuid))
 			ORDER BY entry.at DESC, entry.change_id DESC LIMIT $4`, actor.UserID, actor.ProgramID, before, pageSize+1)
-		var wanted []string
+		var samples []string
 		changes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (change Change, err error) {
 			var sample []string
-			err = row.Scan(&change.ID, &change.At, &change.Program.ID, &change.Program.Name, &change.Photos, &change.Refused, &sample,
+			var program Program
+			err = row.Scan(&change.ID, &change.At, &program.ID, &program.Name, &change.Photos, &change.Refused, &sample,
 				&change.Undo, &change.About, &change.Change)
+			if program.ID != "" {
+				change.Program = &program
+			}
 			change.At, change.Names, change.Sample = change.At.UTC(), map[string]string{}, []photolist.Photo{}
 			for _, id := range sample {
-				wanted, change.Sample = append(wanted, id), append(change.Sample, photolist.Photo{ID: id})
+				samples, change.Sample = append(samples, id), append(change.Sample, photolist.Photo{ID: id})
 			}
 			return change, err
 		})
 		if err != nil {
-			return fmt.Errorf("read what programs have changed: %w", err)
+			return fmt.Errorf("read the log: %w", err)
 		}
 		if len(changes) > pageSize {
 			changes = changes[:pageSize]
@@ -99,7 +134,7 @@ func (repository *Repository) Page(ctx context.Context, actor changelog.Actor, b
 		if err := addNames(ctx, transaction, actor.UserID, page.Changes); err != nil {
 			return err
 		}
-		return addSamples(ctx, transaction, actor.UserID, page.Changes, wanted)
+		return addSamples(ctx, transaction, actor.UserID, page.Changes, samples)
 	})
 	return page, err
 }
@@ -126,7 +161,7 @@ func addSamples(ctx context.Context, transaction pgx.Tx, userID string, changes 
 	return nil
 }
 
-// addNames looks up albums and tags. One that the person cannot change any more has
+// addNames looks up albums, tags and folders. One that the person cannot change any more has
 // no name here, because that could say something about photos they do not see.
 func addNames(ctx context.Context, transaction pgx.Tx, userID string, changes []Change) error {
 	named := map[string][]int{}
@@ -139,11 +174,14 @@ func addNames(ctx context.Context, transaction pgx.Tx, userID string, changes []
 			RemoveTags []string `json:"remove_tags"`
 			AddTo      string   `json:"add_to_album"`
 			RemoveFrom string   `json:"remove_from_album"`
+			Move       struct {
+				To string `json:"to"`
+			} `json:"move"`
 		}
 		if err := json.Unmarshal(change.Change, &given); err != nil {
 			return fmt.Errorf("read a change in the log: %w", err)
 		}
-		for _, id := range append(append(given.AddTags, given.RemoveTags...), given.AddTo, given.RemoveFrom) {
+		for _, id := range append(append(given.AddTags, given.RemoveTags...), given.AddTo, given.RemoveFrom, given.Move.To) {
 			if isID(id) {
 				named[id] = append(named[id], index)
 			}
@@ -157,11 +195,13 @@ func addNames(ctx context.Context, transaction pgx.Tx, userID string, changes []
 		ids = append(ids, id)
 	}
 	rows, _ := transaction.Query(ctx, `
-		SELECT wanted.id, COALESCE(album.name, tag.name)
+		SELECT wanted.id, COALESCE(album.name, tag.name, NULLIF(regexp_replace(folder.path, '^.*/', ''), ''), source.root_reference)
 		FROM unnest($2::text[]) AS wanted (id)
 		LEFT JOIN carlina.albums AS album ON album.album_id = wanted.id::uuid
 		LEFT JOIN `+phototags.NamesSQL+` AS tag ON tag.tag_id = wanted.id::uuid
-		JOIN carlina.library_memberships AS membership ON membership.library_id = COALESCE(album.library_id, tag.library_id)
+		LEFT JOIN carlina.source_folders AS folder ON folder.folder_id = wanted.id::uuid
+		LEFT JOIN carlina.source_bindings AS source ON source.source_binding_id = folder.source_binding_id
+		JOIN carlina.library_memberships AS membership ON membership.library_id = COALESCE(album.library_id, tag.library_id, source.library_id)
 		WHERE membership.user_id = $1::uuid AND membership.state = 'active'
 		  AND CASE WHEN album.album_id IS NULL THEN membership.role <> 'viewer' ELSE `+photolist.VisibleAlbumSQL+` AND `+photolist.MayChangeAlbumSQL+` END`,
 		userID, ids)

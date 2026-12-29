@@ -150,7 +150,7 @@ func listSkipped(ctx context.Context, database queryer, sourceID string) (skippe
 	rows, err := database.Query(ctx, `
 		SELECT `+fmt.Sprintf(relativeToChosen, "folder.path")+`, folder.skipped
 		FROM carlina.source_folders AS folder JOIN carlina.source_bindings AS source USING (source_binding_id)
-		WHERE folder.source_binding_id = $1::uuid AND folder.skipped <> '[]' ORDER BY folder.path`, sourceID)
+		WHERE folder.source_binding_id = $1::uuid AND folder.skipped <> '[]' AND NOT folder.in_trash ORDER BY folder.path`, sourceID)
 	if err != nil {
 		return nil, fmt.Errorf("list what is left out of a source: %w", err)
 	}

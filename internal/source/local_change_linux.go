@@ -50,14 +50,111 @@ func (folder *localFolder) look(filePath string) (LocalEntry, error) {
 }
 
 func (folder *localFolder) lookIn(parent int, filePath string) (LocalEntry, error) {
-	stat, err := statLocal(parent, path.Base(filePath))
+	entry, err := folder.describe(parent, filePath)
+	if err == nil && entry.IsCollection {
+		return LocalEntry{}, ErrChanged
+	}
+	return entry, err
+}
+
+// describe is lookIn for files and folders.
+func (folder *localFolder) describe(parent int, entryPath string) (LocalEntry, error) {
+	stat, err := statLocal(parent, path.Base(entryPath))
 	if err != nil {
 		return LocalEntry{}, err
 	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mnt_id != folder.mount {
+	if kind := stat.Mode & unix.S_IFMT; kind != unix.S_IFREG && kind != unix.S_IFDIR || stat.Mnt_id != folder.mount {
 		return LocalEntry{}, ErrChanged
 	}
-	return folder.entry(filePath, stat), nil
+	return folder.entry(entryPath, stat), nil
+}
+
+// at describes the file or folder at a path.
+func (folder *localFolder) at(entryPath string) (LocalEntry, error) {
+	parent, err := folder.openParentOf(entryPath)
+	if err != nil {
+		return LocalEntry{}, err
+	}
+	defer unix.Close(parent) //nolint:errcheck
+	return folder.describe(parent, entryPath)
+}
+
+// names are those of everything in a folder, also of what the gallery leaves out.
+func (folder *localFolder) names(directory string) ([]string, error) {
+	fd, err := folder.openInside(directory, unix.O_RDONLY|unix.O_DIRECTORY)
+	if err != nil {
+		return nil, err
+	}
+	opened := os.NewFile(uintptr(fd), "folder")
+	defer opened.Close() //nolint:errcheck
+	return opened.Readdirnames(-1)
+}
+
+// walk calls visit for everything below a folder. Links and other drives are there, but
+// it does not go into them.
+func (folder *localFolder) walk(ctx context.Context, directory string, visit func(LocalEntry) error) error {
+	names, err := folder.names(directory)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entryPath := joinLocalPath(directory, name)
+		entry, err := folder.at(entryPath)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if errors.Is(err, ErrChanged) {
+			entry, err = LocalEntry{Path: entryPath, Name: name, Skipped: skippedSpecial}, nil
+		}
+		if err == nil {
+			err = visit(entry)
+		}
+		if err == nil && entry.IsCollection {
+			err = folder.walk(ctx, entryPath, visit)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (folder *localFolder) makeFolder(directory string) (LocalEntry, error) {
+	parent, err := folder.openParentOf(directory)
+	if err != nil {
+		return LocalEntry{}, err
+	}
+	defer unix.Close(parent) //nolint:errcheck
+	if err := unix.Mkdirat(parent, path.Base(directory), 0o777); errors.Is(err, unix.EEXIST) {
+		return LocalEntry{}, sourcemutation.ErrTaken
+	} else if err != nil {
+		return LocalEntry{}, err
+	}
+	if err := syncFolder(parent); err != nil {
+		return LocalEntry{}, err
+	}
+	return folder.describe(parent, directory)
+}
+
+// removeFolder removes an empty folder. ErrChanged means that something is in it.
+func (folder *localFolder) removeFolder(directory string) error {
+	parent, err := folder.openParentOf(directory)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(parent) //nolint:errcheck
+	switch err := unix.Unlinkat(parent, path.Base(directory), unix.AT_REMOVEDIR); {
+	case errors.Is(err, unix.ENOTEMPTY), errors.Is(err, unix.EEXIST), errors.Is(err, unix.ENOTDIR):
+		return ErrChanged
+	case errors.Is(err, unix.ENOENT):
+		return ErrNotFound
+	case err != nil:
+		return err
+	}
+	return syncFolder(parent)
 }
 
 // free gives the path itself if nothing is there and it is not taken, or else one with a
@@ -88,20 +185,20 @@ func (folder *localFolder) free(wanted string, taken []string) (string, error) {
 	}
 }
 
-// move gives the file with this ETag another place in the folder, and makes the
-// folders that are missing there. It never replaces anything, and does not begin when
-// ctx is over. If the error has a reason for cannotChange, the file has not moved.
-func (folder *localFolder) move(ctx context.Context, from, to, etag string) (LocalEntry, error) {
+// move gives the file or folder with this mark another place in the folder, and makes
+// the folders that are missing there. It never replaces anything, and does not begin when
+// ctx is over. If the error has a reason for cannotChange, nothing has moved.
+func (folder *localFolder) move(ctx context.Context, from, to, mark string) (LocalEntry, error) {
 	source, err := folder.openParentOf(from)
 	if err != nil {
 		return LocalEntry{}, err
 	}
 	defer unix.Close(source) //nolint:errcheck
-	file, err := folder.lookIn(source, from)
+	file, err := folder.describe(source, from)
 	if err != nil {
 		return LocalEntry{}, err
 	}
-	if file.ETag != etag {
+	if file.mark() != mark {
 		return LocalEntry{}, ErrChanged
 	}
 	target, err := folder.makeFolders(path.Dir(to))
@@ -109,27 +206,27 @@ func (folder *localFolder) move(ctx context.Context, from, to, etag string) (Loc
 		return LocalEntry{}, err
 	}
 	defer unix.Close(target) //nolint:errcheck
-	return folder.moveBetween(ctx, source, target, from, to, etag)
+	return folder.moveBetween(ctx, source, target, from, to, mark)
 }
 
 // moveBetween looks again after the move, because somebody can have put something
 // else in the place of the file since the first look.
-func (folder *localFolder) moveBetween(ctx context.Context, source, target int, from, to, etag string) (LocalEntry, error) {
+func (folder *localFolder) moveBetween(ctx context.Context, source, target int, from, to, mark string) (LocalEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return LocalEntry{}, err
 	}
 	err := renameToNew(source, path.Base(from), target, path.Base(to))
 	if errors.Is(err, ErrNotFound) {
-		if _, err := folder.lookIn(source, from); err == nil {
+		if _, err := folder.describe(source, from); err == nil {
 			return LocalEntry{}, errors.New("somebody removed the folder that a file was to go to")
 		}
 	}
 	if err != nil {
 		return LocalEntry{}, err
 	}
-	file, err := folder.lookIn(target, to)
+	file, err := folder.describe(target, to)
 	switch {
-	case err == nil && file.ETag == etag:
+	case err == nil && file.mark() == mark:
 		if err := errors.Join(syncFolder(target), syncFolder(source)); err != nil {
 			return file, fmt.Errorf("sync the folders of a file that has moved: %v", err) //nolint:errorlint
 		}

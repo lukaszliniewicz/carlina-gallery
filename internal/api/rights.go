@@ -28,6 +28,7 @@ const (
 	secret     = "passwords, keys and accounts are for a person, in a browser"
 	forGood    = "a person decides what is gone for good"
 	touching   = "a person decides in which folders the gallery may change files"
+	arranging  = "a person arranges the folders, in a browser"
 	leaving    = "a person decides which photos may leave the house"
 	signingIn  = "signing in to Nextcloud needs a person, in a browser"
 	needsNoKey = "this needs no key"
@@ -168,6 +169,10 @@ var rights = map[string]right{
 
 	"DELETE /api/v1/admin/settings/faces": {closed: forGood},
 	"PATCH /api/v1/sources/{sourceID}":    {closed: touching},
+
+	"POST /api/v1/folders":                  {closed: arranging},
+	"PATCH /api/v1/folders/{folderID}":      {closed: arranging},
+	"POST /api/v1/folders/{folderID}/trash": {closed: arranging},
 
 	"/":                                                {closed: forPeople},
 	"GET /api/v1/maps/config":                          {closed: forPeople},

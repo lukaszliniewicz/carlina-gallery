@@ -8,20 +8,30 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 )
 
-// ChangeLog knows what programs have changed. A person sees what their own programs
-// have done, also an administrator, and a program what it has done itself.
+// ChangeLog knows what programs have changed, and what people have done with files. A
+// person sees what they and their own programs have done, also an administrator, and a
+// program what it has done itself.
 type ChangeLog interface {
 	Page(ctx context.Context, actor changelog.Actor, before string) (changelist.Page, error)
+	Files(ctx context.Context, actor changelog.Actor, before string) (changelist.Page, error)
 	Find(ctx context.Context, actor changelog.Actor, id string) (changelog.Entry, error)
 	Done(ctx context.Context, entry changelog.Entry) error
 }
 
 func registerChangeRoutes(mux *routes, dependencies Dependencies) {
-	mux.HandleFunc("GET /api/v1/changes", showList(dependencies, []string{"before"},
+	mux.HandleFunc("GET /api/v1/changes", showList(dependencies, []string{"before", "files"},
 		func(request *http.Request, userID string, values url.Values) (any, error) {
+			switch values.Get("files") {
+			case "":
+			case "true":
+				return dependencies.ChangeLog.Files(request.Context(), actorOf(request, userID), values.Get("before"))
+			default:
+				return nil, photolist.InputError("files can only be true")
+			}
 			return dependencies.ChangeLog.Page(request.Context(), actorOf(request, userID), values.Get("before"))
 		}))
 	mux.HandleFunc("POST /api/v1/changes/{changeID}/undo", func(writer http.ResponseWriter, request *http.Request) {
@@ -37,6 +47,10 @@ func registerChangeRoutes(mux *routes, dependencies Dependencies) {
 		}
 		if change.About == changelog.Setting {
 			takeSettingBack(writer, request, dependencies, session, change)
+			return
+		}
+		if change.About == changelog.Folder {
+			takeFolderBack(writer, request, dependencies, session, change)
 			return
 		}
 		doInFull(writer, request, dependencies, session, func(ctx context.Context, who photochanges.Actor, report func(photochanges.Progress)) (photochanges.Result, error) {

@@ -1,5 +1,5 @@
-// Package changelog remembers what programs change in the name of a person, and what
-// takes it back.
+// Package changelog remembers what programs change in the name of a person, what people
+// themselves do with files, and what takes it back.
 //
 // Whoever changes something for a program writes the entry in the same transaction,
 // so there is no change without one. Package changelist reads them.
@@ -32,11 +32,11 @@ const samples = 3
 // Actor is who changes something.
 type Actor struct {
 	UserID string
-	// ProgramID is the program that does it for them, or nothing for a browser.
+	// ProgramID is the program that does it for them, or nothing for a person in a browser.
 	ProgramID string
 }
 
-// Kinds of things that an entry is about.
+// Kinds of things that an entry is about. A Folder is one more.
 const (
 	Photos      = "photos"
 	Album       = "album"
@@ -93,7 +93,7 @@ func Hold(ctx context.Context, transaction pgx.Tx, actor Actor) error {
 func Write(ctx context.Context, transaction pgx.Tx, actor Actor, entry Entry) error {
 	if err := transaction.QueryRow(ctx, `
 		INSERT INTO carlina.change_log AS entry (change_id, session_id, user_id, about, change, photos, sample)
-		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3::uuid, $4, $5, $6, $7::uuid[])
+		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), NULLIF($2, '')::uuid, $3::uuid, $4, $5, $6, $7::uuid[])
 		ON CONFLICT (change_id) DO UPDATE SET photos = entry.photos + excluded.photos, sample = (entry.sample || excluded.sample)[1:$8]
 		RETURNING change_id::text`,
 		entry.ID, actor.ProgramID, actor.UserID, entry.About, entry.Change, len(entry.Photos),

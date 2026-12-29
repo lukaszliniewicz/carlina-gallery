@@ -169,7 +169,7 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 			(SELECT `+placenames.ShownPlaceSQL+` FROM carlina.places AS place WHERE place.place_id = location.place_id),
 			COALESCE(taken_with.camera_make, ''), COALESCE(taken_with.camera_model, ''), COALESCE(taken_with.lens, ''), taken_with.focal_length_mm,
 			taken_with.focal_length_35mm, taken_with.aperture, taken_with.exposure_seconds, taken_with.iso,
-			revision.media_type, revision.byte_length, COALESCE(top.path, ''), COALESCE(folder.folder_id::text, ''), COALESCE(folder.path, ''),
+			revision.media_type, revision.byte_length, COALESCE(top.path, ''), COALESCE(folder.folder_id::text, ''), COALESCE(replace(folder.path, '/.carlina-trash/', '/'), ''),
 			COALESCE(said.caption, taken_with.description, taken_with.title, ''),
 			COALESCE((
 				SELECT person.display_name FROM carlina.upload_intents AS upload JOIN carlina.users AS person ON person.user_id = upload.actor_user_id

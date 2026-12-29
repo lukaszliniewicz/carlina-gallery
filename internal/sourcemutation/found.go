@@ -41,7 +41,7 @@ func ReturnFoundPhotos(ctx context.Context, tx pgx.Tx, sourceID string, external
 }
 
 func returnFoundPhoto(ctx context.Context, tx pgx.Tx, mutationID string) error {
-	intent, photo, err := lockExecution(ctx, tx, mutationID)
+	_, photo, err := lockExecution(ctx, tx, mutationID)
 	if err != nil {
 		return err
 	}
@@ -57,5 +57,5 @@ func returnFoundPhoto(ctx context.Context, tx pgx.Tx, mutationID string) error {
 		mutationID, photo.assetID); err != nil {
 		return err
 	}
-	return setState(ctx, tx, intent.actor(), mutationID, intent.operation, photo, "found", Active, "")
+	return setStates(ctx, tx, []string{mutationID}, "found", Active, "")
 }

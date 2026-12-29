@@ -130,7 +130,7 @@ func (repository *Repository) uploadFolder(ctx context.Context, session identity
 		JOIN carlina.source_folders AS top ON top.source_binding_id = folder.source_binding_id AND top.parent_id IS NULL
 		JOIN carlina.source_bindings AS binding ON binding.source_binding_id = folder.source_binding_id
 		JOIN carlina.library_memberships AS membership ON membership.library_id = binding.library_id AND membership.user_id = $5::uuid
-		WHERE folder.folder_id = $1::uuid AND binding.library_id = $2::uuid AND binding.state = 'active' AND folder.absent_since IS NULL
+		WHERE folder.folder_id = $1::uuid AND binding.library_id = $2::uuid AND binding.state = 'active' AND folder.absent_since IS NULL AND NOT folder.in_trash
 		  AND membership.state = 'active' AND membership.role IN ('owner', 'manager', 'contributor')
 		  AND (binding.kind <> 'nextcloud_dav' OR EXISTS (SELECT FROM carlina.source_grants AS source_grant
 			JOIN carlina.connector_accounts AS connector ON connector.connector_account_id = source_grant.connector_account_id

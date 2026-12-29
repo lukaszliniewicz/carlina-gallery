@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -27,12 +29,21 @@ type Subfolder struct {
 	Photos int `json:"photos"`
 }
 
+// FolderRights is what somebody may do with files in a folder.
+type FolderRights struct {
+	// MayChange is about making, renaming, moving and deleting folders there.
+	MayChange bool `json:"may_change,omitempty"`
+	// MayReceive is about putting photos there.
+	MayReceive bool `json:"may_receive,omitempty"`
+}
+
 // A SourceFolder is the folder that somebody has chosen as a source.
 type SourceFolder struct {
 	Subfolder
 	Library string `json:"library"`
 	// Kind is "nextcloud" or "server".
 	Kind string `json:"kind"`
+	FolderRights
 }
 
 type Folder struct {
@@ -45,9 +56,31 @@ type Folder struct {
 	Photos int `json:"photos"`
 	// Source is only there for somebody who may leave the folder out.
 	Source string `json:"source,omitempty"`
+	FolderRights
 }
 
-// Folders returns the folder of each source with photos for this person.
+// folderRights are those in the folders of some sources, by their IDs.
+func (search *search) folderRights(ctx context.Context) (map[string]FolderRights, error) {
+	rows, _ := search.transaction.Query(ctx, `
+		SELECT source.source_binding_id::text, membership.role IN ('owner', 'manager')
+		FROM carlina.source_bindings AS source
+		JOIN carlina.library_memberships AS membership ON membership.library_id = source.library_id AND membership.user_id = $2::uuid
+		WHERE source.source_binding_id = ANY($1::uuid[]) AND source.may_change AND source.state = 'active'
+		  AND membership.state = 'active' AND membership.role <> 'viewer'`, search.sources(), search.userID)
+	rights := map[string]FolderRights{}
+	var id string
+	var all bool
+	if _, err := pgx.ForEachRow(rows, []any{&id, &all}, func() error {
+		rights[id] = FolderRights{all, true}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read what a person may do in folders: %w", err)
+	}
+	return rights, nil
+}
+
+// Folders returns the folder of each source with photos for this person, or into which
+// they can put some.
 func (repository *Repository) Folders(ctx context.Context, userID string) ([]SourceFolder, error) {
 	folders := []SourceFolder{}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
@@ -55,14 +88,18 @@ func (repository *Repository) Folders(ctx context.Context, userID string) ([]Sou
 		if err != nil {
 			return err
 		}
-		found, err := search.countFolders(ctx, `
+		rights, err := search.folderRights(ctx)
+		if err != nil {
+			return err
+		}
+		found, err := search.countFolders(ctx, rights, `
 			SELECT top.folder_id AS top, folder.folder_id FROM carlina.source_folders AS top
 			JOIN carlina.source_folders AS folder ON folder.source_binding_id = top.source_binding_id
 			WHERE top.parent_id IS NULL AND top.source_binding_id = ANY($1::uuid[])`, search.sources())
 		for _, folder := range found {
 			for _, origin := range search.origins {
 				if origin.ID == folder.source {
-					folders = append(folders, SourceFolder{folder.Subfolder, origin.LibraryID, origin.Kind})
+					folders = append(folders, SourceFolder{folder.Subfolder, origin.LibraryID, origin.Kind, rights[origin.ID]})
 				}
 			}
 		}
@@ -72,7 +109,8 @@ func (repository *Repository) Folders(ctx context.Context, userID string) ([]Sou
 }
 
 // Folder returns what is in a folder. Folders without a photo for this person
-// are left out, because their names say something about what is hidden.
+// are left out, because their names say something about what is hidden. But whoever can
+// put photos into folders sees all of them.
 func (repository *Repository) Folder(ctx context.Context, userID, id string) (Folder, error) {
 	if !isID(id) {
 		return Folder{}, ErrNotFound
@@ -86,7 +124,7 @@ func (repository *Repository) Folder(ctx context.Context, userID, id string) (Fo
 		rows, _ := transaction.Query(ctx, `
 			WITH RECURSIVE above AS (
 				SELECT folder_id, parent_id, path, source_binding_id FROM carlina.source_folders
-				WHERE folder_id = $1::uuid AND source_binding_id = ANY($2::uuid[])
+				WHERE folder_id = $1::uuid AND source_binding_id = ANY($2::uuid[]) AND NOT in_trash
 				UNION
 				SELECT folder.folder_id, folder.parent_id, folder.path, folder.source_binding_id
 				FROM above JOIN carlina.source_folders AS folder ON folder.folder_id = above.parent_id
@@ -96,11 +134,11 @@ func (repository *Repository) Folder(ctx context.Context, userID, id string) (Fo
 				WHERE membership.library_id = source.library_id AND membership.user_id = $3::uuid AND membership.state = 'active'
 				  AND membership.role IN ('owner', 'manager')
 				  AND CASE source.kind WHEN 'nextcloud_dav' THEN source.created_by = person.user_id ELSE person.system_role = 'admin' END
-			) THEN source.source_binding_id::text ELSE '' END
+			) THEN source.source_binding_id::text ELSE '' END, source.source_binding_id::text
 			FROM above JOIN carlina.source_bindings AS source USING (source_binding_id)
 			ORDER BY length(path)`, id, search.sources(), userID)
-		var path string
-		if _, err := pgx.ForEachRow(rows, []any{&folder.ID, &path, &folder.Library, &folder.Source}, func() error {
+		var path, source string
+		if _, err := pgx.ForEachRow(rows, []any{&folder.ID, &path, &folder.Library, &folder.Source, &source}, func() error {
 			folder.Path = append(folder.Path, FolderName{folder.ID, folderName(path)})
 			return nil
 		}); err != nil {
@@ -111,7 +149,12 @@ func (repository *Repository) Folder(ctx context.Context, userID, id string) (Fo
 		}
 		folder.FolderName = folder.Path[len(folder.Path)-1]
 		folder.Path = folder.Path[:len(folder.Path)-1]
-		found, err := search.countFolders(ctx, `
+		rights, err := search.folderRights(ctx)
+		if err != nil {
+			return err
+		}
+		folder.FolderRights = rights[source]
+		found, err := search.countFolders(ctx, rights, `
 			WITH RECURSIVE below AS (
 				SELECT folder_id AS top, folder_id FROM carlina.source_folders WHERE parent_id = $1::uuid
 				UNION
@@ -143,23 +186,29 @@ type countedFolder struct {
 
 // countFolders counts the photos of folders in the order of their names. The
 // given query says which folders belong to each of them. The list of photos may
-// be behind, so one photo of each has to pass the rule for photos.
-func (search *search) countFolders(ctx context.Context, folders string, argument any) ([]countedFolder, error) {
+// be behind, so one photo of each has to pass the rule for photos. A folder without
+// photos counts for somebody with rights there.
+func (search *search) countFolders(ctx context.Context, rights map[string]FolderRights, folders string, argument any) ([]countedFolder, error) {
 	rows, _ := search.transaction.Query(ctx, `
-		SELECT top.folder_id::text, top.path, top.source_binding_id::text, counted.photos, counted.example::text
+		SELECT top.folder_id::text, top.path, top.source_binding_id::text, counted.photos, COALESCE(counted.example::text, '')
 		FROM (
-			SELECT inside.top, count(*)::integer AS photos, any_value(photo.asset_id) AS example
-			FROM (`+folders+`) AS inside JOIN carlina.listed_photos AS photo ON photo.folder_id = inside.folder_id AND photo.trashed_at IS NULL
+			SELECT inside.top, count(photo.asset_id)::integer AS photos, any_value(photo.asset_id) AS example
+			FROM (`+folders+`) AS inside LEFT JOIN carlina.listed_photos AS photo ON photo.folder_id = inside.folder_id AND photo.trashed_at IS NULL
 			GROUP BY inside.top
 		) AS counted JOIN carlina.source_folders AS top ON top.folder_id = counted.top
-		ORDER BY lower(normalize(top.path, NFC)), top.folder_id`, argument)
+		WHERE counted.photos > 0 OR top.source_binding_id = ANY($2::uuid[]) AND top.absent_since IS NULL AND NOT top.in_trash
+		ORDER BY lower(normalize(top.path, NFC)), top.folder_id`, argument, slices.Collect(maps.Keys(rights)))
 	var counted []countedFolder
-	var examples []string
+	var examples, shownBy []string
 	var folder countedFolder
 	var path, example string
 	if _, err := pgx.ForEachRow(rows, []any{&folder.ID, &path, &folder.source, &folder.Photos, &example}, func() error {
 		folder.Name = folderName(path)
-		counted, examples = append(counted, folder), append(examples, example)
+		counted = append(counted, folder)
+		if example != "" {
+			examples = append(examples, example)
+		}
+		shownBy = append(shownBy, example)
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("count the photos of folders: %w", err)
@@ -174,7 +223,7 @@ func (search *search) countFolders(ctx context.Context, folders string, argument
 	}
 	found := counted[:0]
 	for index, folder := range counted {
-		if allowed[examples[index]] {
+		if shownBy[index] == "" || allowed[shownBy[index]] {
 			found = append(found, folder)
 		}
 	}

@@ -33,6 +33,14 @@ func (stub *stubChangeLog) Page(_ context.Context, actor changelog.Actor, before
 	}}}, stub.err
 }
 
+func (stub *stubChangeLog) Files(_ context.Context, actor changelog.Actor, before string) (changelist.Page, error) {
+	stub.asked, stub.before = actor, before
+	return changelist.Page{Changes: []changelist.Change{{
+		ID: authTestUUID(66), About: changelog.Folder, Change: json.RawMessage(`{"what":"created","name":"Beach"}`), Person: &changelist.Person{ID: "p", Name: "Ann"},
+		Undo: "possible", Sample: []photolist.Photo{},
+	}}}, stub.err
+}
+
 func (stub *stubChangeLog) Find(_ context.Context, actor changelog.Actor, id string) (changelog.Entry, error) {
 	stub.asked = actor
 	switch id {
@@ -44,6 +52,8 @@ func (stub *stubChangeLog) Find(_ context.Context, actor changelog.Actor, id str
 		return changelog.Entry{ID: "tag", About: changelog.Tag}, stub.err
 	case authTestUUID(65):
 		return changelog.Entry{ID: "step", About: changelog.Person}, stub.err
+	case authTestUUID(66):
+		return changelog.Entry{ID: "folder", About: changelog.Folder}, stub.err
 	case authTestUUID(64):
 		return changelog.Entry{ID: "setting", About: changelog.Setting, Undo: []changelog.Step{{Change: json.RawMessage(`{"of":"search_model","before":"old","after":"new"}`)}}}, stub.err
 	}
@@ -62,9 +72,11 @@ func TestTheLogOfPrograms(t *testing.T) {
 		status                int
 		answer, last          string
 	}{
-		"the list":             {"GET", "/api/v1/changes", "", nil, 200, `{"changes":[{"id":"` + authTestUUID(60) + `","at":"0001-01-01T00:00:00Z","program":{"id":"","name":""},"photos":3,"refused":0,"sample":[],"undo":"possible","about":"photos","change":{"add_tags":["t"]},"names":{"t":"Sea"}}]}`, ""},
+		"the list":             {"GET", "/api/v1/changes", "", nil, 200, `{"changes":[{"id":"` + authTestUUID(60) + `","at":"0001-01-01T00:00:00Z","program":null,"photos":3,"refused":0,"sample":[],"undo":"possible","about":"photos","change":{"add_tags":["t"]},"names":{"t":"Sea"}}]}`, ""},
 		"photos":               {"POST", photos, "{}", nil, 200, `{"changed":2,"unchanged":0,"refused":[],"refused_total":0,"pending":false}`, "take back photos in " + authTestUUID(1)},
 		"an album":             {"POST", album, "{}", nil, 200, `{"changed":0,"unchanged":0,"refused":[],"refused_total":0,"pending":false}`, `take back album with "PROGRAM"`},
+		"files":                {"GET", "/api/v1/changes?files=true", "", nil, 200, `"person":{"id":"p","name":"Ann"},`, ""},
+		"files or not":         {"GET", "/api/v1/changes?files=maybe", "", nil, 400, `"invalid_query"`, ""},
 		"a tag":                {"POST", "/api/v1/changes/" + authTestUUID(63) + undo, "{}", nil, 200, `{"changed":0,"unchanged":0,"refused":[],"refused_total":0,"pending":false}`, "tag"},
 		"somebody in photos":   {"POST", "/api/v1/changes/" + authTestUUID(65) + undo, "{}", nil, 200, `{"changed":0,"unchanged":0,"refused":[],"refused_total":0,"pending":false}`, "undo step with IS_PROGRAM"},
 		"somebody else":        {"POST", "/api/v1/changes/" + authTestUUID(62) + undo, "{}", nil, 404, `"not_found"`, ""},
