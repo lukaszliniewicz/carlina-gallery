@@ -197,6 +197,28 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 			t.Fatalf("after %s the file is %s at %s, %v", change, state, path, err)
 		}
 	}
+	// Somebody has moved it since Nextcloud was asked, and a scan has seen that. The upload
+	// is over all the same, and must not put the file back to where it was.
+	moveTo := func(path string) {
+		if _, err := pool.Exec(ctx, `UPDATE carlina.source_objects SET path = $2, name = 'Pond.jpg', etag = '"upload-v3"' WHERE source_binding_id = $1::uuid`,
+			target.SourceBindingID, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const moved = "/Photos/2026/Pond.jpg"
+	moveTo(moved)
+	linked, err := coordinator.ReconcileUploadedNextcloudObject(ctx, session, target, verified, "source-upload-test")
+	if err != nil || linked.SourceObjectID != first.SourceObjectID {
+		t.Fatalf("after a move: %+v, %v", linked, err)
+	}
+	var place, etag, chosen string
+	if err := pool.QueryRow(ctx, `
+		SELECT file.path, file.etag, decision.normalized_path FROM carlina.source_objects AS file
+		JOIN carlina.source_selection_decisions AS decision USING (source_object_id) WHERE source_object_id = $1::uuid`,
+		first.SourceObjectID).Scan(&place, &etag, &chosen); err != nil || place != moved || etag != `"upload-v3"` || chosen != "/2026/Pond.jpg" {
+		t.Fatalf("a moved file is at %s with %s, chosen as %s, %v", place, etag, chosen, err)
+	}
+	moveTo(target.FinalPath)
 	var objects int
 	if err := pool.QueryRow(ctx, `
 		SELECT count(*) FROM carlina.source_objects WHERE source_binding_id = $1::uuid`, target.SourceBindingID).Scan(&objects); err != nil || objects != 1 {
@@ -222,6 +244,21 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	}
 	if _, err := coordinator.ReconcileUploadedNextcloudObject(ctx, session, target, verified, "source-upload-test"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("policy-drift reconciliation error = %v", err)
+	}
+	policy, err = coordinator.CreateSelectionPolicy(ctx, session, grant.Grant.ID, CreateSelectionPolicyInput{Definition: SelectionDefinition{
+		Name: "Exclude another folder", DefaultAction: SelectionInclude, CaseMode: SelectionCaseSensitive,
+		Rules: []SelectionRule{{Action: SelectionExclude, Matcher: SelectionMatchExact, Pattern: "/2026/Pond.jpg"}},
+	}}, "source-upload-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.ActivateSelectionPolicy(ctx, session, grant.Grant.ID, policy.Policy.ID, "source-upload-test"); err != nil {
+		t.Fatal(err)
+	}
+	moveTo(moved)
+	// Trying again would not help, so Nextcloud's answer comes with the error.
+	if result, err := coordinator.ReconcileUploadedNextcloudObject(ctx, session, target, verified, "source-upload-test"); !errors.Is(err, ErrChanged) || !result.Publication.Valid() {
+		t.Fatalf("a file that was moved to where it is left out: %+v, %v", result, err)
 	}
 	if after := imports(); after != before {
 		t.Fatalf("a file that is left out now was imported: %d imports, %d before", after, before)

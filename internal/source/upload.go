@@ -221,16 +221,22 @@ func (repository *Repository) reconcileUploadedNextcloudObject(ctx context.Conte
 	if err != nil {
 		return UploadReconcileResult{}, err
 	}
-	objectID, known := existing.id, found && existing.state == "active" && existing.path == verified.path
-	if !known {
-		// A scan can have seen the file before it had its name.
+	// A scan can have seen the file before it had its name. But if it has another real name,
+	// somebody has moved it since Nextcloud was asked, and the scan knows more.
+	objectID, place := existing.id, currentTarget.FinalPath
+	known := found && existing.state == "active" && !reservedNextcloudUploadSegment(path.Base(existing.path))
+	if known {
+		place = existing.path
+	} else {
 		objectID, err = repository.upsertTargetedNextcloudUploadObject(ctx, transaction, authority, verified)
 		if err != nil {
 			return UploadReconcileResult{}, err
 		}
 	}
-	if err := repository.upsertTargetedNextcloudUploadSelectionDecision(ctx, transaction, authority, objectID,
-		currentTarget.FinalPath); err != nil {
+	if err := repository.upsertTargetedNextcloudUploadSelectionDecision(ctx, transaction, authority, objectID, place); err != nil {
+		if place != currentTarget.FinalPath && errors.Is(err, ErrConflict) {
+			return UploadReconcileResult{Publication: publication}, ErrChanged // It is in a folder that is left out.
+		}
 		return UploadReconcileResult{}, err
 	}
 	if err := photos.RefreshFiles(ctx, transaction, []string{objectID}); err != nil {
