@@ -112,7 +112,7 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 		}
 	})
 	mux.HandleFunc("PUT "+settingsPath, func(writer http.ResponseWriter, request *http.Request) {
-		actor, ok := previewAdministrator(writer, request, dependencies)
+		actor, ok := settingsAdministrator(writer, request, dependencies)
 		if !ok {
 			return
 		}
@@ -130,18 +130,18 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 		writePreviewChange(writer, request, dependencies, err)
 	})
 	mux.HandleFunc("POST "+settingsPath+"/retry", func(writer http.ResponseWriter, request *http.Request) {
-		if actor, ok := previewAdministrator(writer, request, dependencies); ok {
+		if actor, ok := settingsAdministrator(writer, request, dependencies); ok {
 			writePreviewChange(writer, request, dependencies, dependencies.PreviewSettings.RetryFailed(request.Context(), actor))
 		}
 	})
 	mux.HandleFunc("POST "+settingsPath+"/remake", func(writer http.ResponseWriter, request *http.Request) {
-		if actor, ok := previewAdministrator(writer, request, dependencies); ok {
+		if actor, ok := settingsAdministrator(writer, request, dependencies); ok {
 			writePreviewChange(writer, request, dependencies, dependencies.PreviewSettings.MakeAllAgain(request.Context(), actor))
 		}
 	})
 }
 
-func previewAdministrator(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) (settings.Actor, bool) {
+func settingsAdministrator(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) (settings.Actor, bool) {
 	noStore(writer)
 	session, ok := requireAdministrator(writer, request, dependencies)
 	if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {

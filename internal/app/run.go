@@ -23,6 +23,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
@@ -87,6 +88,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var databaseProbe readiness.DatabasePinger
 	var mapSettings api.MapSettings
 	var previewSettings api.PreviewSettings
+	var faceSettings api.FaceSettings
 	var identityService identity.Service
 	var firstAdministratorService api.FirstAdministratorService
 	var administrationService identity.AdministrationService
@@ -164,6 +166,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		galleryService = browserCatalog
 		previewRepository := previews.New(pool, jobRepository)
 		previewSettings = previewRepository
+		faceSettings = faces.New(pool, jobRepository, previewRepository)
 		analysisRepository, analysisErr := analysis.NewRepository(pool)
 		if analysisErr != nil {
 			return fmt.Errorf("prepare analysis repository: %w", analysisErr)
@@ -360,7 +363,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			DirectAnalysis: directAnalysisService,
 			Config:         cfg, Version: build.Version, Readiness: checker, MapSettings: mapSettings,
 			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService, TimeZones: timeZoneService, Photos: photoLists,
-			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, PreviewSettings: previewSettings, Logger: logger,
+			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, PreviewSettings: previewSettings, FaceSettings: faceSettings, Logger: logger,
 			Sources:       sourceService,
 			Gallery:       galleryService,
 			LibrarySearch: librarySearch,

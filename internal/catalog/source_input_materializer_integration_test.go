@@ -23,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
@@ -190,7 +191,7 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 	completed, err := repository.CompleteInspection(ctx, inspectionJob.CurrentLease(), inspectionTarget, media.Inspection{
 		Version: media.InspectionVersion, SourceWidth: config.Width, SourceHeight: config.Height,
 		Width: config.Width, Height: config.Height, Orientation: 1,
-	}, previews.Finished{})
+	}, previews.Finished{}, faces.Finished{})
 	if err != nil || completed.State != jobs.StateSucceeded {
 		t.Fatalf("CompleteInspection(source witness) = %+v, %v", completed, err)
 	}

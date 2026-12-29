@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
@@ -44,7 +45,7 @@ func TestWhereTheDateOfAPhotoComesFrom(t *testing.T) {
 			if _, err := prepared.repository.CompleteInspection(ctx, prepared.lease, target, media.Inspection{
 				Version: media.InspectionVersion, SourceWidth: 32, SourceHeight: 24, Width: 32, Height: 24, Orientation: 1,
 				CapturedLocal: test.clock, CapturedOffsetMinutes: test.offset,
-			}, previews.Finished{}); err != nil {
+			}, previews.Finished{}, faces.Finished{}); err != nil {
 				t.Fatal(err)
 			}
 			var shown string

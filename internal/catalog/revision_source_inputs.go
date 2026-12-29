@@ -38,8 +38,8 @@ const (
 	sourceInputPendingCode        = "media.input_pending"
 	sourceInputPendingMessage     = "temporary source input is pending"
 	revisionSourceInputRetryDelay = 2 * time.Second
-	// Preview jobs are woken when their original arrives, so hundreds of them
-	// can wait without asking every other second.
+	// Jobs for previews and faces are woken when their original arrives, so hundreds
+	// of them can wait without asking every other second.
 	previewSourceInputRetryDelay = time.Minute
 	revisionSourceInputPriority  = int16(70)
 )
@@ -118,7 +118,7 @@ func (repository *Repository) AcquireRevisionSourceInput(
 		return RevisionSourceInput{}, ErrNotFound
 	}
 	retryDelay := revisionSourceInputRetryDelay
-	if consumerJob.Kind == "media.preview" {
+	if consumerJob.Kind == "media.preview" || consumerJob.Kind == "media.faces" {
 		retryDelay = previewSourceInputRetryDelay
 	}
 	owned, err := currentMediaJobOwnsRevisionTx(ctx, transaction, consumerJob, target)
@@ -381,9 +381,9 @@ func wakeRevisionSourceInputConsumersTx(ctx context.Context, transaction pgx.Tx,
 			FROM carlina.asset_revisions AS revision
 			WHERE revision.revision_id = $1::uuid AND revision.library_id = $2::uuid
 			UNION
-			SELECT preview.job_id, 'media.preview'::text
+			SELECT waiting.job_id, waiting.kind
 			FROM carlina.asset_revisions AS revision
-			JOIN carlina.jobs AS preview ON preview.idempotency_key = 'preview:' || revision.asset_id
+			JOIN carlina.jobs AS waiting ON waiting.idempotency_key IN ('preview:' || revision.asset_id, 'faces:' || revision.asset_id)
 			WHERE revision.revision_id = $1::uuid AND revision.library_id = $2::uuid
 		), locked_jobs AS MATERIALIZED (
 			SELECT job.job_id
@@ -488,6 +488,8 @@ func currentMediaJobOwnsRevisionTx(
 	case "media.preview":
 		// A photo has one such job, and target is its current revision.
 		return target.State == "ready" && job.IdempotencyKey == "preview:"+target.AssetID, nil
+	case "media.faces":
+		return target.State == "ready" && job.IdempotencyKey == "faces:"+target.AssetID, nil
 	case "media.inspect":
 		query = `SELECT EXISTS (
 			SELECT 1 FROM carlina.asset_revisions AS revision

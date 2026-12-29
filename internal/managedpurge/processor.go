@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
@@ -421,6 +422,9 @@ func (p *Processor) complete(ctx context.Context, tx pgx.Tx, in purgeIntent) err
 		return err
 	}
 	if err := previews.Forget(ctx, tx, []string{in.asset}); err != nil {
+		return err
+	}
+	if err := faces.Forget(ctx, tx, []string{in.asset}); err != nil {
 		return err
 	}
 	if err := photos.Refresh(ctx, tx, []string{in.asset}); err != nil {

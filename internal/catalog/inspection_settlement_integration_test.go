@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
@@ -157,7 +158,7 @@ func TestCompleteInspectionChecksSourceAuthorityAfterWaitingPostgreSQL(t *testin
 			done := startPublicationOperation(t, ctx, func(action context.Context) error {
 				_, err := prepared.repository.CompleteInspection(action, prepared.lease, prepared.target, media.Inspection{
 					Version: media.InspectionVersion, SourceWidth: 32, SourceHeight: 24, Width: 32, Height: 24, Orientation: 1,
-				}, previews.Finished{})
+				}, previews.Finished{}, faces.Finished{})
 				if revoke {
 					if errors.Is(err, ErrSourceAuthorityLost) {
 						return nil

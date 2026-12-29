@@ -73,9 +73,9 @@ func TestDurableQueueAgainstPostgreSQL(t *testing.T) {
 			t.Fatalf("complete high inspection: %v", err)
 		}
 
-		background, found, err := repository.ClaimExcludingKind(ctx, claimQueue, "media.inspect", "worker-general")
+		background, found, err := repository.ClaimChoice(ctx, claimQueue, Choice{NotKinds: []string{"media.inspect"}}, "worker-general")
 		if err != nil || !found || background.Kind != "media.preview" || background.Priority != 1 {
-			t.Fatalf("ClaimExcludingKind(background) = %+v, %t, %v", background, found, err)
+			t.Fatalf("ClaimChoice(background) = %+v, %t, %v", background, found, err)
 		}
 		if _, err := repository.Complete(ctx, background.CurrentLease(), Completion{}); err != nil {
 			t.Fatalf("complete background: %v", err)
@@ -93,9 +93,6 @@ func TestDurableQueueAgainstPostgreSQL(t *testing.T) {
 		}
 		if _, _, err := repository.ClaimKind(ctx, claimQueue, "invalid kind", "worker-inspection"); err == nil {
 			t.Fatal("ClaimKind(invalid kind) error = nil")
-		}
-		if _, _, err := repository.ClaimExcludingKind(ctx, claimQueue, "invalid kind", "worker-general"); err == nil {
-			t.Fatal("ClaimExcludingKind(invalid kind) error = nil")
 		}
 	})
 

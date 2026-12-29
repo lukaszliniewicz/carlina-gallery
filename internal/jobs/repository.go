@@ -180,17 +180,6 @@ func (repository *Repository) ClaimKind(ctx context.Context, queue, kind, worker
 	return repository.claim(ctx, queue, Choice{Kinds: []string{kind}}, workerID)
 }
 
-// ClaimExcludingKind has Claim's exact priority, lease, and recovery semantics
-// while excluding one kind. It lets a worker give a reserved kind its own lane
-// without allowing that kind's global priority to starve the remaining work
-// classes.
-func (repository *Repository) ClaimExcludingKind(ctx context.Context, queue, excludedKind, workerID string) (Job, bool, error) {
-	if err := validateIdentifier("kind", excludedKind); err != nil {
-		return Job{}, false, err
-	}
-	return repository.claim(ctx, queue, Choice{NotKinds: []string{excludedKind}}, workerID)
-}
-
 // Choice narrows down which jobs of a queue a worker takes.
 type Choice struct {
 	Kinds    []string

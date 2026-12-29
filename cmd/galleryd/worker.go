@@ -16,6 +16,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/encryptionkey"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
@@ -263,6 +264,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	previewRepository := previews.New(pool, jobRepository)
 	worker, err := workers.NewMedia(
 		catalogRepository,
 		jobRepository,
@@ -272,7 +274,8 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 			WorkerID: strings.TrimSpace(*workerID), JobTimeout: *jobTimeout,
 			Logger:                newLogger(cfg.LogFormat, stderr),
 			MaximumConcurrentJobs: parallelImageJobs,
-			Previews:              previews.New(pool, jobRepository), PreviewRenderer: renderer,
+			Previews:              previewRepository, PreviewRenderer: renderer,
+			Faces: faces.New(pool, jobRepository, previewRepository), FaceFinder: renderer,
 			DeepZoomRenderer: renderer, MaximumTileBytes: maximumPreviewBytes,
 			MaximumDecodeBytes:     imageMemoryBytes,
 			MaximumSourcePixels:    maximumImagePixels,

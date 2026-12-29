@@ -73,6 +73,18 @@ func TestManagedPurgeHistoricalPlanContinuationPostgreSQL(t *testing.T) {
 		WHERE asset.asset_id = $1::uuid`, f.asset); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, `
+		WITH search AS (
+			INSERT INTO carlina.face_searches (revision_id, asset_id, library_id, detector)
+			SELECT current_revision_id, asset_id, library_id, 'test' FROM carlina.assets WHERE asset_id = $1::uuid
+			RETURNING revision_id, library_id
+		)
+		INSERT INTO carlina.faces (face_id, revision_id, x, y, width, height, landmarks, score, pixels, store_id,
+			cutout_x, cutout_y, cutout_width, cutout_height, byte_length, sha256)
+		SELECT gen_random_uuid(), revision_id, 0, 0, 1, 1, array_fill(0.5, ARRAY[10]), 0.9, 16, original_store_id, 0, 0, 1, 1, 100, repeat('a', 64)
+		FROM search JOIN carlina.libraries USING (library_id)`, f.asset); err != nil {
+		t.Fatal(err)
+	}
 	confirm, err := svc.CreateConfirmation(ctx, f.actor, ConfirmationInput{AssetID: f.asset, ExpectedRevisionID: f.revision, ExpectedLifecycleGeneration: 2, ExpectedPolicyGeneration: 0, ExpectedHoldGeneration: 0})
 	if err != nil {
 		t.Fatal(err)
@@ -127,9 +139,10 @@ func TestManagedPurgeHistoricalPlanContinuationPostgreSQL(t *testing.T) {
 			t.Fatalf("purged store object stat=%v", err)
 		}
 	}
-	var previews, files int
-	if err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM carlina.previews), (SELECT count(*) FROM carlina.preview_files_to_delete)`).Scan(&previews, &files); err != nil || previews != 0 || files != 2 {
-		t.Fatalf("after the purge %d previews are left and %d files are to be deleted, want 0 and 2: %v", previews, files, err)
+	var pictures, files int
+	if err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM carlina.previews) + (SELECT count(*) FROM carlina.faces) + (SELECT count(*) FROM carlina.face_searches),
+		(SELECT count(*) FROM carlina.preview_files_to_delete)`).Scan(&pictures, &files); err != nil || pictures != 0 || files != 3 {
+		t.Fatalf("after the purge %d previews and faces are left and %d files are to be deleted, want 0 and 3: %v", pictures, files, err)
 	}
 	if _, err = svc.Apply(ctx, f.actor, CommandInput{AssetID: f.asset, ConfirmationToken: confirm.Token, Acknowledgement: "PURGE", IdempotencyKey: "purge-history"}); err != nil {
 		t.Fatalf("exact replay=%v", err)

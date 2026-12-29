@@ -4,6 +4,10 @@ import "testing"
 
 func TestPreviewObjectKey(t *testing.T) {
 	key, err := PreviewObjectKey("3f2504e0-4f89-41d3-9a0c-0305e82c3301")
+	face, faceErr := FaceObjectKey("3f2504e0-4f89-41d3-9a0c-0305e82c3301")
+	if faceErr != nil || face != "faces/3f/3f2504e0-4f89-41d3-9a0c-0305e82c3301.jpg" {
+		t.Errorf("FaceObjectKey() = %q, %v", face, faceErr)
+	}
 	if err != nil || key != "previews/3f/3f2504e0-4f89-41d3-9a0c-0305e82c3301.jpg" {
 		t.Fatalf("preview key = %q, %v", key, err)
 	}

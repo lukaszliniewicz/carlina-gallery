@@ -76,9 +76,11 @@ type File struct {
 
 // Find returns the picture of a revision in one size, or ErrNotFound. The caller
 // has made sure that the photo may be read.
-func Find(ctx context.Context, transaction pgx.Tx, revisionID string, size media.PreviewSize) (File, error) {
+func Find(ctx context.Context, database interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, revisionID string, size media.PreviewSize) (File, error) {
 	var file File
-	err := transaction.QueryRow(ctx, `
+	err := database.QueryRow(ctx, `
 		SELECT preview.preview_id::text, preview.width, preview.height,
 			store.backend_key, `+fileKey+`, preview.sha256, preview.byte_length
 		FROM carlina.previews AS preview
@@ -145,7 +147,7 @@ func (repository *Repository) MissingFile(ctx context.Context, previewID string)
 		if _, err := request(ctx, transaction, []string{assetID}, jobPayload{Large: size == media.PreviewLarge}, PriorityOpen, true); err != nil {
 			return err
 		}
-		return remove(ctx, transaction, `preview_id = $1::uuid`, previewID)
+		return files.Remove(ctx, transaction, `preview_id = $1::uuid`, previewID)
 	})
 	if err != nil {
 		return fmt.Errorf("replace missing preview file: %w", err)
@@ -156,14 +158,10 @@ func (repository *Repository) MissingFile(ctx context.Context, previewID string)
 // Forget removes the previews of photos that are about to be purged. The
 // caller holds the locks on the photos.
 func Forget(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
-	// A job that is still in the queue finds no photo and ends. One that failed
-	// would wait for a second chance for ever.
-	if _, err := transaction.Exec(ctx, `
-		UPDATE carlina.jobs SET idempotency_key = NULL
-		WHERE state = 'dead' AND idempotency_key IN (SELECT 'preview:' || asset_id FROM unnest($1::uuid[]) AS asset_id)`, assetIDs); err != nil {
+	if err := backlog.Forget(ctx, transaction, assetIDs); err != nil {
 		return fmt.Errorf("forget failed previews: %w", err)
 	}
-	if err := remove(ctx, transaction, `asset_id = ANY($1::uuid[])`, assetIDs); err != nil {
+	if err := files.Remove(ctx, transaction, `asset_id = ANY($1::uuid[])`, assetIDs); err != nil {
 		return fmt.Errorf("forget previews: %w", err)
 	}
 	return nil

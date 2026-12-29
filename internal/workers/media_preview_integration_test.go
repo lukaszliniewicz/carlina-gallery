@@ -576,7 +576,7 @@ func TestCrashBeforePublishingLeavesNoFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The worker ends here: the files are written and nothing is published.
-	if _, _, err := f.worker.renderPreviews(t.Context(), job.CurrentLease(), work); err != nil {
+	if _, err := f.worker.makePictures(t.Context(), f.store, work, media.Original{Reader: strings.NewReader("")}); err != nil {
 		t.Fatal(err)
 	}
 	f.passTime(t, "23 hours")
