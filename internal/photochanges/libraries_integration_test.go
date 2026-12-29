@@ -18,6 +18,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/descriptions"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
@@ -285,4 +286,111 @@ func TestTagsOfOneNameAreOneTag(t *testing.T) {
 	other := f.AddPhoto(t, testsupport.Original{Name: "other.jpg"}).AssetID
 	f.apply(f.owner, `{"add_tags":["`+keyword+`"]}`, other)
 	is(other, "[{"+tag+" Sea person}]")
+}
+
+// Whether a tag of a model counts depends on what is above it, if somebody has taken
+// that away from the photo. A model describes the photo while the tag moves there or
+// away from there. Whoever comes second has to see what the first one has done. If the
+// photo had the tag before, both write about it, and must not wait for each other.
+func TestATagMovesWhileAModelDescribesThePhoto(t *testing.T) {
+	for _, order := range []struct {
+		first string
+		known bool
+	}{{"model", false}, {"model", true}, {"move", false}, {"move", true}} {
+		t.Run(fmt.Sprintf("%s first, known %t", order.first, order.known), func(t *testing.T) {
+			f := open(t)
+			list, err := tags.NewRepository(f.pool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			change := func(input tags.TaxonomyInput) error {
+				status, err := list.TaxonomyStatus(t.Context(), tags.Actor(f.owner), f.LibraryID)
+				if err != nil {
+					return err
+				}
+				input.LibraryID, input.ExpectedGeneration, input.IdempotencyKey = f.LibraryID, status.Generation, fmt.Sprint(status.Generation)
+				_, err = list.ApplyTaxonomy(t.Context(), tags.Actor(f.owner), input)
+				return err
+			}
+			group := f.query(`SELECT node_id::text FROM carlina.active_tags WHERE label = 'Animals'`)
+			tag := func(name, above string) string {
+				t.Helper()
+				if err := change(tags.TaxonomyInput{Operation: tags.TaxonomyCreate, ParentNodeID: above, Label: name}); err != nil {
+					t.Fatal(err)
+				}
+				return f.query(`SELECT node_id::text FROM carlina.active_tags WHERE label = $1`, name)
+			}
+			birds := tag("Birds", group)
+			from, to, want := group, birds, "Cats ai"
+			if order.first == "move" {
+				from, to, want = birds, group, "Cats ai, Owls ai"
+			}
+			owls, cats := tag("Owls", from), tag("Cats", group)
+
+			photo := f.AddPhoto(t, testsupport.Original{Name: "a.jpg"})
+			describe := func(tx pgx.Tx, seen ...string) error {
+				photos, err := photochanges.Lock(t.Context(), tx, f.owner, false, []string{photo.AssetID})
+				if err != nil || len(photos) != 1 {
+					return fmt.Errorf("%d photos are locked: %w", len(photos), err)
+				}
+				return descriptions.Store(t.Context(), tx, []descriptions.Result{
+					{PhotoID: photo.AssetID, Version: photo.RevisionID, Model: "example", Detail: descriptions.Tags, Tags: seen}})
+			}
+			before := []string{birds}
+			if order.known {
+				before = append(before, owls)
+			}
+			if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { return describe(tx, before...) }); err != nil {
+				t.Fatal(err)
+			}
+			f.apply(f.owner, `{"remove_tags":["Birds"]}`, photo.AssetID)
+
+			moved, described := make(chan error, 1), make(chan error, 1)
+			move := func() {
+				moved <- change(tags.TaxonomyInput{Operation: tags.TaxonomyMove, NodeID: owls, ParentNodeID: to})
+			}
+			// settled waits until so many of them wait for others, or have done all they can.
+			settled := func(want string) {
+				for range 50 {
+					if f.query(`SELECT count(*)::text FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == want {
+						return
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}
+			holder, err := f.pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(t.Context()) //nolint:errcheck
+			if order.first == "model" {
+				if err := describe(holder, birds, owls, cats); err != nil {
+					t.Fatal(err)
+				}
+				described <- nil
+				go move()
+				settled("1")
+			} else {
+				if _, err := holder.Exec(t.Context(), `LOCK TABLE carlina.photo_tags IN SHARE MODE`); err != nil {
+					t.Fatal(err)
+				}
+				go move()
+				settled("1")
+				go func() {
+					described <- pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { return describe(tx, birds, owls, cats) })
+				}()
+				settled("2")
+			}
+			if err := holder.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(<-moved, <-described); err != nil {
+				t.Fatal(err)
+			}
+			if left := f.query(`SELECT string_agg(label || ' ' || origin, ', ' ORDER BY label) FROM carlina.photo_tags JOIN carlina.active_tags ON node_id = tag_id`); left != want {
+				t.Errorf("the photo has %s, want %s", left, want)
+			}
+			testsupport.CheckPhotoTags(t, f.pool)
+		})
+	}
 }

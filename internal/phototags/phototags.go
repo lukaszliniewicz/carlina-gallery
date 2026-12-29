@@ -28,6 +28,15 @@ const NamesSQL = `(
 // the sources calls it in the same transaction, and after another version of a
 // file has become the current one. It writes only what is different.
 func Refresh(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
+	// If somebody has taken a tag away from a photo, it matters what is below that tag.
+	// The tags of its library stay where they are until the end of the transaction.
+	if _, err := transaction.Exec(ctx, `
+		SELECT FROM carlina.taxonomy_states WHERE library_id IN (
+			SELECT asset.library_id FROM carlina.photo_corrections AS said JOIN carlina.assets AS asset USING (asset_id)
+			WHERE said.asset_id = ANY($1::uuid[]) AND said.hidden_tags <> '{}')
+		ORDER BY library_id FOR SHARE`, assetIDs); err != nil {
+		return fmt.Errorf("hold the tags of a library: %w", err)
+	}
 	if _, err := transaction.Exec(ctx, `
 		WITH now AS MATERIALIZED (
 			SELECT asset_id, tag_id, origin FROM carlina.photo_tags_now WHERE asset_id = ANY($1::uuid[])

@@ -93,7 +93,10 @@ func (repository *Repository) ApplyTaxonomy(ctx context.Context, actor Actor, in
 
 func (repository *Repository) applyTaxonomyOnce(ctx context.Context, actor Actor, input TaxonomyInput, digest string) (TaxonomyStatus, error) {
 	var status TaxonomyStatus
-	tx, err := repository.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	// The lock of the state lets one command after another through. What is read after it
+	// has to be the present, also what has been said about photos while it waited. With
+	// the snapshot of a serializable transaction it would be what was there before.
+	tx, err := repository.pool.Begin(ctx)
 	if err != nil {
 		return TaxonomyStatus{}, fmt.Errorf("begin taxonomy command: %w", err)
 	}
