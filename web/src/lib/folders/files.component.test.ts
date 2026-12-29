@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/svelte';
+import { cleanup, render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
@@ -114,6 +114,71 @@ describe('managing folders', () => {
     expect(message.text).toBe('“Hel” is in the trash');
     // The page would say that the folder is gone, until the next one opens.
     expect(server.calls('GET /api/v1/folders/h')).toHaveLength(1);
+  });
+
+  it('stays in the parent folder if a folder does not come back from the trash', async () => {
+    server.on('POST /api/v1/folders/h/trash', () => status(409, { photos: 3, other_files: 0, folders: 1, error: { code: 'not_confirmed', message: '' } }));
+    const { person, dialog } = await choose('h', 'Move to the trash');
+    await dialog.findByText(/^With it go 3 photos/);
+    server.on('POST /api/v1/folders/h/trash', { change: 'c4', photos: 3, other_files: 0 });
+    await person.click(dialog.getByRole('button', { name: 'Move to the trash' }));
+    await vi.waitFor(() => expect(message.text).toBe('“Hel” is in the trash'));
+    server.on('POST /api/v1/changes/c4/undo', () => status(409, { error: { code: 'name_taken', message: '' } }));
+    message.actions[0].run();
+    await vi.waitFor(() => expect(message.text).toBe('There is already something with this name.'));
+    expect(goto.mock.calls).toEqual([['/folders/a']]);
+  });
+
+  it('leaves the page and the next dialog alone if somebody has closed the one of a change', async () => {
+    for (const [action, dialogName] of [['Rename', 'Rename “Hel”'], ['New folder', 'New folder in “Hel”']]) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      server.on('PATCH /api/v1/folders/h', async () => { await promise; return { folder: 'h', change: 'c5' }; });
+      server.on('POST /api/v1/folders', async () => { await promise; return { folder: 'n', change: 'c6' }; });
+      const { person, dialog } = await choose('h', action);
+      const name = dialog.getByRole('textbox', { name: 'Name' });
+      await person.clear(name);
+      await person.type(name, 'Evening');
+      await person.click(dialog.getByRole('button', { name: action === 'Rename' ? 'Rename' : 'Create' }));
+      await person.click(dialog.getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByRole('dialog', { name: dialogName })).toBeNull();
+      await person.click(screen.getByRole('button', { name: 'Move', hidden: true }));
+      const asked = server.calls('GET /api/v1/folders/h').length;
+      resolve();
+      await vi.waitFor(() => expect(message.text).toMatch(/Evening”/));
+      expect(screen.getByRole('dialog', { name: 'Move “Hel”' })).toBeTruthy();
+      expect(goto).not.toHaveBeenCalled();
+      expect(server.calls('GET /api/v1/folders/h').length).toBeGreaterThan(asked);
+      cleanup();
+      message.close();
+    }
+  });
+
+  it('says what has gone wrong after somebody has closed the dialog', async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    server.on('PATCH /api/v1/folders/h', async () => { await promise; return status(409, { error: { code: 'name_taken', message: '' } }); });
+    const { person, dialog } = await choose('h', 'Rename');
+    await person.type(dialog.getByRole('textbox', { name: 'Name' }), ' 2');
+    await person.click(dialog.getByRole('button', { name: 'Rename' }));
+    await person.click(dialog.getByRole('button', { name: 'Cancel' }));
+    resolve();
+    await vi.waitFor(() => expect(message.text).toBe('There is already something with this name.'));
+  });
+
+  it('stays in a folder that somebody has opened while a new one was made', async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    server.on('POST /api/v1/folders', async () => { await promise; return { folder: 'n', change: 'c7' }; });
+    server.on('GET /api/v1/folders/n', { ...older, id: 'n', name: 'Evening', path: [top], photos: 0 });
+    const { person, dialog } = await choose('h', 'Move');
+    await dialog.findByRole('button', { name: 'Move to “Photos”' });
+    await person.click(dialog.getByRole('button', { name: 'New folder' }));
+    await person.type(dialog.getByRole('textbox', { name: /^New folder/ }), 'Evening');
+    await person.click(dialog.getByRole('button', { name: 'Create' }));
+    await person.click(dialog.getByRole('button', { name: 'Older' }));
+    await dialog.findByRole('button', { name: 'Move to “Older”' });
+    resolve();
+    await new Promise((done) => setTimeout(done, 20));
+    expect(server.calls('GET /api/v1/folders/n')).toHaveLength(0);
+    expect(dialog.getByRole('button', { name: 'Move to “Older”' })).toBeTruthy();
   });
 
   it('leaves the chosen folder where it is', async () => {
