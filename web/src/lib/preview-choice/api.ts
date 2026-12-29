@@ -7,8 +7,11 @@ export type Format = (typeof formats)[number];
 
 export type Choice = { format: Format; quality: Quality; large_in_advance: boolean };
 
-/** What a choice means for this gallery on this computer. The first opening is the one for which the preview has to be made. */
-export type Meaning = Choice & { bytes: number; seconds: number; opens_ms: number; first_opens_ms: number };
+/**
+ * What a choice means for this gallery on this computer. `more_bytes` is what it takes in addition to the previews that are
+ * there. The first opening is the one for which the preview has to be made.
+ */
+export type Meaning = Choice & { bytes: number; more_bytes: number; seconds: number; opens_ms: number; first_opens_ms: number };
 
 /** `photos` counts those on their way as well, `ready` those that have their previews. */
 export type Meanings = { photos: number; ready: number; measured: boolean; free_bytes: number; choices: Meaning[] };

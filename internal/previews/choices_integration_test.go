@@ -59,6 +59,7 @@ func TestWhatTheChoicesMeanForAGallery(t *testing.T) {
 	}
 	about("two sizes", jpeg.Bytes, 100*138e3)
 	about("three sizes as JPEG XL", large.Bytes, 100*872e3)
+	about("the space that three sizes still need", large.MoreBytes, 100*872e3)
 	about("the time for two sizes", jpeg.Seconds, 100*newSeconds/gain(4, false))
 	about("the time for three sizes as JPEG XL", large.Seconds, 100*(newSeconds+largeSeconds+jxlSeconds+jxlLargeSeconds)/gain(4, false))
 
@@ -76,6 +77,21 @@ func TestWhatTheChoicesMeanForAGallery(t *testing.T) {
 	small := blend(enoughPhotos, 0.5, 1)
 	medium := blend(enoughPhotos, 0.5, small)
 	about("two sizes of photos with few details", choice(media.PreviewJPEG, media.QualityBalanced, false).Bytes, (enoughPhotos+1)*(47e3*small+91e3*medium))
+	// Large ones that somebody has opened stay, and only a choice with large ones replaces them.
+	f.AddPreview(t, photos[0], "large")
+	f.exec(t, `UPDATE carlina.previews SET byte_length = 5000000 WHERE size = 'large'`)
+	read(1)
+	for _, inAdvance := range []bool{false, true} {
+		same, there := choice(media.PreviewJPEG, media.QualityBalanced, inAdvance), enoughPhotos*69e3
+		if inAdvance {
+			there += 5e6
+		}
+		about("the space that is still needed", same.MoreBytes, float64(same.Bytes)-there)
+	}
+	if smaller := choice(media.PreviewJXL, media.QualityCompact, false); smaller.MoreBytes != 0 {
+		t.Errorf("smaller previews need %d more bytes", smaller.MoreBytes)
+	}
+	f.exec(t, `DELETE FROM carlina.previews WHERE size = 'large'`)
 	if !choices.Measured || choices.Ready != enoughPhotos || choices.Photos != enoughPhotos+1 {
 		t.Errorf("%d of %d photos are ready, measured %t", choices.Ready, choices.Photos, choices.Measured)
 	}
