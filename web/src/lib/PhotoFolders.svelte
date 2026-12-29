@@ -118,7 +118,8 @@
     startAgain(path);
     if (wanted) rules = rulesFrom(everything);
     await tick();
-    form?.querySelector<HTMLElement>(wanted ? '.tree input' : '.everything button')?.focus();
+    // The list of folders is still on its way, but the way up to all of them is there.
+    form?.querySelector<HTMLElement>(wanted ? '.tree input' : '.walk button')?.focus();
   }
 
   async function add(event: SubmitEvent) {
