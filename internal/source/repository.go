@@ -244,7 +244,7 @@ func (repository *Repository) createLocalBinding(ctx context.Context, session id
 		SELECT source_binding_id::text, local_root_path
 		FROM carlina.source_bindings
 		WHERE library_id = $1::uuid AND kind = 'local_readonly' AND root_reference = $2 AND state = 'active'
-		FOR UPDATE`, input.LibraryID, input.RootID)
+		ORDER BY source_binding_id FOR UPDATE`, input.LibraryID, input.RootID)
 	var bindingID, otherID, otherPath string
 	overlaps := false
 	if _, err := pgx.ForEachRow(rows, []any{&otherID, &otherPath}, func() error {
