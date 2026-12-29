@@ -424,7 +424,39 @@ func (repository *Repository) Undo(ctx context.Context, actor changelog.Actor, i
 	return failed("take back a change of people", err)
 }
 
+// maySeeAgain makes sure that whoever takes a step back still sees a photo of each person whom
+// it is about, and the photos with marks. Those in the trash count, too.
+func (step *step) maySeeAgain(ctx context.Context) error {
+	var hidden bool
+	if err := step.QueryRow(ctx, `
+		WITH back AS MATERIALIZED (
+			SELECT was.person AS person_id, face.asset_id
+			FROM jsonb_to_recordset($2::jsonb) AS was (id uuid, person uuid) JOIN carlina.person_faces AS face ON face.face_id = was.id
+		)
+		SELECT EXISTS (
+			SELECT FROM (SELECT unnest($1::uuid[]) AS id UNION SELECT person_id FROM back) AS person
+			CROSS JOIN LATERAL (
+				SELECT asset_id FROM carlina.person_faces WHERE person_id = person.id
+				UNION ALL SELECT asset_id FROM back WHERE person_id = person.id
+			) AS face
+			LEFT JOIN carlina.listed_photos AS photo ON photo.asset_id = face.asset_id AND photo.origin_id = ANY($3::uuid[])
+			GROUP BY person.id HAVING count(photo.asset_id) = 0
+		) OR EXISTS (
+			SELECT FROM unnest($4::uuid[]) AS marked (asset_id)
+			WHERE NOT EXISTS (SELECT FROM carlina.listed_photos AS photo WHERE photo.asset_id = marked.asset_id AND photo.origin_id = ANY($3::uuid[])))`,
+		step.people(), step.before.Faces, step.origins, step.assets()).Scan(&hidden); err != nil {
+		return err
+	}
+	if hidden {
+		return photolist.ErrNotFound
+	}
+	return nil
+}
+
 func (step *step) undo(ctx context.Context) error {
+	if err := step.maySeeAgain(ctx); err != nil {
+		return err
+	}
 	changed := slices.DeleteFunc(slices.Clone(step.before.People), func(person person) bool { return person.Gone })
 	if _, err := step.Exec(ctx, `SELECT FROM carlina.person_faces WHERE face_id = ANY($1::uuid[]) ORDER BY face_id FOR UPDATE`, step.faces()); err != nil {
 		return err

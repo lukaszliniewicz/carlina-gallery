@@ -556,6 +556,35 @@ func TestAGroupWithAChosenFaceStays(t *testing.T) {
 	g.expect(t, "a1 a2 a3")
 }
 
+// Somebody can lose access to photos after they have said who is in them.
+func TestNobodyTakesBackWhatTheyDoNotSeeAnyMore(t *testing.T) {
+	g := newGallery(t)
+	one, other := g.two(t)
+	hide := true
+	hidden, err := g.Change(t.Context(), g.by(t, g.UserID), other, Change{Hidden: &hide})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken, err := g.Check(t.Context(), g.by(t, g.UserID), one, Faces{AreNot: g.faces("a4")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := g.everything(t)
+	if _, err := g.pool.Exec(t.Context(), `UPDATE carlina.listed_photos SET origin_id = gen_random_uuid() WHERE asset_id <> $1::uuid`, g.photoOf(t, "a4").AssetID); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), hidden); !errors.Is(err, photolist.ErrNotFound) || g.everything(t) != before {
+		t.Errorf("about somebody whom they do not see: %v", err)
+	}
+	// This photo is still theirs, and with it they see the person again.
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), taken); err != nil {
+		t.Errorf("about a photo that they see: %v", err)
+	}
+	if _, err := photos.Repair(t.Context(), g.pool); err != nil { // Every test has to leave the list right.
+		t.Fatal(err)
+	}
+}
+
 // Two people open the same page. One takes a face away, and the other one says a
 // moment later that all of them are Anna.
 func TestTwoPeopleCheckTheSameFaces(t *testing.T) {
