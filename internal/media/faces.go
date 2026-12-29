@@ -35,6 +35,11 @@ const (
 	cutOutMargin = 0.5
 )
 
+// CertainFace is the score from which a find counts as a face: in groups, for
+// people and in every number. It can change at any time, because the others are
+// stored as well.
+const CertainFace = 0.75
+
 // Box is a part of a photo. Its numbers are fractions of the width and height of
 // the upright photo.
 type Box struct{ X, Y, Width, Height float64 }

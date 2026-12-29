@@ -17,8 +17,10 @@ type Tools struct {
 	LibRaw     string
 	Pictures   string
 	Faces      string
-	// FaceModel is the file with the model that finds faces.
-	FaceModel string
+	// FaceModel is the file with the model that finds faces, and SFaceModel the one
+	// that tells them apart.
+	FaceModel  string
+	SFaceModel string
 	// ICCProfile is the sRGB profile to use. When it is empty, the profile of the
 	// system is used.
 	ICCProfile string

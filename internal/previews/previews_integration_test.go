@@ -502,7 +502,7 @@ func TestFailedPhotoWaitsForASecondChance(t *testing.T) {
 func TestRequestEndsTheWaitForARetry(t *testing.T) {
 	f := newFixture(t)
 	photo := f.photo(t)
-	f.request(t, photo, false, priorityRest)
+	f.request(t, photo, false, PriorityRest)
 	if job, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.preview_encode", Retryable: true}); err != nil || job.State != jobs.StateQueued {
 		t.Fatalf("job = %+v, %v", job, err)
 	}
@@ -637,7 +637,7 @@ func TestSettingsHideNothing(t *testing.T) {
 	if _, err := f.previews.Authorize(t.Context(), f.UserID, before[media.PreviewLarge]); err != nil {
 		t.Fatal(err)
 	}
-	f.request(t, photo, false, priorityRest)
+	f.request(t, photo, false, PriorityRest)
 	if _, work := f.load(t); len(work.Sizes) != 3 {
 		t.Fatalf("pictures of the old round to make again: %v", work.Sizes)
 	}

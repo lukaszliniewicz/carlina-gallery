@@ -42,7 +42,7 @@ type previewUpkeep struct {
 func (worker *MediaWorker) MaintainPreviews(ctx context.Context) error {
 	now := time.Now()
 	var topUpErr, cleanUpErr error
-	if now.After(worker.upkeep.topUp) {
+	if worker.advanced.Swap(false) || now.After(worker.upkeep.topUp) {
 		worker.upkeep.topUp = now.Add(30 * time.Second)
 		var complete bool
 		if complete, topUpErr = worker.options.Previews.TopUp(ctx); topUpErr == nil && worker.options.Faces != nil {
@@ -119,6 +119,10 @@ func (worker *MediaWorker) processPictures(
 	}
 	if err != nil {
 		return fmt.Errorf("end %s job: %w", job.Kind, err)
+	}
+	// A job that waits or was cancelled would lead to the same photos again.
+	if ended.Priority <= previews.PriorityRest && (ended.State == jobs.StateSucceeded || ended.State == jobs.StateDead) {
+		worker.advanced.Store(true)
 	}
 	if ended.State == jobs.StateSucceeded {
 		summary.Succeeded++

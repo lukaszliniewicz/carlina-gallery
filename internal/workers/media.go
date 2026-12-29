@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
@@ -92,6 +93,9 @@ type MediaWorker struct {
 	genericFailure func(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
 	options        MediaOptions
 	upkeep         previewUpkeep
+	// advanced says that a job for the rest of the library is done, so there may be
+	// more to do.
+	advanced atomic.Bool
 }
 
 // NewMedia validates the worker's bounded dependencies.
@@ -438,7 +442,7 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 	case previews.JobKind:
 		return worker.processPictures(jobContext, job, summary, worker.makePreviews)
 	case faces.JobKind:
-		return worker.processPictures(jobContext, job, summary, worker.searchPhoto)
+		return worker.processPictures(jobContext, job, summary, worker.useFaces)
 	case mediaDeepZoomPyramidJobKind:
 		return worker.processDeepZoomPyramid(jobContext, job, summary)
 	case mediaDeepZoomReclaimJobKind:
