@@ -1,6 +1,6 @@
 <script lang="ts">
   import FolderChoice from './FolderChoice.svelte';
-  import { describeSource, moment, photos, whatIsSkipped, whyFailed, whyUnavailable } from './source-status';
+  import { describeSource, momentOf } from './source-status';
   import { listFailedPhotos, removeSource, retryFailedPhotos, scanSource, type FailedPhoto, type SourceBinding, type SourcePermissions } from './sources';
   import { t } from './text';
   import Dialog from './ui/Dialog.svelte';
@@ -30,9 +30,9 @@
   const activity = $derived.by(() => {
     if (status.checking) {
       const left = status.checking.folders_left;
-      return left > 1 ? `Looking for new photos, ${left.toLocaleString('en-GB')} folders to go` : 'Looking for new photos';
+      return left > 1 ? t.sources.lookingLeft(left) : t.sources.looking;
     }
-    return status.checked_at ? `Last looked through ${moment(status.checked_at)}` : 'Carlina looks through it in a moment';
+    return status.checked_at ? t.sources.looked(momentOf(status.checked_at)) : t.sources.looksSoon;
   });
 
   async function run(failure: string, action: () => Promise<void>) {
@@ -48,13 +48,13 @@
     }
   }
 
-  const look = () => run('Carlina cannot look through the folder at the moment.', async () => {
+  const look = () => run(t.sources.lookProblem, async () => {
     await scanSource(source.id, csrfToken);
     asked = true;
     onchanged();
   });
 
-  const retry = () => run('The photos could not be tried again. Wait a moment and repeat it.', async () => {
+  const retry = () => run(t.sources.retryProblem, async () => {
     await retryFailedPhotos(source.id, csrfToken);
     failed = null;
     onchanged();
@@ -65,14 +65,14 @@
       failed = null;
       return;
     }
-    void run('The list could not be loaded. Try again.', async () => {
+    void run(t.sources.failedProblem, async () => {
       failed = (await listFailedPhotos(source.id)).failed;
     });
   }
 
   function remove() {
     removing = false;
-    void run('The folder could not be removed.', async () => {
+    void run(t.sources.removeProblem, async () => {
       await removeSource(source.id, csrfToken);
       onremoved();
     });
@@ -83,27 +83,27 @@
   <header>
     <div>
       <h2 id={`${id}-name`}>{folder.name}</h2>
-      <p>{folder.place}{severalLibraries ? `, for ${source.library_name}` : ''}</p>
+      <p>{severalLibraries ? t.sources.placeFor(folder.place, source.library_name) : folder.place}</p>
     </div>
     <div class="actions">
-      {#if permissions.canScan}<button class="secondary-action" type="button" onclick={look} disabled={busy || status.checking !== undefined}>Look now</button>{/if}
-      {#if permissions.canRevoke}<button class="quiet-action" type="button" onclick={() => (removing = true)} disabled={busy}>Remove</button>{/if}
+      {#if permissions.canScan}<button class="secondary-action" type="button" onclick={look} disabled={busy || status.checking !== undefined}>{t.sources.look}</button>{/if}
+      {#if permissions.canRevoke}<button class="quiet-action" type="button" onclick={() => (removing = true)} disabled={busy}>{t.sources.remove}</button>{/if}
     </div>
   </header>
 
   {#if status.unavailable}
     <div class="notice" role="status">
-      <strong>Not available since {moment(status.unavailable.since).replace(/^on /, '')}</strong>
-      <p>{whyUnavailable(status.unavailable.reason)} The photos that are already here stay visible.{#if asked} Carlina tries it again now.{/if}</p>
+      <strong>{t.sources.unavailableSince(momentOf(status.unavailable.since))}</strong>
+      <p>{t.sources.unavailable[status.unavailable.reason] ?? t.sources.unavailableOther} {t.sources.photosStay} {asked ? t.sources.triesNow : ''}</p>
     </div>
   {/if}
 
   <p class="numbers">
-    <strong>{photos(status.photos)}</strong>
-    {#if status.waiting}<span>{status.waiting.toLocaleString('en-GB')} on the way</span>{/if}
+    <strong>{t.sources.photos(status.photos)}</strong>
+    {#if status.waiting}<span>{t.sources.waiting(status.waiting)}</span>{/if}
     {#if status.failed && source.yours}
-      <button class="text-action" type="button" onclick={toggleFailed} aria-expanded={failed !== null} disabled={busy}>{status.failed.toLocaleString('en-GB')} could not be read</button>
-    {:else if status.failed}<span>{status.failed.toLocaleString('en-GB')} could not be read</span>{/if}
+      <button class="text-action" type="button" onclick={toggleFailed} aria-expanded={failed !== null} disabled={busy}>{t.sources.failed(status.failed)}</button>
+    {:else if status.failed}<span>{t.sources.failed(status.failed)}</span>{/if}
   </p>
   {#if !status.unavailable}<p>{activity}</p>{/if}
   {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
@@ -111,24 +111,27 @@
   {#if failed}
     <div class="failed">
       {#if failed.length === 0}
-        <p>There are none left.</p>
+        <p>{t.sources.failedNone}</p>
       {:else}
         <ul>
-          {#each failed as photo (photo.id)}<li><strong>{photo.path}</strong> {whyFailed(photo.reason)}</li>{/each}
+          {#each failed as photo (photo.id)}<li><strong>{photo.path}</strong> {t.sources.failures[photo.reason] ?? t.sources.failureOther}</li>{/each}
         </ul>
-        {#if failed.length < status.failed}<p>These are the last {failed.length}.</p>{/if}
-        <button class="secondary-action" type="button" onclick={retry} disabled={busy}>Try them all again</button>
+        {#if failed.length < status.failed}<p>{t.sources.failedLast(failed.length)}</p>{/if}
+        <button class="secondary-action" type="button" onclick={retry} disabled={busy}>{t.sources.retry}</button>
       {/if}
     </div>
   {/if}
 
   {#if status.skipped?.length}
     <details>
-      <summary><Icon name="right" />What is left out</summary>
+      <summary><Icon name="right" />{t.sources.leftOut}</summary>
       <ul>
         {#each status.skipped as entry (entry.reason)}
           {@const examples = entry.examples.filter((name) => name !== '')}
-          <li>{whatIsSkipped(entry.reason, entry.count)}{#if examples.length}<small>{entry.count > examples.length ? 'For example ' : ''}{examples.join(', ')}</small>{/if}</li>
+          <li>
+            {(t.sources.skipped[entry.reason] ?? t.sources.skippedOther)(entry.count)}
+            {#if examples.length}<small>{t.sources.examples(examples.join(', '), entry.count <= examples.length)}</small>{/if}
+          </li>
         {/each}
       </ul>
     </details>
@@ -136,16 +139,16 @@
   {#if source.state !== 'revoked' && permissions.canManageSelection}
     <details bind:open={choosing}>
       <summary><Icon name="right" />{t.folderChoice.title}</summary>
-      {#if status.unavailable}<p>You can choose folders as soon as it is available again.</p>
+      {#if status.unavailable}<p>{t.sources.chooseLater}</p>
       {:else if choosing}<FolderChoice {source} name={folder.name} {csrfToken} {onchanged} />{/if}
     </details>
   {/if}
 </li>
 {#if removing}
-  <Dialog title="Remove {folder.name} from {source.library_name}?" onclose={() => (removing = false)}>
-    <p>Its photos disappear from the gallery, for everybody. The files stay as they are.</p>
+  <Dialog title={t.sources.removeQuestion(folder.name, source.library_name)} onclose={() => (removing = false)}>
+    <p>{t.sources.removeHelp}</p>
     <div class="actions">
-      <button class="danger-action" type="button" onclick={remove}>Remove</button>
+      <button class="danger-action" type="button" onclick={remove}>{t.sources.remove}</button>
       <button class="secondary-action" type="button" onclick={() => (removing = false)}>{t.common.cancel}</button>
     </div>
   </Dialog>

@@ -63,6 +63,16 @@ describe('my account', () => {
     expect(server.calls('GET /api/v1/account/devices')).toHaveLength(2);
   });
 
+  it('says when Nextcloud refuses the password of the gallery', async () => {
+    const account = {
+      id: 'nc', provider: 'nextcloud', server_url: 'https://cloud.example.com', external_subject: 'ada', login_name: 'ada', capabilities: {},
+      state: 'reauthorization_required', created_at: '2026-12-01T10:00:00Z', verified_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z'
+    };
+    fakeServer({ 'GET /api/v1/account/devices': { devices: [] }, 'GET /api/v1/connectors': { connectors: [account] } });
+    render(MyAccount, { auth: signedIn(), config: { nextcloud_linking_enabled: true } as PublicConfig });
+    expect(await screen.findByText(/does not accept the password of the gallery any more/)).toBeTruthy();
+  });
+
   it('changes the password', async () => {
     const { server, user } = show();
     await user.click(screen.getByRole('button', { name: 'Change password' }));

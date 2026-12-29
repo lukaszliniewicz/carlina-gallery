@@ -30,7 +30,13 @@
 <Bar title={t.pages.folders} search />
 <main>
   {#if problem}<p class="form-message error" role="alert">{t.common.loadProblem}</p>{/if}
-  {#if known && !known.length}<div class="none"><h2>{t.photos.none}</h2><p>{t.photos.noneHelp}</p></div>{/if}
+  {#if known && !known.length}
+    <div class="none">
+      <h2>{t.folders.none}</h2>
+      <p>{t.folders.noneHelp}</p>
+      {#if session.mayAddFolders()}<a class="primary-action" href="/settings/folders">{t.photos.addFolder}</a>{/if}
+    </div>
+  {/if}
   <FolderList {folders} />
 </main>
 
@@ -48,6 +54,10 @@
 
   .none p {
     color: var(--quiet);
+  }
+
+  .none a {
+    justify-self: start;
   }
 
   @media (max-width: 700px) {

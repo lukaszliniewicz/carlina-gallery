@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-
   import type { Membership } from './auth';
+  import { t } from './text';
   import { getTimeZone, setTimeZone, type LibraryTimeZone } from './time-zone';
 
   let { membership, csrfToken }: { membership: Membership; csrfToken: string } = $props();
@@ -17,7 +17,7 @@
       saved = await getTimeZone(membership.library_id);
       chosen = saved.time_zone;
     } catch {
-      errorMessage = 'The time zone could not be loaded. Try again shortly.';
+      errorMessage = t.timeZone.loadProblem;
     }
   });
 
@@ -29,9 +29,9 @@
     try {
       await setTimeZone(membership.library_id, chosen, csrfToken);
       saved.time_zone = chosen;
-      message = 'The time zone was changed.';
+      message = t.timeZone.saved;
     } catch {
-      errorMessage = 'The time zone could not be changed. Try again shortly.';
+      errorMessage = t.timeZone.problem;
     } finally {
       saving = false;
     }
@@ -39,20 +39,18 @@
 </script>
 
 <article class="settings-card" aria-labelledby={`time-zone-${membership.library_id}`}>
-  <h2 id={`time-zone-${membership.library_id}`}>Time zone of {membership.library_name}</h2>
-  <p class="settings-note">
-    Photos show the time that the camera's clock showed. Only photos whose date comes from the file itself need a time zone.
-  </p>
+  <h2 id={`time-zone-${membership.library_id}`}>{t.timeZone.title(membership.library_name)}</h2>
+  <p class="settings-note">{t.timeZone.help}</p>
   {#if saved}
     <form class="settings-form" onsubmit={save}>
       <div class="field">
-        <label for={`zone-${membership.library_id}`}>Time zone</label>
+        <label for={`zone-${membership.library_id}`}>{t.timeZone.label}</label>
         <select id={`zone-${membership.library_id}`} bind:value={chosen} disabled={saving}>
           {#each saved.choices as zone (zone)}<option value={zone}>{zone}</option>{/each}
         </select>
       </div>
       <div class="actions">
-        <button class="primary-action" type="submit" disabled={saving || chosen === saved.time_zone}>{saving ? 'Saving…' : 'Save'}</button>
+        <button class="primary-action" type="submit" disabled={saving || chosen === saved.time_zone}>{saving ? t.common.saving : t.common.save}</button>
       </div>
     </form>
   {/if}

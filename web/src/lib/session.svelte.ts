@@ -32,6 +32,11 @@ class Session {
       (!library || library_id === library) && role !== 'viewer' && location_precision === 'exact') ?? false;
   }
 
+  /** Whether this person can connect folders with photos. */
+  mayAddFolders() {
+    return Boolean(this.config?.source_management_enabled && this.current?.memberships.some(({ role }) => role !== 'viewer'));
+  }
+
   /** The page tries again by itself, and somebody can ask for that as well. */
   open() {
     return (this.opening ??= this.find().finally(() => (this.opening = undefined)));

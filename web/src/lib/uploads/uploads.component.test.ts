@@ -74,6 +74,18 @@ describe('uploads', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it('do not ask for ever for a file that the gallery does not know any more', async () => {
+    server.on('GET /api/v1/uploads/ready', status(503));
+    uploads.add(files('a.jpg'), { library }, limits);
+    await vi.advanceTimersByTimeAsync(60_000);
+    // More and more slowly
+    expect(server.calls('GET /api/v1/uploads/ready').length).toBeLessThan(12);
+    expect(uploads.all[0].state).toBe('reading');
+    server.on('GET /api/v1/uploads/ready', status(404));
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(uploads.all[0]).toMatchObject({ state: 'failed', problem: 'unknown' });
+  });
+
   it('stop when somebody says so, but not in the middle of a page change', async () => {
     send.mockImplementation((_file, _to, _key, signal) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason))));
     render(UploadPanel);

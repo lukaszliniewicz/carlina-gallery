@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { AuthenticatedSession, Membership } from './auth';
   import { settingsProblem, settingsRequest } from './settings-api';
+  import { t } from './text';
 
   /** The uploaded photos of a library have an empty `source_id`. */
   type Approval = { source_id: string; allowed: boolean; outdated: boolean; yours: boolean };
@@ -50,7 +51,7 @@
           if (before === changes && !left) show(current);
         }
       } catch {
-        if (!status) problem = 'The search settings could not be loaded. Reload the page to try again.';
+        if (!status) problem = t.searchSettings.loadProblem;
       }
       if (!left) timer = setTimeout(refresh, refreshAfter);
     }
@@ -66,9 +67,9 @@
   });
 
   function nameOf(source: Source) {
-    if (source.kind === 'local_readonly') return source.root_label || 'Folder on the server';
+    if (source.kind === 'local_readonly') return source.root_label || t.searchSettings.serverFolder;
     const folder = source.root_path?.split('/').filter(Boolean).at(-1);
-    return `${source.connector_display_name || 'Nextcloud'}, ${folder ? `folder ${folder}` : 'all files'}`;
+    return t.searchSettings.accountFolder(source.connector_display_name || 'Nextcloud', folder);
   }
 
   function show(current: Status) {
@@ -86,8 +87,8 @@
     } catch (error) {
       if (status) enabled = status.enabled;
       problem = settingsProblem(error, {
-        search_settings_forbidden: 'You cannot decide this. Your role in the library, or the folder, may have changed. Reload the page.',
-        search_model_changed: 'The gallery uses another model by now. Reload the page.'
+        search_settings_forbidden: t.searchSettings.forbidden,
+        search_model_changed: t.searchSettings.modelChanged
       }, failure);
       return false;
     } finally {
@@ -111,37 +112,32 @@
   async function allow(event: SubmitEvent, entry: Model) {
     event.preventDefault();
     const chosen = ticked(entry);
-    const saved = await change(`/models/${entry.space_id}`, 'PUT', 'The choice could not be saved. Try again.', {
+    const saved = await change(`/models/${entry.space_id}`, 'PUT', t.searchSettings.problem, {
       uploaded: chosen.includes(''),
       source_ids: chosen.filter((one) => one !== '')
     });
     if (saved) delete choices[entry.space_id];
   }
-
-  function photos(count: number, one: string, many: string) {
-    return count === 1 ? `One photo ${one}` : `${count.toLocaleString('en-GB')} photos ${many}`;
-  }
 </script>
 
 <article class="settings-card settings-form" aria-labelledby={`${id}-title`}>
-  <h2 id={`${id}-title`}>Search by meaning in {membership.library_name}</h2>
+  <h2 id={`${id}-title`}>{t.searchSettings.title(membership.library_name)}</h2>
 
   {#if status && !model}
-    <p>There is no model for search yet.</p>
+    <p>{t.searchSettings.noModel}</p>
     {#if auth.user.system_role === 'admin'}
-      <div class="actions"><a class="secondary-action" href="/settings/ai">Connect one</a></div>
+      <div class="actions"><a class="secondary-action" href="/settings/ai">{t.searchSettings.connect}</a></div>
     {/if}
   {:else}
     <fieldset disabled={!status || busy}>
       <label class="choice">
         <input
           type="checkbox" bind:checked={enabled}
-          onchange={() => change('', 'PUT', 'The choice could not be saved. Try again.', { enabled })}
+          onchange={() => change('', 'PUT', t.searchSettings.problem, { enabled })}
         />
         <span>
-          <strong>Find photos by what they show</strong>
-          <small>You can then search for “children on a beach”, without tags or names.
-            {model ? `${model.name} looks at every photo for this, and at new ones as they arrive.` : ''}</small>
+          <strong>{t.searchSettings.find}</strong>
+          <small>{t.searchSettings.findHelp} {model ? t.searchSettings.modelLooks(model.name) : ''}</small>
         </span>
       </label>
 
@@ -149,19 +145,19 @@
         {#if status.paused}
           <div class="progress" role="status">
             <p>
-              New photos are waiting, because the person who switched this on no longer manages the library.
-              <button class="text-action" type="button" onclick={() => change('', 'PUT', 'The search could not be switched on. Try again.', { enabled: true })}>Switch it on again</button>
+              {t.searchSettings.paused}
+              <button class="text-action" type="button" onclick={() => change('', 'PUT', t.searchSettings.switchOnProblem, { enabled: true })}>{t.searchSettings.switchOn}</button>
             </p>
           </div>
         {:else}
           <div class="progress" role="status">
-            {#if !model.works}<p>{model.name} does not answer at the moment.</p>{/if}
-            <p>{photos(model.ready, 'can', 'can')} be found.</p>
-            {#if model.waiting}<p>{photos(model.waiting, 'is', 'are')} waiting.</p>{/if}
+            {#if !model.works}<p>{t.searchSettings.noAnswer(model.name)}</p>{/if}
+            <p>{t.searchSettings.ready(model.ready)}</p>
+            {#if model.waiting}<p>{t.searchSettings.waiting(model.waiting)}</p>{/if}
             {#if model.failed}
               <p>
-                {photos(model.failed, 'has', 'have')} failed.
-                <button class="text-action" type="button" onclick={() => change('/retry', 'POST', 'The photos could not be tried again. Wait a moment and repeat it.')}>Try again</button>
+                {t.searchSettings.failed(model.failed)}
+                <button class="text-action" type="button" onclick={() => change('/retry', 'POST', t.searchSettings.retryProblem)}>{t.common.tryAgain}</button>
               </p>
             {/if}
           </div>
@@ -174,9 +170,9 @@
         <form onsubmit={(event) => allow(event, entry)}>
           <fieldset disabled={busy}>
             <legend>
-              {entry === model ? `Which photos may ${entry.name} have?` : `The gallery is changing to ${entry.name}. Which photos may it have?`}
+              {entry === model ? t.searchSettings.which(entry.name) : t.searchSettings.whichNext(entry.name)}
             </legend>
-            <p>It does not belong to the gallery. It gets a smaller copy of each photo, and the text of every search.</p>
+            <p>{t.searchSettings.whichHelp}</p>
             {#each entry.approvals as approval (approval.source_id)}
               <label class="choice">
                 <input
@@ -185,13 +181,13 @@
                   onchange={(event) => tick(entry, approval.source_id, event.currentTarget.checked)}
                 />
                 <span>
-                  <strong>{approval.source_id ? (names[approval.source_id] ?? 'A folder of somebody else') : 'Uploaded photos'}</strong>
-                  {#if !approval.yours}<small>{approval.source_id ? 'Only the person whose folder it is can decide this.' : 'Only an owner or manager of the library can decide this.'}</small>
-                  {:else if approval.outdated}<small>Something has changed since you allowed it. Confirm it again.</small>{/if}
+                  <strong>{approval.source_id ? (names[approval.source_id] ?? t.searchSettings.otherFolder) : t.searchSettings.uploaded}</strong>
+                  {#if !approval.yours}<small>{approval.source_id ? t.searchSettings.ownerDecides : t.searchSettings.managerDecides}</small>
+                  {:else if approval.outdated}<small>{t.searchSettings.outdated}</small>{/if}
                 </span>
               </label>
             {/each}
-            <div class="actions"><button class="primary-action" type="submit" disabled={!unsaved(entry)}>Save</button></div>
+            <div class="actions"><button class="primary-action" type="submit" disabled={!unsaved(entry)}>{t.common.save}</button></div>
           </fieldset>
         </form>
       {/each}

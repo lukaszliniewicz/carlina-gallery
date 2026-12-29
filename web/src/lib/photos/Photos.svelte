@@ -71,8 +71,7 @@
     .toSorted((a, b) => (b?.length ?? 0) - (a?.length ?? 0))[0]?.[0];
 
   const empty = $derived(list.months?.length === 0);
-  const mayAdd = $derived(!question.selection && !collect && session.config?.source_management_enabled
-    && session.current?.memberships.some(({ role }) => role !== 'viewer'));
+  const mayAdd = $derived(!question.selection && !collect && session.mayAddFolders());
 
   let timeline = $state<ReturnType<typeof Timeline>>();
   const hrefOf = ({ id }: Photo) => `/photo/${id}${within}`;

@@ -36,9 +36,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-      # SvelteKit 2 has unfixed advisories about its server, which this app
-      # does not use. Go back to "moderate" with SvelteKit 3.
-      - run: npm audit --audit-level=critical
+      - run: npm audit --audit-level=moderate
         working-directory: web
 
   python:

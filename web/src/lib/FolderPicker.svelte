@@ -1,8 +1,9 @@
 <!-- A walk through the folders of an account or of the server. The folder that is open is the chosen one. -->
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { APIError } from './auth';
   import { listFolders, type FolderList, type FolderOrigin } from './sources';
+  import { t } from './text';
   import Icon from './ui/Icon.svelte';
 
   let { origin, start = '/', csrfToken, path = $bindable('') }: {
@@ -60,10 +61,18 @@
         folders = [];
         next = '';
         tooMany = true;
-      } else problem = explain(status);
+      } else problem = t.picker.problems[status] ?? t.picker.problem;
     } finally {
       if (turn === latest) busy = false;
     }
+  }
+
+  /** The button of the folder is gone, so the keyboard goes on from the name of the folder. */
+  async function enter(event: MouseEvent & { currentTarget: HTMLElement }, wanted: string) {
+    const picker = event.currentTarget.closest('.picker');
+    await open(wanted);
+    await tick();
+    if (document.activeElement === document.body) picker?.querySelector<HTMLElement>('[aria-current]')?.focus();
   }
 
   async function more() {
@@ -81,35 +90,28 @@
       if (turn === latest) busy = false;
     }
   }
-
-  function explain(status: number) {
-    if (status === 403) return 'You may not look into this folder.';
-    if (status === 404) return 'This folder is not there any more.';
-    if (status === 503) return 'The folders cannot be reached at the moment.';
-    return 'The folders could not be loaded.';
-  }
 </script>
 
-<div class="picker" role="group" aria-label="Folder" aria-busy={busy}>
-  <nav aria-label="Folders above">
-    <button type="button" onclick={() => open('/')} aria-current={path === '/' ? 'location' : undefined}>All folders</button>
+<div class="picker" role="group" aria-label={t.picker.folder} aria-busy={busy}>
+  <nav aria-label={t.picker.above}>
+    <button type="button" onclick={() => open('/')} aria-current={path === '/' ? 'location' : undefined}>{t.picker.all}</button>
     {#each steps as step (step.path)}
       <Icon name="right" />
       <button type="button" onclick={() => open(step.path)} aria-current={path === step.path ? 'location' : undefined}>{step.name}</button>
     {/each}
   </nav>
   {#if problem}
-    <p role="alert">{problem} <button class="text-action" type="button" onclick={() => open(asked)}>Try again</button></p>
+    <p role="alert">{problem} <button class="text-action" type="button" onclick={() => open(asked)}>{t.common.tryAgain}</button></p>
   {:else if tooMany}
-    <p>There are too many folders in it for a list. You can add the whole folder.</p>
+    <p>{t.picker.tooMany}</p>
   {:else if path && folders.length === 0 && !busy}
-    <p>There are no other folders in it.</p>
+    <p>{t.picker.none}</p>
   {/if}
   <ul>
     {#each folders as folder (folder.path)}
-      <li><button type="button" onclick={() => open(folder.path)}><Icon name="folder" />{folder.name}</button></li>
+      <li><button type="button" onclick={(event) => enter(event, folder.path)}><Icon name="folder" />{folder.name}</button></li>
     {/each}
-    {#if next}<li><button type="button" disabled={busy} onclick={more}>Show more folders</button></li>{/if}
+    {#if next}<li><button type="button" disabled={busy} onclick={more}>{t.picker.more}</button></li>{/if}
   </ul>
 </div>
 
