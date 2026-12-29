@@ -114,6 +114,9 @@ type Status struct {
 	Filename   string    `json:"filename"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
+	// Unreadable says that an upload failed because the gallery cannot read the
+	// file, so sending it again does not help.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
 // Service is the browser-facing upload contract. It is deliberately closed:

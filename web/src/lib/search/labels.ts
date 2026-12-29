@@ -2,6 +2,7 @@ import { boxOf, selectionIn } from '../map/api';
 import type { Selection } from '../photos/api';
 import type { Suggestion } from '../photos/changes';
 import { dayTitle, monthName } from '../photos/dates';
+import { countryName } from '../photos/places-by-hand';
 import { ask } from '../request';
 import { t } from '../text';
 import type { IconName } from '../ui/Icon.svelte';
@@ -28,6 +29,7 @@ const best = 500;
 
 const selections = {
   place: (value) => ({ place: Number(value) }),
+  country: (value) => ({ country: value }),
   area: (value) => selectionIn(boxOf(value)!),
   tag: (value) => ({ tag: value }),
   taken: (value) => ({ taken: value }),
@@ -49,11 +51,11 @@ export type Kind = keyof typeof selections;
 const isKind = (name: string): name is Kind => Object.hasOwn(selections, name);
 
 export const icons: Record<Kind, IconName> = {
-  place: 'place', area: 'place', tag: 'tag', taken: 'date', added: 'date', camera: 'camera', uploader: 'person', folder: 'folder', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
+  place: 'place', country: 'place', area: 'place', tag: 'tag', taken: 'date', added: 'date', camera: 'camera', uploader: 'person', folder: 'folder', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
 };
 
 const valid = (kind: Kind, value: string) =>
-  kind === 'is' ? Object.hasOwn(named, value) : kind === 'area' ? !!boxOf(value) : kind === 'place' ? /^\d+$/.test(value) : true;
+  kind === 'is' ? Object.hasOwn(named, value) : kind === 'area' ? !!boxOf(value) : kind === 'place' ? /^\d+$/.test(value) : kind === 'country' ? /^[A-Z]{2}$/.test(value) : true;
 
 /** The conditions in an address, in its order. */
 export const conditionsIn = (search: string): Condition[] =>
@@ -61,10 +63,24 @@ export const conditionsIn = (search: string): Condition[] =>
 
 export const selectionOf = ([kind, value]: Condition): Selection => selections[kind](value);
 
+/** A photo has only one of each of these, so two labels of the same kind mean one or the other. */
+const single: Partial<Record<Kind, string>> = {
+  place: 'place', country: 'place', taken: 'taken', added: 'added', camera: 'camera', uploader: 'uploader', folder: 'folder'
+};
+
+/** Within a group, one of the conditions is enough. */
+export const groupsOf = (conditions: Condition[]): Condition[][] =>
+  Object.values(Object.groupBy(conditions, ([kind], index) => single[kind] ?? `${kind} ${index}`)).map((group) => group!);
+
+export const selectionsOf = (conditions: Condition[]): Selection[] =>
+  groupsOf(conditions).map((group) => (group.length > 1 ? { any: group.map(selectionOf) } : selectionOf(group[0])));
+
 /** The condition that a suggestion stands for. Albums have pages of their own, so they are none. */
 export function conditionOf(selection: Selection): Condition | undefined {
   const kind = Object.keys(selection).find(isKind);
-  return kind && kind !== 'is' ? [kind, String(selection[kind])] : undefined;
+  const value = kind && selection[kind];
+  // A period or a part of the map has several values. No address says these in this way.
+  return kind && kind !== 'is' && (typeof value === 'string' || typeof value === 'number') ? [kind, String(value)] : undefined;
 }
 
 /** `album` is the one for which photos are being chosen. */
@@ -90,6 +106,7 @@ export function nameOf([kind, value]: Condition): string | undefined {
   if (kind === 'meaning') return t.search.showing(value);
   if (kind === 'words') return t.search.quoted(value);
   if (kind === 'camera') return value;
+  if (kind === 'country') return countryName(value);
   if (kind === 'added' && /^\d{4}-\d\d-\d\d$/.test(value)) return t.search.addedOn(dayTitle(value, true));
   if (kind === 'taken' && /^\d{4}(-\d\d){0,2}$/.test(value)) {
     return value.length === 4 ? value : value.length === 7 ? monthName(value) : dayTitle(value, true);
@@ -106,3 +123,24 @@ export async function learnNames(conditions: Condition[], signal?: AbortSignal) 
   const { labels } = await ask<{ labels: { label?: string; condition: Selection }[] }>(`/api/v1/photos/labels?${query}`, { signal });
   for (const { label, condition } of labels) if (label) remember({ label, condition });
 }
+
+/** One of the conditions of a selection. `or` means that this one or the one before is enough. */
+export type NamedCondition = { condition: Selection; label?: string; missing?: boolean; or?: boolean };
+
+function saying({ condition, label, missing }: NamedCondition): string | undefined {
+  if (missing) return t.search.gone;
+  if (label) remember({ condition, label });
+  const known = conditionOf(condition);
+  const name = known ? nameOf(known) : undefined;
+  if (name) return name;
+  if (condition.favourite === 'mine') return t.pages.favourites;
+  const text = JSON.stringify(condition);
+  const fitting = names.find((one) => JSON.stringify(named[one]) === text);
+  return fitting ? t.search.named[fitting] : label;
+}
+
+/** Conditions in one sentence: “Sopot or Hel, 2023”. */
+export const sentence = (conditions: NamedCondition[]) => conditions.reduce((said, one) => {
+  const name = saying(one);
+  return !name ? said : !said ? name : `${said}${one.or ? ` ${t.search.or} ` : ', '}${name}`;
+}, '');

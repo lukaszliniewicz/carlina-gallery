@@ -53,7 +53,7 @@ func (stub *stubAlbums) Move(_ context.Context, _, id string, photoIDs []string,
 
 func TestAlbumsAreChangedAsAsked(t *testing.T) {
 	t.Parallel()
-	const album = `{"id":"%s","name":"Holiday","description":"","library":"","private":false,"smart":false,"order":"","photos":0,"cover":[],"may":{"change":false,"hide":false}}` + "\n"
+	const album = `{"id":"%s","name":"Holiday","description":"","library":"","private":false,"smart":false,"order":"","created":"0001-01-01T00:00:00Z","photos":0,"cover":[],"may":{"change":false,"hide":false}}` + "\n"
 	for _, test := range []struct{ method, address, body, want, answer string }{
 		{"POST", "/api/v1/albums", `{"name":"Holiday","library":"l","private":true}`, "create Holiday in l, private true, ", fmt.Sprintf(album, "new")},
 		{"POST", "/api/v1/albums", `{"name":"Trees","library":"l","selection":{"tag":"t"}}`, `create Trees in l, private false, {"tag":"t"}`, fmt.Sprintf(album, "new")},

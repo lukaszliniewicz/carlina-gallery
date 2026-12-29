@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,8 +14,26 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testlibrary"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
+
+// What two labels of one kind mean, an album keeps.
+func TestLabelsOfAlternatives(t *testing.T) {
+	pool, gallery := openGallery(t)
+	labels, err := photolist.New(pool).Labels(t.Context(), gallery.UserID,
+		`{"all":[{"any":[{"taken":"2023"},{"taken":"2024-summer"},{"country":"PL"}]},{"camera":"X-T5"},{"any":[{"all":[{"taken":"2001"}]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, label := range labels {
+		found = append(found, fmt.Sprintf("%s %s %t", label.Kind, label.Label, label.Or))
+	}
+	if got := strings.Join(found, ", "); got != "date 2023 false, date Summer 2024 true, place Poland true, camera X-T5 false, all  false" {
+		t.Errorf("the labels are %s", got)
+	}
+}
 
 // addNames gives the first photo everything by which it can be found, and the
 // other ones a part of it.
@@ -107,10 +126,14 @@ func TestSuggestions(t *testing.T) {
 		{viewer, "pomor", "", "", "place Pomorskie 2"},
 		{viewer, "canon", "", "", "camera Canon EOS 5D 2"},
 		{viewer, "x-t", "", "", "camera FUJIFILM X-T4 1"},
-		{viewer, "2024", "", "", "date 2024 2, date July 2024 2"},
+		{viewer, "polska", "", "", "place Poland 2"},
+		{viewer, "2024", "", "", "date 2024 2, date July 2024 2, date Summer 2024 2"},
 		{viewer, "2024-07", "", "", "date July 2024 2"},
 		{viewer, "july", "", "", "date July 2024 2, date July 2023 1"},
 		{viewer, "lipca 2023", "", "", "date July 2023 1"},
+		{viewer, "jul 2023", "", "", "date July 2023 1"},
+		{viewer, "summer", "", "", "date Summer 2024 2, date Summer 2023 1"},
+		{viewer, "lato 2023", "", "", "date Summer 2023 1"},
 		{viewer, "august", "", "", ""},
 		{viewer, person, "", "", "person " + person + " 1"},
 		{viewer, "empty", "", "", ""},
@@ -142,8 +165,48 @@ func TestSuggestions(t *testing.T) {
 			t.Errorf("%q in %q within %s: %s, want %s", test.text, test.kind, test.within, got, test.want)
 		}
 	}
+	for words, want := range map[string]string{
+		"poland": "0 1", "USA": "", "july": "0 1 2", `"lipca 2023"`: "2", "summer 2024": "0 1", "2023": "2", "jul": "", "december": "",
+		"seaside": "1", "search": "", "fujifilm": "0", "canon lato": "1 2", person: "", "zoom": "",
+	} {
+		// Something before it, so that the words are not alone.
+		text, err := json.Marshal(map[string]any{"all": []any{map[string]any{"taken": map[string]string{"from": "2001-01-01"}}, map[string]string{"words": words}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found []string
+		for _, photo := range walk(t, pool, viewer, photolist.Query{Selection: selection(t, string(text)), Sort: "name", Limit: 100}) {
+			found = append(found, strings.TrimSuffix(photo.Name, ".jpg"))
+		}
+		if got := strings.Join(found, " "); got != want {
+			t.Errorf("the words %s find %q, want %q", words, got, want)
+		}
+	}
 	if _, err := photolist.New(pool).Suggestions(t.Context(), viewer, "sea", "colour", photolist.Selection{}); err == nil {
 		t.Error("there are colours")
+	}
+}
+
+// Most sources have a folder for the year.
+func TestFoldersOfTheSameNameSayWhereTheyAre(t *testing.T) {
+	library := testlibrary.New(t, 3000)
+	same := 0
+	for year := 2010; year < 2027; year++ {
+		folders := strings.Split(suggested(t, library.Pool, testlibrary.ID("person", 2), strconv.Itoa(year), "folder", ""), ", ")
+		names := map[string]bool{}
+		for _, folder := range folders {
+			name := folder[:strings.LastIndex(folder, " ")+1]
+			if names[name] {
+				t.Errorf("two folders are called %q", name)
+			}
+			names[name] = true
+			if strings.Contains(name, "(") {
+				same++
+			}
+		}
+	}
+	if same < 2 {
+		t.Error("the library has no example")
 	}
 }
 

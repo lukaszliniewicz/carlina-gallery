@@ -112,6 +112,7 @@
           >
             {#each roles as role (role)}<option value={role}>{t.roles[role]}</option>{/each}
           </select>
+          {#if member}<p class="hint">{t.roleHelp[member.role]}</p>{/if}
         </div>
         {#if member}
           <div class="field">

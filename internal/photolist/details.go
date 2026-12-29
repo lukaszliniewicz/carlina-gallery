@@ -155,8 +155,8 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 				SELECT person.display_name FROM carlina.upload_intents AS upload JOIN carlina.users AS person ON person.user_id = upload.actor_user_id
 				WHERE upload.asset_id = photo.asset_id LIMIT 1),
 				(SELECT display_name FROM carlina.users WHERE user_id = source_binding.created_by), ''),
-			membership.role <> 'viewer', membership.role IN ('owner', 'manager'),
-			membership.role <> 'viewer' AND (source_asset.asset_id IS NULL OR `+trashableSQL+`)
+			membership.role <> 'viewer', membership.role IN ('owner', 'manager') OR membership.role = 'contributor' AND `+ownSQL+`,
+			`+fixedSQL+` = ''
 		FROM carlina.listed_photos AS photo
 		JOIN carlina.asset_revisions AS revision ON revision.revision_id = photo.revision_id
 		JOIN carlina.library_memberships AS membership ON membership.library_id = revision.library_id AND membership.user_id = $2::uuid
@@ -236,6 +236,32 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 // trashableSQL says whether this person can move the file of a photo to the trash
 // of Nextcloud: it is their account, and the server lets them do it and undo it.
 // Files in a folder on the server are only read.
+// ownSQL says that the person of a "membership" has added a photo, or connected the
+// folder that it is in.
+const ownSQL = `COALESCE(COALESCE(
+	(SELECT upload.actor_user_id FROM carlina.upload_intents AS upload WHERE upload.asset_id = photo.asset_id LIMIT 1),
+	source_binding.created_by) = membership.user_id, FALSE)`
+
+// Reasons why somebody cannot change a photo.
+const (
+	NotAllowed = "not_allowed"
+	// NotYours is a photo that somebody else has added. Only that person and those
+	// who manage the library may correct or delete it.
+	NotYours = "not_yours"
+	// OtherNextcloud is a photo in the Nextcloud of somebody else, which nobody else
+	// can move.
+	OtherNextcloud = "other_nextcloud"
+	ReadOnly       = "read_only"
+)
+
+// fixedSQL is why a person cannot move a photo to the trash or back, or nothing.
+const fixedSQL = `CASE
+	WHEN membership.role = 'viewer' THEN '` + NotAllowed + `'
+	WHEN source_asset.asset_id IS NULL AND membership.role = 'contributor' AND NOT ` + ownSQL + ` THEN '` + NotYours + `'
+	WHEN source_asset.asset_id IS NULL OR ` + trashableSQL + ` THEN ''
+	WHEN source_binding.kind = 'nextcloud_dav' AND source_binding.created_by <> membership.user_id THEN '` + OtherNextcloud + `'
+	ELSE '` + ReadOnly + `' END`
+
 const trashableSQL = `(source_binding.kind = 'nextcloud_dav' AND source_binding.state = 'active' AND strpos(upper(source_object.permissions), 'D') > 0
 	AND EXISTS (
 		SELECT FROM carlina.connector_accounts AS account

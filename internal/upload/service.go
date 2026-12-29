@@ -261,16 +261,17 @@ func (repository *Repository) Get(ctx context.Context, session identity.Session,
 	if err := repository.requireCurrentSession(ctx, transaction, session, false); err != nil {
 		return Status{}, err
 	}
+	var failure string
 	status, err := scanStatus(transaction.QueryRow(ctx, `
 		SELECT intent.upload_id::text, intent.state, COALESCE(intent.job_id::text, ''),
 			COALESCE(intent.asset_id::text, ''), COALESCE(intent.revision_id::text, ''),
 			COALESCE(intent.byte_length, 0), COALESCE(intent.detected_media_type, ''),
-			intent.filename, intent.created_at, intent.updated_at
+			intent.filename, intent.created_at, intent.updated_at, COALESCE(intent.failure_code, '')
 		FROM carlina.upload_intents AS intent
 		JOIN carlina.library_memberships AS membership
 		  ON membership.library_id = intent.library_id
 		WHERE intent.upload_id = $1::uuid AND intent.actor_user_id = $2::uuid
-		  AND membership.user_id = $2::uuid AND membership.state = 'active'`, uploadID, session.User.ID))
+		  AND membership.user_id = $2::uuid AND membership.state = 'active'`, uploadID, session.User.ID), &failure)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Status{}, ErrNotFound
 	}
@@ -280,6 +281,7 @@ func (repository *Repository) Get(ctx context.Context, session identity.Session,
 	if err := transaction.Commit(ctx); err != nil {
 		return Status{}, fmt.Errorf("commit upload status query: %w", err)
 	}
+	status.Unreadable = status.State == StateFailed && errors.Is(storedFailure(failure), ErrInvalidContent)
 	return status, nil
 }
 
@@ -522,10 +524,12 @@ func requireWriteMembership(ctx context.Context, transaction pgx.Tx, userID, lib
 	return revision, nil
 }
 
-func scanStatus(row pgx.Row) (Status, error) {
+func scanStatus(row pgx.Row, more ...any) (Status, error) {
 	var status Status
-	err := row.Scan(&status.UploadID, &status.State, &status.JobID, &status.AssetID, &status.RevisionID,
-		&status.Bytes, &status.MediaType, &status.Filename, &status.CreatedAt, &status.UpdatedAt)
+	err := row.Scan(append([]any{
+		&status.UploadID, &status.State, &status.JobID, &status.AssetID, &status.RevisionID,
+		&status.Bytes, &status.MediaType, &status.Filename, &status.CreatedAt, &status.UpdatedAt,
+	}, more...)...)
 	return status, err
 }
 

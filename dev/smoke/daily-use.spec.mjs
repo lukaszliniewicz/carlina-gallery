@@ -339,10 +339,17 @@ test('put photos on a map, and open them there', async ({ page }, testInfo) => {
   await expect(tile(page, one)).toBeVisible();
   await expect(tile(page, other)).toBeVisible();
 
-  await place((dialog) => dialog.getByRole('button', { name: 'Use the place from the file again' }).click());
+  // Without a map, the names are still there.
   await setMap(/No map/);
   await page.goto('/places');
   await expect(page.getByRole('link', { name: 'Choose a map' })).toBeVisible();
+  await page.getByRole('link', { name: 'Honolulu', exact: true }).click();
+  await expect(tiles(page)).toHaveCount(2);
+
+  await place((dialog) => dialog.getByRole('button', { name: 'Use the place from the file again' }).click());
+  await page.goto('/places');
+  await expect(page.getByRole('main').getByRole('heading')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Honolulu', exact: true })).toHaveCount(0);
 });
 
 test('add a folder of the server, leave a part of it out, and let it in again', async ({ page }, testInfo) => {

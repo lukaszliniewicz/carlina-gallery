@@ -29,7 +29,6 @@
 
   const roles = $derived((session.current?.memberships ?? []).map(({ role }) => role));
   const mayChange = $derived(roles.some((role) => role !== 'viewer'));
-  const mayCorrect = $derived(roles.some((role) => role === 'owner' || role === 'manager'));
   const trashed = $derived(isTrash(list.question));
   const mine = $derived(album?.may.change && !album.smart ? album : undefined);
 
@@ -79,7 +78,7 @@
       { icon: 'album', name: t.actions.album, title: t.actions.albumLong, run: () => (asking = 'album') },
       { icon: 'tag', name: t.actions.tags, title: t.actions.tagsLong, run: () => (asking = 'tags'), when: mayChange },
       { icon: 'download', name: t.actions.download, title: t.actions.downloadLong, run: save },
-      { icon: 'date', name: t.actions.date, title: t.actions.dateLong, run: () => (asking = 'date'), when: mayCorrect, rare: Boolean(mine) },
+      { icon: 'date', name: t.actions.date, title: t.actions.dateLong, run: () => (asking = 'date'), when: mayChange, rare: Boolean(mine) },
       { icon: 'place', name: t.actions.place, title: t.actions.placeLong, run: () => (asking = 'place'), when: session.mayPlace(), rare: Boolean(mine) },
       ...(mine ? [
         { icon: 'remove', name: t.actions.takeOut, title: t.actions.takeOutLong, run: () => takeOut(mine) },

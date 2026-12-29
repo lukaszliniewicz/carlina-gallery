@@ -113,12 +113,15 @@ var (
 	trashed = date{"photo.trashed_at", "timestamptz", "(photo.trashed_at AT TIME ZONE 'UTC')::date", " AND photo.trashed_at IS NOT NULL"}
 )
 
+// OldestFirstSQL sorts photos by the time they were taken. Those without a date
+// come last here, too.
+const OldestFirstSQL = `photo.taken_at + CASE photo.taken_from WHEN 'import' THEN interval '4000 years' ELSE interval '0' END`
+
 var orders = map[string]order{
-	"":      {taken.column, taken.kind, true, &taken},
-	"taken": {taken.column, taken.kind, true, &taken},
-	"added": {added.column, added.kind, true, &added},
-	// Photos without a date come last here, too.
-	"taken_oldest": {"photo.taken_at + CASE photo.taken_from WHEN 'import' THEN interval '4000 years' ELSE interval '0' END", taken.kind, false, &taken},
+	"":             {taken.column, taken.kind, true, &taken},
+	"taken":        {taken.column, taken.kind, true, &taken},
+	"added":        {added.column, added.kind, true, &added},
+	"taken_oldest": {OldestFirstSQL, taken.kind, false, &taken},
 	"added_oldest": {added.column, added.kind, false, &added},
 	"name":         {nameKey, "text", false, nil},
 	"album":        {"member.position", "integer", false, nil},

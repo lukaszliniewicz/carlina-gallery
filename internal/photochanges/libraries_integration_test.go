@@ -28,7 +28,7 @@ func TestPhotosOfTwoLibraries(t *testing.T) {
 
 	// A contributor cannot add to the tags of the library.
 	result := f.apply(f.owner, `{"add_tags":["Sea"]}`, both...)
-	if result.Changed != 1 || !slices.Equal(result.Refused, []photochanges.Refusal{{ID: there, Reason: photochanges.NotAllowed}}) {
+	if result.Changed != 1 || !slices.Equal(result.Refused, []photochanges.Refusal{{ID: there, Reason: photochanges.NewTag}}) {
 		t.Fatalf("a new tag: %+v", result)
 	}
 	f.apply(photochanges.Actor(second.SignIn(t, second.UserID)), `{"add_tags":["sea"]}`, there)
@@ -44,7 +44,7 @@ func TestPhotosOfTwoLibraries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result := f.apply(f.owner, `{"add_to_album":"`+album+`"}`, both...); result.Changed != 1 || !slices.Equal(result.Refused, []photochanges.Refusal{{ID: there, Reason: photochanges.NotAllowed}}) {
+	if result := f.apply(f.owner, `{"add_to_album":"`+album+`"}`, both...); result.Changed != 1 || !slices.Equal(result.Refused, []photochanges.Refusal{{ID: there, Reason: photochanges.OtherLibrary}}) {
 		t.Errorf("an album is of one library: %+v", result)
 	}
 }

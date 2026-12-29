@@ -31,7 +31,7 @@ const (
 func validDate(at time.Time) bool { return at.Year() >= 1800 && at.Year() <= 9999 }
 
 func (dating *taken) rules() rules {
-	return rules{photos: 1000, who: managers, epoch: "carlina.capture_date_correction_library_states"}
+	return rules{photos: 1000, who: correctors, epoch: "carlina.capture_date_correction_library_states"}
 }
 
 // date is the present date of a photo.

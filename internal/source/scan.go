@@ -93,6 +93,7 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 	var counted time.Time
 	var pause time.Duration
 	var changing bool
+	var chosen string
 	defer func() {
 		for range running {
 			<-results
@@ -118,6 +119,14 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 		}
 		if once && len(running) == 0 {
 			return nil
+		}
+		// Somebody who leaves out a folder wants to see that it has worked.
+		choices, err := coordinator.choices(ctx)
+		if err != nil && ctx.Err() == nil {
+			return err
+		}
+		if choices != chosen {
+			chosen, changing = choices, true
 		}
 		if since := time.Since(counted); since > countAtRest || (since > pause && (changing || len(running) > 0)) {
 			started := time.Now()
@@ -145,6 +154,17 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 		case <-ctx.Done():
 		}
 	}
+}
+
+// choices changes when somebody chooses other folders of a source.
+func (coordinator *Coordinator) choices(ctx context.Context) (choices string, err error) {
+	err = coordinator.repository.pool.QueryRow(ctx, `
+		SELECT COALESCE(string_agg(active_policy_id::text, ' ' ORDER BY source_binding_id), '') FROM carlina.source_bindings
+		WHERE state = 'active'`).Scan(&choices)
+	if err != nil {
+		return "", fmt.Errorf("read which folders are chosen: %w", err)
+	}
+	return choices, nil
 }
 
 func (coordinator *Coordinator) scansDue(ctx context.Context) (time.Duration, []string, error) {

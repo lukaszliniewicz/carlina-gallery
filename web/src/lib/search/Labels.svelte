@@ -4,7 +4,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
-  import { addressOf, icons, learnNames, nameOf, type Condition } from './labels';
+  import { addressOf, groupsOf, icons, learnNames, nameOf, type Condition } from './labels';
 
   let { conditions, onall, onkeep }: {
     conditions: Condition[];
@@ -16,9 +16,9 @@
 
   // The names are the same for every page, so they are not part of this one. This only says when they have come.
   const asked = new SvelteSet<string>();
-  const labels = $derived(conditions.map((condition) => ({
-    condition, name: (asked.size, nameOf(condition)), missing: asked.has(String(condition))
-  })));
+  const labels = $derived(groupsOf(conditions).flatMap((group) => group.map((condition, index) => ({
+    condition, name: (asked.size, nameOf(condition)), missing: asked.has(String(condition)), or: index > 0
+  }))));
 
   $effect(() => {
     const under = new AbortController();
@@ -32,8 +32,9 @@
 </script>
 
 <div class="labels">
-  {#each labels as { condition, name, missing } (String(condition))}
+  {#each labels as { condition, name, missing, or } (String(condition))}
     {@const text = name ?? (missing ? t.search.gone : '…')}
+    {#if or}<small>{t.search.or}</small>{/if}
     <a href={without(condition)} aria-label={t.search.remove(text)}><Icon name={icons[condition[0]]} /><span>{text}</span><Icon name="close" /></a>
   {/each}
   {#if onall}<button class="quiet-action" type="button" onclick={onall}>{t.search.all}</button>{/if}
@@ -47,6 +48,10 @@
     align-items: center;
     padding: 4px 8px 14px;
     gap: 8px;
+  }
+
+  small {
+    color: var(--quiet);
   }
 
   a {

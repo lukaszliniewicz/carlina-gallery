@@ -66,7 +66,7 @@
         <select id="to" bind:value={to}>
           {#each choices as choice (keyOf(choice))}<option value={keyOf(choice)}>{nameOf(choice)}</option>{/each}
         </select>
-        <p class="hint">{t.uploads.whereHelp}</p>
+        {#if choices.some(({ folder }) => folder)}<p class="hint">{t.uploads.whereHelp}</p>{/if}
       </div>
     {/if}
     {#if files.length}

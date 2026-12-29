@@ -95,6 +95,18 @@ describe('doing something with photos', () => {
     expect(message.text).toBe('One download is still running. Start this one when it has finished.');
   });
 
+  it('says which photos a download will not have', async () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    server.on('POST /api/v1/photos/archive', { address: '/zip', photos: 3, unavailable: 2 });
+    await download(three);
+    expect(message.text).toMatch(/^The folder of 2 of these 3 photos is not available now/);
+    server.on('POST /api/v1/photos/archive', { photos: 3, unavailable: 3 });
+    await download(three);
+    expect(message.text).toBe('The folder with these photos is not available now, so they cannot be downloaded.');
+    expect(click).toHaveBeenCalledOnce();
+    click.mockRestore();
+  });
+
   it('does not wait for ever when something between it and the server has gone quiet', async () => {
     let more!: ReadableStreamDefaultController<Uint8Array>;
     server.on(changes, () => new Response(new ReadableStream({ start: (controller) => { more = controller; } }), { headers: { 'Content-Type': 'application/x-ndjson' } }));

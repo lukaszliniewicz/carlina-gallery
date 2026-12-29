@@ -14,6 +14,12 @@ export type Group = {
   photo: Photo;
 };
 
+/** A place with photos. Whoever may only know rough places gets the region itself, which has no other one. */
+export type Town = { id: number; name: string; region?: { id: number; name: string }; country: string; photos: number };
+
+/** All places with photos, those with the most first. */
+export const towns = async (signal?: AbortSignal) => (await ask<{ places: Town[] }>('/api/v1/photos/places', { signal })).places;
+
 /** Without a box, this is the whole world. */
 export function groupsIn(zoom: number, box?: Box, signal?: AbortSignal) {
   const query = new URLSearchParams({ zoom: String(zoom), ...(box && { box: box.join() }) });

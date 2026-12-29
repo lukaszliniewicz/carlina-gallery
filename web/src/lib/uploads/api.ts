@@ -10,6 +10,8 @@ export type Destinations = { destinations: Destination[]; limits: { max_bytes: n
 export type Status = {
   upload_id: string;
   state: 'receiving' | 'publishing' | 'inspecting' | 'reconciling' | 'ready' | 'conflict' | 'failed' | 'cancelled';
+  /** It failed because the gallery cannot read the file. */
+  unreadable?: boolean;
 };
 
 export const destinations = (signal?: AbortSignal) => ask<Destinations>('/api/v1/uploads/destinations', { signal });

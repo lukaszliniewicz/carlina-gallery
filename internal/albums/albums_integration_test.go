@@ -101,6 +101,30 @@ func TestAnAlbumHasItsOwnOrderAndCover(t *testing.T) {
 		t.Errorf("album = %+v", album)
 	}
 
+	// An order by hand begins with the one on the page, and is still there after a
+	// while by date.
+	byHand, byDate := "hand", "date"
+	sorted := func(order string) {
+		t.Helper()
+		if err := repository.Change(t.Context(), gallery.UserID, id, albums.Change{Order: &order}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testsupport.Exec(t, pool, `UPDATE carlina.album_photos SET position = 5 - position WHERE album_id = $1::uuid`, id)
+	sorted(byHand)
+	if got := names(inOrder()); got != "a b c d" {
+		t.Errorf("an order by hand begins with %s", got)
+	}
+	if err := repository.Move(t.Context(), gallery.UserID, id, []string{photos[3].AssetID}, photos[0].AssetID); err != nil {
+		t.Fatal(err)
+	}
+	sorted(byDate)
+	sorted(byHand)
+	if got := names(inOrder()); got != "d a b c" {
+		t.Errorf("an order by hand after one by date: %s", got)
+	}
+	sorted(byDate)
+
 	for _, move := range []struct {
 		photos []int
 		before int
@@ -389,8 +413,8 @@ func TestASmartAlbumFindsItsPhotos(t *testing.T) {
 	is(id, "c b", "2024-07-01", "2024-07-05")
 	add(gallery, "d", "2024-08-01")
 	is(id, "d c b", "2024-07-01", "2024-08-01")
-	if album := albumOf(t, pool, gallery.UserID, id); string(album.Selection) != `{"taken": "2024"}` {
-		t.Errorf("its selection is %s", album.Selection)
+	if album := albumOf(t, pool, gallery.UserID, id); string(album.Selection) != `{"taken": "2024"}` || len(album.Fills) != 1 || album.Fills[0].Label != "2024" {
+		t.Errorf("its selection is %s, called %+v", album.Selection, album.Fills)
 	}
 	inner := create(t, pool, gallery.UserID, smart("July", gallery.LibraryID, `{"all":[{"album":"`+id+`"},{"taken":"2024-07"}]}`))
 	is(inner, "c b", "2024-07-01", "2024-07-05")
@@ -511,7 +535,7 @@ func TestASmartAlbumTellsNothingAboutHiddenPhotos(t *testing.T) {
 	date(t, pool, gallery.AddFolderPhoto(t, testsupport.Original{Name: "hidden.jpg", SHA256: strings.Repeat("a", 64)}), "2024-07-05")
 	both := create(t, pool, gallery.UserID, smart("Both", gallery.LibraryID, `{"all":[]}`))
 	secret := create(t, pool, gallery.UserID, smart("Secret", gallery.LibraryID, `{"name":"hidden"}`))
-	if album := albumOf(t, pool, viewer, both); album.Photos != 2 || !album.Smart || album.Selection != nil {
+	if album := albumOf(t, pool, viewer, both); album.Photos != 2 || !album.Smart || album.Selection != nil || album.Fills != nil {
 		t.Errorf("before: %+v", album)
 	}
 	if album := albumOf(t, pool, contributor, secret); album.Photos != 1 || album.Selection == nil {

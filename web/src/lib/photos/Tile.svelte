@@ -72,6 +72,8 @@
   }
 
   a {
+    /* The keyboard brings it below the bar. */
+    scroll-margin: calc(var(--bar) + 44px) 0 24px;
     display: block;
     height: 100%;
     text-decoration: none;

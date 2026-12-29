@@ -34,9 +34,17 @@ var ErrSignedOut = errors.New("the session has ended")
 // Reasons why a photo was not changed.
 const (
 	// Gone is also the answer for a photo that the person may not see.
-	Gone       = "gone"
-	NotAllowed = "not_allowed"
-	ReadOnly   = "read_only"
+	Gone           = "gone"
+	NotAllowed     = photolist.NotAllowed
+	NotYours       = photolist.NotYours
+	OtherNextcloud = photolist.OtherNextcloud
+	ReadOnly       = photolist.ReadOnly
+	// OtherLibrary is a photo that cannot be in an album, because that belongs to
+	// another library.
+	OtherLibrary = "other_library"
+	// NewTag is a tag that does not exist in the library, and that this person may
+	// not add to it.
+	NewTag = "new_tag"
 	// Busy is a photo that is on its way to the trash or back.
 	Busy = "busy"
 )
@@ -177,11 +185,21 @@ type who int
 const (
 	members who = iota
 	contributors
-	managers
+	// correctors manage the library, or have added the photo themselves.
+	correctors
 )
 
-func (who who) includes(role string) bool {
-	return who == members || role == "owner" || role == "manager" || who == contributors && role == "contributor"
+// refuses returns why somebody may not do it with a photo, or nothing.
+func (who who) refuses(photo photolist.Seen) string {
+	switch {
+	case who == members || photo.Role == "owner" || photo.Role == "manager":
+		return ""
+	case photo.Role != "contributor":
+		return NotAllowed
+	case who == correctors && !photo.Own:
+		return NotYours
+	}
+	return ""
 }
 
 // entry says who has made a change, for the history of each photo.
@@ -377,11 +395,12 @@ func (batch *batch) lock(ctx context.Context, rules rules, ids []string) error {
 	seen := map[string]bool{}
 	for _, photo := range photos {
 		seen[photo.ID] = true
+		refusal := rules.who.refuses(photo)
 		switch {
 		case !rules.trash && photo.State != "active" && !onItsWayBack(photo):
 			batch.refuse(photo.ID, Gone)
-		case !rules.who.includes(photo.Role):
-			batch.refuse(photo.ID, NotAllowed)
+		case refusal != "":
+			batch.refuse(photo.ID, refusal)
 		case rules.arrived && onItsWayBack(photo):
 			batch.again = append(batch.again, photo.ID)
 		default:

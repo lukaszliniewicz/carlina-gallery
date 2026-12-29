@@ -119,7 +119,7 @@ class Uploads {
         const status = await statusOf(upload.id!).catch(() => undefined);
         if (status?.state === 'ready') upload.state = 'done';
         else if (status?.state === 'conflict') this.fail(upload, 'exists');
-        else if (status?.state === 'failed' || status?.state === 'cancelled') this.fail(upload, 'unknown');
+        else if (status?.state === 'failed' || status?.state === 'cancelled') this.fail(upload, status.unreadable ? 'no_photo' : 'unknown');
       }));
       if (this.done > before) void refreshLists();
     }

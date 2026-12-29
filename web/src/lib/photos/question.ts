@@ -1,4 +1,4 @@
-import { addressOf, conditionsIn, selectionOf } from '../search/labels';
+import { addressOf, conditionsIn, selectionsOf } from '../search/labels';
 import type { Question } from './api';
 
 /** The address of a photo says through which photos its arrows lead. */
@@ -11,7 +11,7 @@ export function questionIn(search: string): Question {
   const inside = query.get('inside');
   if (inside) return { selection: { folder: inside } };
   const conditions = conditionsIn(search);
-  const all = [...(query.has('favourites') ? [{ favourite: 'mine' }] : []), ...conditions.map(selectionOf)];
+  const all = [...(query.has('favourites') ? [{ favourite: 'mine' }] : []), ...selectionsOf(conditions)];
   if (!all.length) return {};
   const best = conditions.some(([kind]) => kind === 'meaning' || kind === 'like');
   return { selection: all.length > 1 ? { all } : all[0], ...(best && { sort: 'meaning' }) };

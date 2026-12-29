@@ -23,8 +23,15 @@ describe('conditions in an address', () => {
     expect(questionIn('')).toEqual({});
   });
 
+  it('mean one or the other where a photo can only have one', () => {
+    expect(questionIn('?taken=2023&tag=a&place=7&taken=2024-summer&tag=b&country=PL').selection).toEqual({ all: [
+      { any: [{ taken: '2023' }, { taken: '2024-summer' }] }, { tag: 'a' }, { any: [{ place: 7 }, { country: 'PL' }] }, { tag: 'b' }
+    ] });
+    expect(nameOf(['country', 'PL'])).toBe('Poland');
+  });
+
   it('are only those that are known', () => {
-    expect(conditionsIn('?is=nonsense&__proto__=x&for=a&tag=t')).toEqual([['tag', 't']]);
+    expect(conditionsIn('?is=nonsense&__proto__=x&for=a&country=Poland&tag=t')).toEqual([['tag', 't']]);
   });
 
   it('come from suggestions, but an album is a page', () => {

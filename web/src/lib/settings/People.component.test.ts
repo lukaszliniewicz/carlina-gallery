@@ -43,7 +43,7 @@ describe('people', () => {
 
   it('gives access with one choice, and keeps what a person may see of places', async () => {
     const { server, user } = show();
-    await user.selectOptions((await entry('Cyril')).getByLabelText('Access to My photos'), 'May add and change photos');
+    await user.selectOptions((await entry('Cyril')).getByLabelText('Access to My photos'), 'May add photos');
     await waitFor(() => expect(server.calls(`PUT ${members}/${cyril.id}`)).toHaveLength(1));
     expect(server.calls(`PUT ${members}/${cyril.id}`)[0].body).toEqual({ role: 'contributor', location_precision: 'exact' });
 
