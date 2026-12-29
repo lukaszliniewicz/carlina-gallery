@@ -91,8 +91,11 @@ func TestMigration175ChangesNothingThatPeopleSee(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Programs of the time have kept the table of tags, and have jobs of their own.
-	testsupport.Exec(t, pool, `INSERT INTO carlina.jobs (queue, kind) VALUES ('test', 'test.other')`)
-	testsupport.Exec(t, pool, `INSERT INTO carlina.photo_tags (asset_id, tag_id, origin) SELECT asset_id, tag_id, origin FROM carlina.photo_tags_now`)
+	if _, err := pool.Exec(t.Context(), `
+		WITH job AS (INSERT INTO carlina.jobs (queue, kind) VALUES ('test', 'test.other'))
+		INSERT INTO carlina.photo_tags (asset_id, tag_id, origin) SELECT asset_id, tag_id, origin FROM carlina.photo_tags_now`); err != nil {
+		t.Fatal(err)
+	}
 
 	query := func(statement string, arguments ...any) string {
 		t.Helper()

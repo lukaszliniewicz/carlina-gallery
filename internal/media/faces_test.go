@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -147,15 +148,15 @@ func TestDescribeFace(t *testing.T) {
 		{"close-up", face(300, 200, 400, 512, 0.9), image.Rect(300, 200, 700, 712), image.Rect(0, 0, 1000, 800), 500},
 		{"at the edge", face(-40, 100, 100, 100, 0.9), image.Rect(0, 100, 60, 200), image.Rect(0, 50, 110, 250), 200},
 	} {
-		got, area, longest := describeFace(test.face, 1000, 800)
-		if area != test.cutOut || longest != test.longest {
-			t.Errorf("%s: cut-out = %v with %d pixels, want %v with %d", test.name, area, longest, test.cutOut, test.longest)
+		got, area := describeFace(test.face, 1000, 800)
+		if longest, _, _ := strings.Cut(cut("photo.v", "face.jpg", area, test.face.longerSide())[2], ","); area != test.cutOut || longest != strconv.Itoa(test.longest) {
+			t.Errorf("%s: cut-out = %v with %s pixels, want %v with %d", test.name, area, longest, test.cutOut, test.longest)
 		}
 		if want := part(test.box, image.Rect(0, 0, 1000, 800)); got.Box != want {
 			t.Errorf("%s: box = %v, want %v", test.name, got.Box, want)
 		}
 	}
-	if _, area, _ := describeFace(face(-50, 10, 40, 40, 0.9), 1000, 800); !area.Empty() {
+	if _, area := describeFace(face(-50, 10, 40, 40, 0.9), 1000, 800); !area.Empty() {
 		t.Errorf("a face outside the photo has the cut-out %v", area)
 	}
 }

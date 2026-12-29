@@ -19,6 +19,7 @@ import (
 // FaceFinder finds the faces in one picture, and has a vector of a model for each.
 type FaceFinder interface {
 	FindFaces(context.Context, media.Original, func([]media.Face) error) error
+	CutOutAgain(context.Context, media.Original, []media.Face, func([]media.Face) error) error
 	DescribeFaces(ctx context.Context, model string, cutOuts []media.CutOut) ([][]float32, error)
 }
 
@@ -49,12 +50,23 @@ func (worker *MediaWorker) useFaces(ctx context.Context, job jobs.Job) (previews
 		}
 	}
 	for _, model := range work.Models {
-		if err := worker.describeFaces(ctx, job.CurrentLease(), work.Work, model); err != nil {
+		if waiting, err := worker.describeFaces(ctx, job.CurrentLease(), work.Work, model); err != nil {
 			return work.Work, jobs.Job{}, err
+		} else if waiting != nil {
+			return work.Work, *waiting, nil
 		}
 	}
 	ended, err := worker.options.Faces.Complete(ctx, job.CurrentLease(), work.Work)
 	return work.Work, ended, err
+}
+
+// sortPeople gives new faces to people. It needs the database only.
+func (worker *MediaWorker) sortPeople(ctx context.Context, job jobs.Job) (previews.Work, jobs.Job, error) {
+	if worker.options.Faces == nil {
+		return previews.Work{}, jobs.Job{}, previewOutage("media.renderer_unavailable", "the search for faces is not available on this worker")
+	}
+	ended, err := worker.options.Faces.SortPeople(ctx, job)
+	return previews.Work{}, ended, err
 }
 
 // searchPhoto finds the faces in a photo that was read before, in the large preview
@@ -92,26 +104,69 @@ func (worker *MediaWorker) searchPhoto(ctx context.Context, lease jobs.Lease, wo
 	return nil, err
 }
 
-// describeFaces makes the vectors that a model lacks, from the cut-outs.
-func (worker *MediaWorker) describeFaces(ctx context.Context, lease jobs.Lease, work previews.Work, model string) (err error) {
+// describeFaces makes the vectors that a model lacks, from the cut-outs. If some of
+// those are lost and the original has to be fetched for new ones, the job is already
+// back in the queue and comes as the result.
+func (worker *MediaWorker) describeFaces(ctx context.Context, lease jobs.Lease, work previews.Work, model string) (waiting *jobs.Job, err error) {
 	unknown, err := worker.options.Faces.Unknown(ctx, work, model)
 	if err != nil || len(unknown) == 0 {
-		return err
+		return nil, err
+	}
+	if waiting, err := worker.readCutOuts(ctx, lease, work, unknown); err != nil || waiting != nil {
+		return waiting, err
 	}
 	ctx, finish := observability.Start(ctx, observability.MediaFaceVectors)
 	defer func() { finish(observability.OutcomeForError(err)) }()
 	cutOuts := make([]media.CutOut, len(unknown))
 	for index, face := range unknown {
-		if face.CutOut.JPEG, err = worker.readCutOut(ctx, face); err != nil {
-			return err
-		}
 		cutOuts[index] = face.CutOut
 	}
 	vectors, err := worker.options.FaceFinder.DescribeFaces(ctx, model, cutOuts)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return worker.options.Faces.PublishVectors(ctx, lease, work, model, unknown, vectors)
+	return nil, worker.options.Faces.PublishVectors(ctx, lease, work, model, unknown, vectors)
+}
+
+// readCutOuts fills in the pictures of faces. Those that are gone are cut out again
+// from the original. A new search would find other faces, and nobody would know any
+// more whose they are.
+func (worker *MediaWorker) readCutOuts(ctx context.Context, lease jobs.Lease, work previews.Work, wanted []faces.Unknown) (waiting *jobs.Job, err error) {
+	var lost []media.Face
+	var places []int
+	for index := range wanted {
+		face := &wanted[index]
+		face.CutOut.JPEG, err = worker.readCutOut(ctx, *face)
+		if errors.Is(err, storage.ErrObjectNotFound) {
+			lost, places = append(lost, media.Face{CutOut: face.CutOut.Area, Pixels: face.Pixels}), append(places, index)
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if len(lost) == 0 {
+		return nil, nil
+	}
+	var made []faces.Face
+	waiting, err = worker.withOriginal(ctx, lease, work, func(original media.Original) error {
+		return worker.options.FaceFinder.CutOutAgain(ctx, original, lost, func(again []media.Face) error {
+			for index, face := range again {
+				place := &wanted[places[index]]
+				staged, err := storeCutOut(ctx, worker.stores[place.BackendKey], place.ID, face.Path)
+				if err != nil {
+					return err
+				}
+				made = append(made, faces.Face{Face: face, ID: place.ID, Bytes: staged.Bytes, SHA256: staged.SHA256})
+				if place.CutOut.JPEG, err = worker.readCutOut(ctx, *place); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	})
+	if err != nil || waiting != nil {
+		return waiting, err
+	}
+	return nil, worker.options.Faces.Renew(ctx, lease, work, made)
 }
 
 func (worker *MediaWorker) readCutOut(ctx context.Context, face faces.Unknown) ([]byte, error) {
@@ -125,7 +180,7 @@ func (worker *MediaWorker) readCutOut(ctx context.Context, face faces.Unknown) (
 	}
 	opened, err := store.Open(ctx, key, 0, -1)
 	if errors.Is(err, storage.ErrObjectNotFound) {
-		return nil, &previewFailure{Failure: jobs.Failure{Code: "media.object_missing", Message: "the cut-out of a face is missing in its store"}}
+		return nil, err
 	}
 	if err != nil {
 		return nil, previewOutage("media.object_read", "a cut-out could not be read")

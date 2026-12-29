@@ -15,6 +15,8 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/people"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
@@ -33,6 +35,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 	library := testlibrary.New(t, 142_000)
 	library.AddVectors(t)
 	library.AddPlaces(t)
+	library.AddFaces(t)
 	// Ben sees the first two libraries, with 130,000 photos.
 	user, session := testlibrary.ID("person", 2), testlibrary.ID("session", 2)
 	page := make([]string, 60)
@@ -56,6 +59,12 @@ func TestPagesThatRequestsRead(t *testing.T) {
 	}
 	var files []string
 	if err := library.Pool.QueryRow(t.Context(), `SELECT array_agg(sha256::text) FROM carlina.asset_revisions WHERE asset_id = ANY($1::uuid[])`, page).Scan(&files); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := library.Pool.Exec(t.Context(), `
+		UPDATE carlina.people SET waiting_since = now() WHERE person_id = (
+			SELECT person_id FROM carlina.people JOIN carlina.person_faces USING (person_id) WHERE library_id = $1::uuid
+			GROUP BY person_id HAVING count(*) = 1 ORDER BY person_id LIMIT 1)`, testlibrary.ID("library", 1)); err != nil {
 		t.Fatal(err)
 	}
 	claim := fillQueue(t, library.Pool, user)
@@ -128,6 +137,12 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		{"list a photo after a change", 400, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			return 1, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 				return photos.Refresh(ctx, tx, []string{testlibrary.ID("photo", 3000)})
+			})
+		}, 1},
+		{"a new face looks for its people", 5500, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			return 1, pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
+				_, err := people.SortSome(ctx, transaction, media.SFace, testlibrary.ID("library", 1))
+				return err
 			})
 		}, 1},
 		{"months of the trash", 800, months(choose(t, `{"trashed":true}`)), 568},

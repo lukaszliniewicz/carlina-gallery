@@ -1,0 +1,400 @@
+//go:build integration
+
+package people
+
+import (
+	"context"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
+)
+
+// gallery is a library in which the tests say what each face looks like.
+type gallery struct {
+	*testsupport.Gallery
+	*Repository
+	names map[string]string // of the faces, by their IDs
+	ids   map[string]string
+}
+
+// seen is a face in a photo. Two faces with the same looks are as alike as the cosine
+// of the angle between them, and with different looks not at all.
+type seen struct {
+	name    string
+	looks   int
+	degrees float64
+	// score and pixels are those of a clear face if they are missing.
+	score  float64
+	pixels int
+}
+
+func newGallery(t *testing.T) *gallery {
+	t.Helper()
+	pool, err := database.Open(t.Context(), testdb.URL(t), database.PoolSettings{MaxConnections: 12, ConnectTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return &gallery{Gallery: testsupport.NewGallery(t, pool, "people"), Repository: New(pool), names: map[string]string{}, ids: map[string]string{}}
+}
+
+func (g *gallery) in(t *testing.T, change func(pgx.Tx) error) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), g.pool, change); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// photo adds a photo with faces, which nobody has sorted yet.
+func (g *gallery) photo(t *testing.T, faces ...seen) testsupport.Photo {
+	t.Helper()
+	photo := g.AddPhoto(t, testsupport.Original{Width: 3000, Height: 2000})
+	g.find(t, photo, faces...)
+	return photo
+}
+
+func (g *gallery) find(t *testing.T, photo testsupport.Photo, faces ...seen) {
+	t.Helper()
+	g.in(t, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `
+			INSERT INTO carlina.face_searches (revision_id, asset_id, library_id, detector)
+			SELECT $1::uuid, asset_id, library_id, 'test' FROM carlina.assets WHERE asset_id = $2::uuid`, photo.RevisionID, photo.AssetID); err != nil {
+			return err
+		}
+		for index, face := range faces {
+			if face.score == 0 {
+				face.score = 0.9
+			}
+			if face.pixels == 0 {
+				face.pixels = 300
+			}
+			vector := make([]float32, 8)
+			angle := face.degrees * math.Pi / 180
+			vector[2*face.looks], vector[2*face.looks+1] = float32(math.Cos(angle)), float32(math.Sin(angle))
+			var id string
+			if err := tx.QueryRow(t.Context(), `
+				INSERT INTO carlina.faces (face_id, revision_id, x, y, width, height, landmarks, score, pixels, store_id,
+					cutout_x, cutout_y, cutout_width, cutout_height, byte_length, sha256)
+				SELECT gen_random_uuid(), $1::uuid, $2::real, 0.25, 0.1, 0.1, array_fill(0.5::real, ARRAY[10]), $3, $4, $5::uuid, 0, 0, 1, 1, 1, repeat('a', 64)
+				RETURNING face_id::text`, photo.RevisionID, 0.1*float64(index), face.score, face.pixels, g.StoreID).Scan(&id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(t.Context(), `
+				INSERT INTO carlina.face_vectors (face_id, model, embedding) VALUES ($1::uuid, $2, $3::real[]::halfvec)`, id, media.SFace, vector); err != nil {
+				return err
+			}
+			g.names[id], g.ids[face.name] = face.name, id
+			if err := Arrived(t.Context(), tx, media.SFace, g.LibraryID, []string{id}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// sort does what the job does.
+func (g *gallery) sort(t *testing.T) {
+	t.Helper()
+	for done := false; !done; {
+		g.in(t, func(tx pgx.Tx) (err error) {
+			done, err = SortSome(t.Context(), tx, media.SFace, g.LibraryID)
+			return err
+		})
+	}
+}
+
+// arrive adds one photo after the other, each with one face, and sorts it at once.
+func (g *gallery) arrive(t *testing.T, faces ...seen) {
+	t.Helper()
+	for _, face := range faces {
+		g.photo(t, face)
+		g.sort(t)
+	}
+}
+
+func (g *gallery) text(t *testing.T, query string, arguments ...any) (text string) {
+	t.Helper()
+	if err := g.pool.QueryRow(t.Context(), query, arguments...).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
+// of returns the ID of the person to whom a face belongs.
+func (g *gallery) of(t *testing.T, name string) string {
+	t.Helper()
+	return g.text(t, `SELECT person_id::text FROM carlina.person_faces WHERE face_id = $1::uuid`, g.ids[name])
+}
+
+func (g *gallery) faces(names ...string) []string {
+	ids := make([]string, len(names))
+	for index, name := range names {
+		ids[index] = g.ids[name]
+	}
+	return ids
+}
+
+// groups lists who has which faces, such as "a b c | d", with the name of a person in
+// front if there is one. Confirmed faces have a star.
+func (g *gallery) groups(t *testing.T) string {
+	t.Helper()
+	rows, err := g.pool.Query(t.Context(), `
+		SELECT person.name, array_agg(face.face_id::text), array_agg(face.confirmed)
+		FROM carlina.people AS person JOIN carlina.person_faces AS face USING (person_id) GROUP BY person_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	var ids []string
+	var confirmed []bool
+	groups := []string{}
+	if _, err := pgx.ForEachRow(rows, []any{&name, &ids, &confirmed}, func() error {
+		faces := make([]string, len(ids))
+		for index, id := range ids {
+			if faces[index] = g.names[id]; confirmed[index] {
+				faces[index] += "*"
+			}
+		}
+		slices.Sort(faces)
+		group := strings.Join(faces, " ")
+		if name != "" {
+			group = name + ": " + group
+		}
+		groups = append(groups, group)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(groups)
+	return strings.Join(groups, " | ")
+}
+
+func (g *gallery) expect(t *testing.T, want string) {
+	t.Helper()
+	if got := g.groups(t); got != want {
+		t.Fatalf("groups are\n  %s, want\n  %s", got, want)
+	}
+	g.check(t)
+}
+
+// check finds what must never be, whatever has happened before.
+func (g *gallery) check(t *testing.T) {
+	t.Helper()
+	for what, query := range map[string]string{
+		"people without a face": `
+			SELECT count(*) FROM carlina.people AS person WHERE NOT EXISTS (SELECT FROM carlina.person_faces AS face WHERE face.person_id = person.person_id)`,
+		"certain faces of nobody": `
+			SELECT count(*) FROM carlina.faces AS face WHERE score >= 0.75 AND NOT EXISTS (SELECT FROM carlina.person_faces AS member WHERE member.face_id = face.face_id)`,
+		"exemplars of somebody else": `
+			SELECT count(*) FROM carlina.exemplars AS exemplar JOIN carlina.person_faces AS face USING (face_id) WHERE exemplar.person_id <> face.person_id`,
+		"faces with somebody from whom they were taken": `
+			SELECT count(*) FROM carlina.person_faces JOIN carlina.faces_taken_away USING (face_id, person_id)`,
+		"photos that are counted wrongly": `
+			SELECT count(*) FROM (SELECT FROM carlina.person_faces GROUP BY person_id, asset_id HAVING count(*) FILTER (WHERE NOT again) <> 1) AS wrong`,
+		"faces with a wrong origin": `
+			SELECT count(*) FROM carlina.person_faces AS face LEFT JOIN carlina.listed_photos AS photo ON photo.asset_id = face.asset_id AND photo.trashed_at IS NULL
+			WHERE photo.origin_id IS DISTINCT FROM face.origin_id`,
+	} {
+		if wrong := g.text(t, `SELECT (`+query+`)::text`); wrong != "0" {
+			t.Errorf("%s %s", wrong, what)
+		}
+	}
+}
+
+func TestFacesOfOnePersonBecomeAGroup(t *testing.T) {
+	g := newGallery(t)
+	g.arrive(t, seen{name: "a1", degrees: 0}, seen{name: "b1", looks: 1}, seen{name: "a2", degrees: 48})
+	g.expect(t, "a1 | a2 | b1") // 0.67 for two faces is not enough.
+	g.arrive(t, seen{name: "a3", degrees: 24})
+	g.expect(t, "a1 a2 a3 | b1")
+	number := g.of(t, "a1")
+	g.arrive(t, seen{name: "a4", degrees: 30}, seen{name: "b2", looks: 1, degrees: 10})
+	g.expect(t, "a1 a2 a3 a4 | b1 b2") // Two pictures of the same moment are.
+	if now := g.of(t, "a4"); now != number {
+		t.Error("the group has got another number")
+	}
+}
+
+// Small faces are too much alike, and uncertain finds are often no faces.
+func TestPoorFacesMakeNoGroups(t *testing.T) {
+	g := newGallery(t)
+	g.arrive(t, seen{name: "a1", pixels: 60}, seen{name: "a2", pixels: 60}, seen{name: "a3", pixels: 60}, seen{name: "a4", score: 0.7})
+	g.expect(t, "a1 | a2 | a3")
+	g.arrive(t, seen{name: "b1"}, seen{name: "b2"}, seen{name: "b3"})
+	g.expect(t, "a1 | a2 | a3 | b1 b2 b3")
+	// They join others, but not if they are really tiny.
+	g.arrive(t, seen{name: "a5", pixels: 60}, seen{name: "a6", pixels: 40})
+	g.expect(t, "a1 | a2 | a3 | a5 b1 b2 b3 | a6")
+}
+
+func TestTwoFacesInAPhotoAreNotTheSamePerson(t *testing.T) {
+	g := newGallery(t)
+	g.photo(t, seen{name: "a1"}, seen{name: "twin1", degrees: 8})
+	g.photo(t, seen{name: "a2"}, seen{name: "twin2", degrees: 8})
+	g.photo(t, seen{name: "a3"}, seen{name: "twin3", degrees: 8})
+	g.sort(t)
+	for _, group := range strings.Split(g.groups(t), " | ") {
+		if strings.Contains(group, "1") && strings.Count(group, "1") > 1 || strings.Count(group, "2") > 1 || strings.Count(group, "3") > 1 {
+			t.Errorf("two faces of a photo are together: %s", group)
+		}
+	}
+	g.check(t)
+}
+
+// Between 0 and 90 degrees there is a face every five degrees, each very much like
+// the next one. The two ends have nothing in common.
+func TestAChainOfFacesDoesNotJoinTwoPeople(t *testing.T) {
+	for _, seed := range []uint64{1, 2, 3, 4} {
+		g := newGallery(t)
+		var chain []seen
+		for degrees := 0; degrees <= 90; degrees += 5 {
+			chain = append(chain, seen{name: string(rune('a' + degrees/5)), degrees: float64(degrees)})
+		}
+		if seed > 1 {
+			rand.New(rand.NewPCG(seed, 0)).Shuffle(len(chain), func(one, other int) { chain[one], chain[other] = chain[other], chain[one] }) //nolint:gosec // the same each time
+		}
+		g.arrive(t, chain...)
+		groups := g.groups(t)
+		for _, group := range strings.Split(groups, " | ") {
+			faces := strings.Fields(group)
+			if first, last := faces[0][0], faces[len(faces)-1][0]; int(last-first)*5 > 80 {
+				t.Errorf("seed %d: a group from %d to %d degrees: %s", seed, int(first-'a')*5, int(last-'a')*5, groups)
+			}
+		}
+		g.check(t)
+	}
+}
+
+// The order in which photos arrive says little about the people in them.
+func TestFacesThatCameTooEarlyFollow(t *testing.T) {
+	g := newGallery(t)
+	// The first one is like the third and the fourth, but not like the second.
+	g.arrive(t, seen{name: "a1", degrees: 0}, seen{name: "a2", degrees: 60}, seen{name: "a3", degrees: 53}, seen{name: "a4", degrees: 48})
+	g.expect(t, "a1 | a2 a3 a4")
+	g.arrive(t, seen{name: "a5", degrees: 30})
+	g.expect(t, "a1 a2 a3 a4 a5")
+}
+
+func (g *gallery) name(t *testing.T, name string, faces ...string) string {
+	t.Helper()
+	id := g.of(t, faces[0])
+	if _, err := g.Change(t.Context(), g.UserID, id, Change{Name: &name, Faces: Faces{Are: g.faces(faces...)}}); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestANewFaceJoinsAPerson(t *testing.T) {
+	g := newGallery(t)
+	g.arrive(t, seen{name: "a1"}, seen{name: "a2", degrees: 10}, seen{name: "a3", degrees: 20}, seen{name: "a4", degrees: 30},
+		seen{name: "b1", degrees: 95}, seen{name: "b2", degrees: 100}, seen{name: "b3", degrees: 105})
+	g.expect(t, "a1 a2 a3 a4 | b1 b2 b3")
+	anna := g.name(t, "Anna", "a1", "a2", "a3")
+	g.sort(t)
+	g.arrive(t, seen{name: "a5", degrees: 40})
+	g.expect(t, "Anna: a1* a2* a3* a4 a5 | b1 b2 b3")
+	if g.of(t, "a5") != anna {
+		t.Error("the person has got another number")
+	}
+	// Nobody has said anything about a4 and a5, so they do not speak for Anna.
+	if exemplars := g.text(t, `SELECT count(*)::text FROM carlina.exemplars WHERE person_id = $1::uuid`, anna); exemplars != "3" {
+		t.Errorf("Anna has %s exemplars, want the three confirmed ones", exemplars)
+	}
+	// This one is like two people and stays alone.
+	g.name(t, "Ben", "b1", "b2", "b3")
+	g.sort(t)
+	g.arrive(t, seen{name: "between", degrees: 55})
+	g.expect(t, "Anna: a1* a2* a3* a4 a5 | Ben: b1* b2* b3* | between")
+}
+
+// Somebody who has just got a name also gets the faces that came one by one before.
+func TestANameBringsFacesFromBefore(t *testing.T) {
+	g := newGallery(t)
+	g.arrive(t, seen{name: "a1"}, seen{name: "a2", degrees: 24}, seen{name: "a3", degrees: 48}, seen{name: "single", degrees: 62, pixels: 60})
+	g.expect(t, "a1 a2 a3 | single")
+	g.name(t, "Anna", "a1", "a2", "a3")
+	g.sort(t)
+	g.expect(t, "Anna: a1* a2* a3* | single")
+	g.arrive(t, seen{name: "a4", degrees: 40})
+	if _, err := g.Check(t.Context(), g.UserID, g.of(t, "a4"), Faces{Are: g.faces("a4")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	g.sort(t)
+	g.expect(t, "Anna: a1* a2* a3* a4* single")
+}
+
+func TestAnotherModelComparesTheSamePeople(t *testing.T) {
+	g := newGallery(t)
+	g.arrive(t, seen{name: "a1"}, seen{name: "a2", degrees: 10}, seen{name: "a3", degrees: 20}, seen{name: "b1", looks: 1})
+	exec := func(statement string) { testsupport.Exec(t, g.pool, statement) }
+	exec(`INSERT INTO carlina.face_vectors (face_id, model, embedding) SELECT face_id, 'another', '[1,0]' FROM carlina.face_vectors`)
+	g.in(t, func(tx pgx.Tx) error { return UseModel(t.Context(), tx, "another") })
+	g.expect(t, "a1 a2 a3 | b1")
+	if dimensions := g.text(t, `SELECT string_agg(DISTINCT vector_dims(embedding)::text, ' ') FROM carlina.exemplars`); dimensions != "2" {
+		t.Errorf("the exemplars have %s numbers, want those of the new model", dimensions)
+	}
+	// Nobody knows yet how alike two faces are for this model.
+	g.in(t, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `UPDATE carlina.people SET waiting_since = now()`); err != nil {
+			return err
+		}
+		for range 2 {
+			if _, err := SortSome(t.Context(), tx, "another", g.LibraryID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	g.expect(t, "a1 a2 a3 | b1")
+}
+
+func TestTheTrashAndTheNumbers(t *testing.T) {
+	g := newGallery(t)
+	photo := g.photo(t, seen{name: "a1"})
+	g.sort(t)
+	origin := func() string {
+		return g.text(t, `SELECT COALESCE(origin_id::text, 'none') FROM carlina.person_faces WHERE face_id = $1::uuid`, g.ids["a1"])
+	}
+	if got := origin(); got != g.LibraryID {
+		t.Errorf("origin %s, want the library", got)
+	}
+	g.SetTrashed(t, photo.AssetID, true)
+	if got := origin(); got != "none" {
+		t.Errorf("origin %s in the trash", got)
+	}
+	g.SetTrashed(t, photo.AssetID, false)
+	if got := origin(); got != g.LibraryID {
+		t.Errorf("origin %s after the trash", got)
+	}
+	g.check(t)
+}
+
+func inBackground(ctx context.Context, pool *pgxpool.Pool, library string, stop <-chan struct{}) error {
+	for {
+		select {
+		case <-stop:
+			return nil
+		default:
+		}
+		if _, err := database.Retry(ctx, func() (done bool, err error) {
+			err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				done, err = SortSome(ctx, tx, media.SFace, library)
+				return err
+			})
+			return done, err
+		}); err != nil {
+			return err
+		}
+	}
+}

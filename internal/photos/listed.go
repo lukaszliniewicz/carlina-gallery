@@ -1,4 +1,5 @@
-// Package photos keeps the list of all photos that can be shown.
+// Package photos keeps the list of all photos that can be shown, and which of the
+// faces of people are in one of them.
 package photos
 
 import (
@@ -106,18 +107,35 @@ func refresh(ctx context.Context, transaction pgx.Tx, chosen string, ids []strin
 		WHERE photo IS DISTINCT FROM EXCLUDED`, assetIDs); err != nil {
 		return fmt.Errorf("bring the list of photos up to date: %w", err)
 	}
+	// Somebody who changes people locks their faces in the same order.
+	if _, err := transaction.Exec(ctx, `
+		UPDATE carlina.person_faces AS face SET origin_id = changed.origin_id
+		FROM (
+			SELECT face.face_id, photo.origin_id FROM carlina.person_faces AS face
+			LEFT JOIN carlina.listed_photos AS photo ON photo.asset_id = face.asset_id AND photo.trashed_at IS NULL
+			WHERE face.asset_id = ANY($1::uuid[]) AND face.origin_id IS DISTINCT FROM photo.origin_id
+			ORDER BY face.face_id FOR NO KEY UPDATE OF face
+		) AS changed
+		WHERE face.face_id = changed.face_id`, assetIDs); err != nil {
+		return fmt.Errorf("bring the faces in photos up to date: %w", err)
+	}
 	return nil
 }
 
-// Differences returns photos for which the list is wrong. There are none, unless
-// somebody has forgotten to call Refresh.
+// Differences returns photos for which the list or their faces are wrong. There are
+// none, unless somebody has forgotten to call Refresh.
 func Differences(ctx context.Context, database interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }) ([]string, error) {
 	rows, err := database.Query(ctx, `
 		SELECT asset_id::text FROM (`+listed+`) AS wanted
 		FULL JOIN carlina.listed_photos AS present USING (asset_id)
-		WHERE wanted IS DISTINCT FROM present ORDER BY asset_id`)
+		WHERE wanted IS DISTINCT FROM present
+		UNION
+		SELECT face.asset_id::text FROM carlina.person_faces AS face
+		LEFT JOIN carlina.listed_photos AS photo ON photo.asset_id = face.asset_id AND photo.trashed_at IS NULL
+		WHERE face.origin_id IS DISTINCT FROM photo.origin_id
+		ORDER BY 1`)
 	if err != nil {
 		return nil, fmt.Errorf("compare the list of photos: %w", err)
 	}

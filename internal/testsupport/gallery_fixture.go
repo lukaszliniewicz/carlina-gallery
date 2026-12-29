@@ -357,7 +357,7 @@ func Relist(t testing.TB, database Beginner, assetIDs ...string) {
 // no list yet.
 func list(ctx context.Context, tx pgx.Tx, assetID string) error {
 	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT to_regclass('carlina.listed_photos') IS NOT NULL`).Scan(&exists); err != nil || !exists {
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('carlina.person_faces') IS NOT NULL`).Scan(&exists); err != nil || !exists {
 		return err
 	}
 	return photos.Refresh(ctx, tx, []string{assetID})

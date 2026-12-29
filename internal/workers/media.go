@@ -19,6 +19,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/people"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"golang.org/x/sync/semaphore"
@@ -443,6 +444,8 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 		return worker.processPictures(jobContext, job, summary, worker.makePreviews)
 	case faces.JobKind:
 		return worker.processPictures(jobContext, job, summary, worker.useFaces)
+	case people.JobKind:
+		return worker.processPictures(jobContext, job, summary, worker.sortPeople)
 	case mediaDeepZoomPyramidJobKind:
 		return worker.processDeepZoomPyramid(jobContext, job, summary)
 	case mediaDeepZoomReclaimJobKind:

@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/people"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
@@ -58,13 +59,18 @@ func (repository *Repository) SetEnabled(ctx context.Context, actor settings.Act
 
 // UseModels chooses the models that tell faces apart. The first one is in use. One
 // after it works through the library meanwhile, and calling this again in the
-// other order changes over. The vectors of all other models are deleted.
+// other order changes over. Whom the faces belong to stays, only new ones are
+// compared by the other model. The vectors of all other models are deleted.
 func (repository *Repository) UseModels(ctx context.Context, actor settings.Actor, models ...string) error {
 	return repository.change(ctx, actor, func(ctx context.Context, transaction pgx.Tx, chosen *record) error {
+		before := chosen.models()[0]
 		chosen.Models = models
 		_, err := transaction.Exec(ctx, `DELETE FROM carlina.face_vectors WHERE model <> ALL($1::text[])`, chosen.models())
 		if err != nil {
 			return fmt.Errorf("delete the vectors of other models: %w", err)
+		}
+		if now := chosen.models()[0]; now != before {
+			return people.UseModel(ctx, transaction, now)
 		}
 		return nil
 	})
@@ -83,10 +89,13 @@ func (repository *Repository) change(
 	})
 }
 
-// DeleteAll removes everything about faces and switches the search off, because it
-// would find them all again. The files are due at once.
+// DeleteAll removes everything about faces and people, and switches the search off,
+// because it would find them all again. The files are due at once.
 func (repository *Repository) DeleteAll(ctx context.Context, actor settings.Actor) error {
 	return repository.change(ctx, actor, func(ctx context.Context, transaction pgx.Tx, chosen *record) error {
+		if err := people.DeleteAll(ctx, transaction); err != nil {
+			return err
+		}
 		for _, statement := range []string{
 			`WITH removed AS (DELETE FROM carlina.faces RETURNING store_id, face_id)
 			INSERT INTO carlina.preview_files_to_delete (store_id, object_key, delete_after)

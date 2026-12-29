@@ -9,6 +9,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/people"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
@@ -16,6 +17,7 @@ import (
 type Unknown struct {
 	ID         string
 	BackendKey string // the store of its cut-out
+	Pixels     int
 	// CutOut comes without the picture.
 	CutOut media.CutOut
 }
@@ -23,7 +25,7 @@ type Unknown struct {
 // Unknown lists the faces of a photo that a model does not know.
 func (repository *Repository) Unknown(ctx context.Context, work previews.Work, model string) ([]Unknown, error) {
 	rows, err := repository.pool.Query(ctx, `
-		SELECT face.face_id::text, store.backend_key, face.cutout_x, face.cutout_y, face.cutout_width, face.cutout_height, face.landmarks
+		SELECT face.face_id::text, store.backend_key, face.pixels, face.cutout_x, face.cutout_y, face.cutout_width, face.cutout_height, face.landmarks
 		FROM carlina.faces AS face
 		JOIN carlina.stores AS store ON store.store_id = face.store_id
 		WHERE face.revision_id = $1::uuid AND NOT EXISTS (
@@ -35,7 +37,7 @@ func (repository *Repository) Unknown(ctx context.Context, work previews.Work, m
 	unknown, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (face Unknown, err error) {
 		var landmarks []float64
 		area := &face.CutOut.Area
-		err = row.Scan(&face.ID, &face.BackendKey, &area.X, &area.Y, &area.Width, &area.Height, &landmarks)
+		err = row.Scan(&face.ID, &face.BackendKey, &face.Pixels, &area.X, &area.Y, &area.Width, &area.Height, &landmarks)
 		copy(face.CutOut.Landmarks[:], landmarks)
 		return face, err
 	})
@@ -43,6 +45,23 @@ func (repository *Repository) Unknown(ctx context.Context, work previews.Work, m
 		return nil, fmt.Errorf("list faces without a vector: %w", err)
 	}
 	return unknown, nil
+}
+
+// Renew notes the new files of cut-outs that were lost, see step.
+func (repository *Repository) Renew(ctx context.Context, lease jobs.Lease, work previews.Work, made []Face) error {
+	err := repository.step(ctx, lease, work, func(transaction pgx.Tx, _ record) error {
+		for _, face := range made {
+			if _, err := transaction.Exec(ctx, `
+				UPDATE carlina.faces SET byte_length = $2, sha256 = $3 WHERE face_id = $1::uuid`, face.ID, face.Bytes, face.SHA256); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("renew the cut-outs of faces: %w", err)
+	}
+	return nil
 }
 
 // PublishVectors keeps one vector for each of the faces, see step. It keeps none if
@@ -64,9 +83,14 @@ func (repository *Repository) PublishVectors(
 				return err
 			}
 		}
-		_, err := transaction.Exec(ctx, `
-			DELETE FROM carlina.face_vectors WHERE face_id = ANY($1::uuid[]) AND model <> ALL($2::text[])`, ids, chosen.models())
-		return err
+		if _, err := transaction.Exec(ctx, `
+			DELETE FROM carlina.face_vectors WHERE face_id = ANY($1::uuid[]) AND model <> ALL($2::text[])`, ids, chosen.models()); err != nil {
+			return err
+		}
+		if model != chosen.models()[0] {
+			return nil
+		}
+		return people.Arrived(ctx, transaction, model, work.LibraryID, ids)
 	})
 	if err != nil {
 		return fmt.Errorf("publish the vectors of faces: %w", err)

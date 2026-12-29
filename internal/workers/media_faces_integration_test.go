@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,8 @@ type faceFixture struct {
 	described []string
 	// unable is the model that fails.
 	unable string
+	// cutAgain has the faces that were cut out a second time.
+	cutAgain []media.Face
 }
 
 func newFaceFixture(t *testing.T) *faceFixture {
@@ -71,6 +74,15 @@ func (f *faceFixture) FindFaces(_ context.Context, picture media.Original, use f
 		return f.broken
 	}
 	return use(f.sees)
+}
+
+func (f *faceFixture) CutOutAgain(_ context.Context, _ media.Original, lost []media.Face, use func([]media.Face) error) error {
+	f.cutAgain = append(f.cutAgain, lost...)
+	made := slices.Clone(lost)
+	for index := range made {
+		made[index].Path = f.sees[0].Path
+	}
+	return use(made)
 }
 
 func (f *faceFixture) DescribeFaces(_ context.Context, model string, cutOuts []media.CutOut) ([][]float32, error) {
@@ -255,7 +267,7 @@ func TestPhotosFromBeforeAreSearchedInTheBackground(t *testing.T) {
 	f.photo(t)
 	f.upload(t)
 	var order []string
-	for range 7 {
+	for range 9 {
 		if _, err := f.worker.RunOnce(t.Context(), 1); err != nil {
 			t.Fatal(err)
 		}
@@ -265,7 +277,7 @@ func TestPhotosFromBeforeAreSearchedInTheBackground(t *testing.T) {
 		}
 		order = append(order, kind)
 	}
-	want := []string{"media.preview", "media.preview", "media.preview", "media.inspect", "media.faces", "media.faces", "media.faces"}
+	want := []string{"media.preview", "media.preview", "media.preview", "media.inspect", "media.faces", "media.people", "media.faces", "media.people", "media.faces"}
 	if !slices.Equal(order, want) {
 		t.Errorf("order = %q, want %q", order, want)
 	}
@@ -424,7 +436,7 @@ func TestDeletingAllFacesLeavesThePhotos(t *testing.T) {
 	}
 	f.expect(t, faces.Status{})
 	if rows := f.number(t, `SELECT (SELECT count(*) FROM carlina.faces) + (SELECT count(*) FROM carlina.face_searches) +
-		(SELECT count(*) FROM carlina.face_vectors)`); rows != 0 {
+		(SELECT count(*) FROM carlina.face_vectors) + (SELECT count(*) FROM carlina.people) + (SELECT count(*) FROM carlina.person_faces)`); rows != 0 {
 		t.Errorf("%d rows are left", rows)
 	}
 	f.maintain(t)
@@ -527,17 +539,132 @@ func TestAModelThatFailsKeepsTheFaces(t *testing.T) {
 	if len(f.searched) != 1 {
 		t.Errorf("searched %d times, want once", len(f.searched))
 	}
+}
 
-	// A cut-out that is gone will not come back by itself.
+// A new search would find the same faces under other IDs, and nobody would know any
+// more whose they are.
+func TestALostCutOutIsMadeAgain(t *testing.T) {
+	f := newFaceFixture(t)
+	f.switchOn(t, true)
+	f.unseenPhoto(t)
+	f.maintain(t)
+	f.runAll(t)
+	files, before := f.cutOuts(t), f.belongings(t)
 	testsupport.Exec(t, f.pool, `DELETE FROM carlina.face_vectors`)
-	for _, file := range f.cutOuts(t) {
-		if err := os.Remove(file); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Remove(files[0]); err != nil {
+		t.Fatal(err)
 	}
 	f.maintain(t)
-	f.run(t, MediaSummary{Claimed: 1, Dead: 1})
-	f.expect(t, faces.Status{Enabled: true, Searched: 1, Failed: 1, Faces: 2})
+	f.runAll(t)
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Faces: 2})
+	if got := f.vectors(t); got[media.SFace] != 2 || len(f.searched) != 1 || len(f.cutAgain) != 1 {
+		t.Errorf("vectors = %v after %d searches, %d faces cut out again", got, len(f.searched), len(f.cutAgain))
+	}
+	if now := f.cutOuts(t); !slices.Equal(now, files) || f.belongings(t) != before {
+		t.Errorf("cut-outs = %q, want %q", now, files)
+	}
+	if lost := f.cutAgain[0]; lost.CutOut != f.sees[0].CutOut && lost.CutOut != f.sees[1].CutOut || lost.Pixels != 96 && lost.Pixels != 200 {
+		t.Errorf("cut out again: %+v", lost)
+	}
+}
+
+// belongings says which person each place in a photo belongs to.
+func (f *faceFixture) belongings(t *testing.T) (text string) {
+	t.Helper()
+	if err := f.pool.QueryRow(t.Context(), `
+		SELECT COALESCE(string_agg(concat_ws(' ', face.x, member.person_id, member.confirmed, member.origin_id IS NOT NULL), ', ' ORDER BY face.x), '')
+		FROM carlina.person_faces AS member JOIN carlina.faces AS face USING (face_id)`).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
+func TestAJobSortsNewFaces(t *testing.T) {
+	f := newFaceFixture(t)
+	f.sees[1].Score = 0.625
+	f.sees = append(f.sees, media.Face{Box: media.Box{X: 0.75, Width: 0.125, Height: 0.125}, Landmarks: [10]float64{1, 0}, Score: 0.9, Pixels: 200,
+		CutOut: media.Box{Width: 0.0625, Height: 0.5}, Path: f.sees[0].Path})
+	f.switchOn(t, true)
+	for range 3 {
+		f.upload(t)
+	}
+	f.runAll(t)
+	if jobs := f.number(t, `SELECT count(*) FROM carlina.jobs WHERE kind = 'media.people' AND state = 'succeeded' AND idempotency_key IS NULL`); jobs == 0 {
+		t.Error("no job has sorted")
+	}
+	// The third face is the same one in all photos. The first one is not like itself
+	// for the model of this test, and the second one is not certain.
+	if groups := f.number(t, `SELECT count(*) FROM carlina.people WHERE waiting_since IS NULL`); groups != 4 {
+		t.Errorf("%d groups, want 4", groups)
+	}
+	if largest := f.number(t, `SELECT max(number) FROM (SELECT count(*) AS number FROM carlina.person_faces GROUP BY person_id) AS counted`); largest != 3 {
+		t.Errorf("the largest group has %d faces, want 3", largest)
+	}
+
+	// A job that has failed for good does not keep the next faces waiting.
+	testsupport.Exec(t, f.pool, `
+		INSERT INTO carlina.jobs (queue, kind, idempotency_key, payload, state, finished_at)
+		VALUES ('media', 'media.people', 'people:' || $1::text, jsonb_build_object('library_id', $1::text), 'dead', now())`, f.LibraryID)
+	f.upload(t)
+	f.runAll(t)
+	if waiting := f.number(t, `SELECT count(*) FROM carlina.people WHERE waiting_since IS NOT NULL`); waiting != 0 {
+		t.Errorf("%d faces are still waiting", waiting)
+	}
+}
+
+// What somebody has said about a face holds for whatever is found in its place: by a
+// better detector, or in a file that another program has written again.
+func TestAFaceInTheSamePlaceIsTheSamePerson(t *testing.T) {
+	f := newFaceFixture(t)
+	f.switchOn(t, true)
+	photo := f.AddPhoto(t, f.originalOf(t, 600, 400))
+	f.maintain(t)
+	f.runAll(t)
+	testsupport.Exec(t, f.pool, `UPDATE carlina.person_faces SET confirmed = TRUE`)
+	testsupport.Exec(t, f.pool, `UPDATE carlina.people SET name = 'Anna', cover_id = (SELECT face_id FROM carlina.person_faces AS face WHERE face.person_id = people.person_id)`)
+	testsupport.Exec(t, f.pool, `
+		WITH other AS (INSERT INTO carlina.people (library_id) SELECT library_id FROM carlina.libraries RETURNING person_id)
+		INSERT INTO carlina.faces_taken_away (face_id, person_id) SELECT face_id, other.person_id FROM carlina.person_faces, other`)
+	before := f.belongings(t)
+	known := func() string {
+		return strings.Join([]string{f.belongings(t), "covers", strconv.Itoa(f.number(t, `SELECT count(*) FROM carlina.people JOIN carlina.person_faces ON face_id = cover_id`)),
+			"taken away", strconv.Itoa(f.number(t, `SELECT count(*) FROM carlina.faces_taken_away`))}, " ")
+	}
+	want := before + " covers 2 taken away 2"
+
+	testsupport.Exec(t, f.pool, `UPDATE carlina.face_searches SET detector = 'an older one'`)
+	f.sees[0].Box.X, f.sees[0].Score, f.sees[1].Score = 0.251, 0.8, 0.7
+	f.maintain(t)
+	f.runAll(t)
+	want = strings.Replace(want, "0.25 ", "0.251 ", 1)
+	if got := known(); got != want {
+		t.Errorf("after another detector: %s, want %s", got, want)
+	}
+
+	f.ReplaceOriginal(t, photo.AssetID, f.originalOf(t, 600, 400))
+	f.maintain(t)
+	f.runAll(t)
+	if got := known(); got != want {
+		t.Errorf("after a new file of the same size: %s, want %s", got, want)
+	}
+
+	// In a photo that somebody has cut, the places are others.
+	f.ReplaceOriginal(t, photo.AssetID, f.originalOf(t, 400, 400))
+	f.maintain(t)
+	f.runAll(t)
+	if confirmed := f.number(t, `SELECT count(*) FROM carlina.person_faces WHERE confirmed`); confirmed != 0 {
+		t.Errorf("%d faces of a photo that was cut are confirmed", confirmed)
+	}
+	if names := f.number(t, `SELECT count(*) FROM carlina.people WHERE name <> ''`); names != 0 {
+		t.Errorf("%d people without a face are left", names)
+	}
+}
+
+func (f *faceFixture) originalOf(t *testing.T, width, height int) testsupport.Original {
+	t.Helper()
+	original := f.original(t)
+	original.Width, original.Height = width, height
+	return original
 }
 
 func TestAnotherModelWorksWhileThePresentOneStaysInUse(t *testing.T) {
@@ -592,7 +719,7 @@ func TestAnotherModelWorksWhileThePresentOneStaysInUse(t *testing.T) {
 	if _, err := f.worker.searchPhoto(t.Context(), job.CurrentLease(), work); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.worker.describeFaces(t.Context(), job.CurrentLease(), work.Work, media.SFace); err != nil {
+	if _, err := f.worker.describeFaces(t.Context(), job.CurrentLease(), work.Work, media.SFace); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.vectors(t); got[media.SFace] != 0 {
@@ -636,7 +763,7 @@ func TestANewVersionHasItsOwnFaces(t *testing.T) {
 	f.in(t, func(tx pgx.Tx) error { return faces.Forget(t.Context(), tx, []string{photo.AssetID}) })
 	f.passTime(t, "7 days")
 	f.maintain(t)
-	if rows := f.number(t, `SELECT (SELECT count(*) FROM carlina.faces) + (SELECT count(*) FROM carlina.face_vectors)`); rows != 0 || len(f.cutOuts(t)) != 0 {
+	if rows := f.number(t, `SELECT (SELECT count(*) FROM carlina.faces) + (SELECT count(*) FROM carlina.face_vectors) + (SELECT count(*) FROM carlina.people)`); rows != 0 || len(f.cutOuts(t)) != 0 {
 		t.Errorf("%d faces and %d cut-outs are left of a photo that is gone", rows, len(f.cutOuts(t)))
 	}
 }
