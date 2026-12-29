@@ -138,6 +138,7 @@
           : { kind: 'nextcloud_dav', library_id: chosenLibrary, connector_account_id: chosenID, root_path: path, selection },
         auth.csrf_token
       );
+      if (left) return;
       const source = result.grant ?? result.binding;
       sources = [source, ...(sources ?? []).filter((one) => one.id !== source.id)];
       problem = '';
