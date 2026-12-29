@@ -538,6 +538,24 @@ func TestANameGoesBackToWhoHadIt(t *testing.T) {
 	}
 }
 
+// Whoever has chosen a face for a group has said something about it, so it stays.
+func TestAGroupWithAChosenFaceStays(t *testing.T) {
+	g := newGallery(t)
+	photo := g.photo(t, seen{name: "a1"})
+	g.sort(t)
+	undo, err := g.Change(t.Context(), g.by(t, g.UserID), g.of(t, "a1"), Change{Cover: &photo.AssetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.arrive(t, seen{name: "a2"})
+	g.expect(t, "a1 | a2")
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), undo); err != nil {
+		t.Fatal(err)
+	}
+	g.arrive(t, seen{name: "a3"})
+	g.expect(t, "a1 a2 a3")
+}
+
 // Two people open the same page. One takes a face away, and the other one says a
 // moment later that all of them are Anna.
 func TestTwoPeopleCheckTheSameFaces(t *testing.T) {

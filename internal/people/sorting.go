@@ -22,7 +22,7 @@ const maximumCandidates = 100
 // aloneSQL matches a group of one face about which nobody has said anything. Only
 // such faces move by themselves. The query around it calls the group person.
 const aloneSQL = `(
-	person.name = '' AND NOT person.hidden
+	person.name = '' AND NOT person.hidden AND person.cover_id IS NULL
 	AND (SELECT count(*) = 1 AND NOT bool_or(member.confirmed) FROM (
 		SELECT confirmed FROM carlina.person_faces WHERE person_id = person.person_id LIMIT 2) AS member)
 	AND NOT EXISTS (SELECT FROM carlina.faces_taken_away AS taken WHERE taken.person_id = person.person_id)
