@@ -63,6 +63,25 @@ export const pl: Text = {
     noMeaning: 'Galeria nie może teraz szukać zdjęć po tym, co przedstawiają. Sama próbuje ponownie.'
   },
 
+  steps: {
+    notNow: 'Nie teraz',
+    search: {
+      title: 'Szukaj po tym, co jest na zdjęciach',
+      help: 'Napisz „łódka wieczorem”, a galeria znajdzie takie zdjęcia bez żadnych tagów. Model ogląda w tym celu każde zdjęcie jeden raz, na Twoim serwerze albo w usłudze, którą wybierzesz.',
+      go: 'Ustaw to wyszukiwanie'
+    },
+    faces: {
+      title: 'Znajdź osoby',
+      help: 'Galeria może zebrać razem zdjęcia tej samej osoby, a Ty mówisz, kto to jest. Wszystko dzieje się na Twoim serwerze.',
+      go: 'Zobacz to ustawienie'
+    },
+    family: {
+      title: 'Zaproś innych',
+      help: 'Daj rodzinie i przyjaciołom własne konta. To Ty decydujesz, które zdjęcia zobaczą.',
+      go: 'Dodaj konto'
+    }
+  },
+
   arrivals: {
     choose: 'Wybierz folder na serwerze albo w Nextcloud. Galeria pokaże zdjęcia, które w nim są, a pliki zostaną na swoim miejscu.',
     waiting: (photos) => (photos === 1 ? 'Jedno zdjęcie w drodze.' : `${count(photos)} w drodze, od najnowszych.`),

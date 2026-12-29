@@ -35,7 +35,7 @@ function open(sources: unknown[], some = false) {
 
 beforeEach(() => {
   session.config = { ...(appRoutes()['GET /api/v1/config/public'] as PublicConfig), source_management_enabled: true };
-  session.signedIn(signedIn());
+  session.signedIn(signedIn({ user: { system_role: 'user' } }));
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1100 });
   vi.useFakeTimers({ shouldAdvanceTime: true });
   return () => {

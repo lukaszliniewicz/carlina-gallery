@@ -128,7 +128,7 @@ It refuses to touch a gallery that already has an account.
 ## If a password is lost
 
 An administrator can give everybody else a new password in the settings, under
-**People**. For the only administrator there is a command. It asks for the new
+**Accounts**. For the only administrator there is a command. It asks for the new
 password, and signs the account out everywhere:
 
 ```sh

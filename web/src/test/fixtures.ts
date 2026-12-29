@@ -67,6 +67,10 @@ export function appRoutes(
     'GET /api/v1/setup': { administrator_needed: false },
     'GET /api/v1/photos/months': { months: [summary('2024-07', photos)], undated: { photos: 0, width: 0 } },
     'GET /api/v1/photos': { photos, next: null },
-    'POST /api/v1/previews/requests': { photos: [] }
+    'POST /api/v1/previews/requests': { photos: [] },
+    // Nothing is left to offer to whoever runs the gallery.
+    [`GET /api/v1/libraries/${library.library_id}/search`]: { enabled: true, paused: false, models: [] },
+    'GET /api/v1/admin/settings/faces': { enabled: true },
+    'GET /api/v1/admin/users': { users: [user(1, 'Ada'), user(2, 'Ben')] }
   };
 }

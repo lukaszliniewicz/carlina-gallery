@@ -45,7 +45,9 @@ describe('opening the gallery', () => {
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(await photos()).toBeTruthy();
     expect(server.calls('POST /api/v1/auth/login')[2].body).toEqual({ username: 'ada', password: 'right-test-password' });
-    expect([localStorage.length, sessionStorage.length]).toEqual([0, 0]);
+    // The browser only remembers that nothing is left to offer in this gallery.
+    await waitFor(() => expect({ ...localStorage }).toEqual({ 'steps-behind': 'search faces family' }));
+    expect(sessionStorage.length).toBe(0);
   });
 
   it('lets the first visitor of a new gallery create the administrator', async () => {
