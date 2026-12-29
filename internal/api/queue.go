@@ -26,6 +26,7 @@ type Queue interface {
 	Remove(ctx context.Context, actor queue.Actor, id string, discard bool) error
 	Results(ctx context.Context, userID, id, state, after string) (queue.Results, error)
 	Decide(ctx context.Context, actor queue.Actor, name, tag string, ignore bool) error
+	TryAgain(ctx context.Context, provider string) error
 }
 
 func registerQueueRoutes(mux *routes, dependencies Dependencies) {

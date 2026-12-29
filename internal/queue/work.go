@@ -41,6 +41,10 @@ const (
 	LeftOut   = "left_out"
 	NoPicture = "no_picture"
 	NoAnswer  = "no_answer"
+	// Rejected and Unusable are for photos about which a provider of the gallery does not
+	// want to answer, or not in the right form.
+	Rejected = "rejected"
+	Unusable = "unusable_answer"
 	// Elsewhere is for a photo that is done because another entry or a person has
 	// described it.
 	Elsewhere = "elsewhere"
@@ -84,6 +88,9 @@ type Batch struct {
 	// Later is when there may be more, if there is nothing now. Without it, nothing
 	// is waiting.
 	Later *time.Time `json:"later,omitempty"`
+
+	// choosy means that the model skips photos that do not meet a condition.
+	choosy bool
 }
 
 // Task is one photo of a batch.
@@ -116,7 +123,7 @@ func (service *Service) Next(ctx context.Context, worker Worker, wanted Wanted) 
 	rows, _ := service.pool.Query(ctx, `
 		SELECT entry_id::text FROM carlina.queue_entries
 		WHERE user_id = $1::uuid AND NOT paused AND removed_at IS NULL AND provider IS NOT DISTINCT FROM NULLIF($2, '')
-		  AND ($2 = '' OR model = $3) AND ($4 = '' OR entry_id::text = $4)
+		  AND ($2 = '' OR model = $3) AND ($4 = '' OR entry_id::text = $4) AND (rests_until IS NULL OR rests_until <= now())
 		ORDER BY turn, created_at`, worker.UserID, worker.Provider, worker.Model, wanted.Entry)
 	entries, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
@@ -130,6 +137,15 @@ func (service *Service) Next(ctx context.Context, worker Worker, wanted Wanted) 
 			batch, err := database.Retry(ctx, func() (Batch, error) { return service.claim(ctx, worker, id, wanted) })
 			if errors.Is(err, errNoneWaiting) {
 				break
+			}
+			if errors.Is(err, errNoneAllowed) {
+				if err := service.allowed(ctx, id, false); err != nil {
+					return Batch{}, err
+				}
+				break
+			}
+			if err == nil && len(batch.Photos) > 0 && worker.Provider != "" {
+				err = service.allowed(ctx, id, true)
 			}
 			if err != nil || len(batch.Photos) > 0 {
 				return batch, err
@@ -159,7 +175,15 @@ func (service *Service) takeBack(ctx context.Context) error {
 	return nil
 }
 
-var errNoneWaiting = errors.New("no photo of this entry is waiting")
+var (
+	errNoneWaiting = errors.New("no photo of this entry is waiting")
+	errNoneAllowed = errors.New("the provider may not have the photos of this entry that are waiting")
+)
+
+// freePhoto is true for a photo of the entry $1 before the position $2 that somebody can
+// describe now.
+const freePhoto = `entry_id = $1::uuid AND state = 'waiting' AND not_before <= now() AND position < $2
+	AND NOT EXISTS (SELECT FROM carlina.queue_photos AS other WHERE other.asset_id = photo.asset_id AND other.state = 'claimed')`
 
 // claim takes the next photos of an entry. It can return none although others are
 // waiting, if those that it has looked at do not count any more.
@@ -183,14 +207,16 @@ func (service *Service) claim(ctx context.Context, worker Worker, id string, wan
 		if err != nil {
 			return fmt.Errorf("read an entry of the queue: %w", err)
 		}
-		rows, _ := transaction.Query(ctx, `
-			SELECT asset_id::text FROM carlina.queue_photos AS photo
-			WHERE entry_id = $1::uuid AND state = 'waiting' AND not_before <= now() AND position < $3
-			  AND NOT EXISTS (SELECT FROM carlina.queue_photos AS other WHERE other.asset_id = photo.asset_id AND other.state = 'claimed')
-			ORDER BY position LIMIT $2 FOR UPDATE SKIP LOCKED`, id, wanted.Photos, before)
-		waiting, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return fmt.Errorf("claim photos of the queue: %w", err)
+		var waiting []string
+		if worker.Provider == "" {
+			rows, _ := transaction.Query(ctx, `
+				SELECT asset_id::text FROM carlina.queue_photos AS photo WHERE `+freePhoto+` ORDER BY position LIMIT $3 FOR UPDATE SKIP LOCKED`,
+				id, before, wanted.Photos)
+			if waiting, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+				return fmt.Errorf("claim photos of the queue: %w", err)
+			}
+		} else if waiting, err = service.allowedPhotos(ctx, transaction, worker.Provider, id, before, wanted.Photos); err != nil {
+			return err
 		}
 		if len(waiting) == 0 {
 			return errNoneWaiting
@@ -246,9 +272,7 @@ func (service *Service) usable(ctx context.Context, transaction pgx.Tx, userID s
 	var gone, excluded, done, broken, later []string
 	for _, id := range waiting {
 		index := slices.IndexFunc(photos, func(photo photolist.Photo) bool { return photo.ID == id })
-		allowed := slices.ContainsFunc(seen, func(photo photolist.Seen) bool {
-			return photo.ID == id && photo.Role != "viewer" && (photo.State == "active" || photo.State == "restore_pending")
-		})
+		allowed := slices.ContainsFunc(seen, func(photo photolist.Seen) bool { return photo.ID == id && describable(photo) })
 		if index < 0 || !allowed {
 			gone = append(gone, id)
 			continue
@@ -292,6 +316,11 @@ func (service *Service) usable(ctx context.Context, transaction pgx.Tx, userID s
 		return nil, "", fmt.Errorf("wait for pictures: %w", err)
 	}
 	return tasks, library, nil
+}
+
+// describable says whether a person may have a photo described that they see.
+func describable(photo photolist.Seen) bool {
+	return photo.Role != "viewer" && (photo.State == "active" || photo.State == "restore_pending")
 }
 
 func finish(ctx context.Context, transaction pgx.Tx, entry string, photos []string, state, reason string) error {

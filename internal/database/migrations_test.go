@@ -22,8 +22,8 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadMigrations() error = %v", err)
 	}
-	if len(migrations) != 158 {
-		t.Fatalf("len(migrations) = %d, want 158", len(migrations))
+	if len(migrations) != 160 {
+		t.Fatalf("len(migrations) = %d, want 160", len(migrations))
 	}
 	want := []struct {
 		version  int64
@@ -189,6 +189,8 @@ func TestLoadMigrations(t *testing.T) {
 		{156, "indexes_for_job_pointers", "5adb7a415ea1ecc5c018e5a4a11be4e2d8ed9a7b4b3d027d9602a6e11fcb07b7", "source_materializations_inspection_job"},
 		{157, "drop_unused_revision_index", "9880d79cb2d665c5ca37a121aa27033dfbf8f1c1bcc0975e049a634ef6be8324", "asset_revisions_candidate_backfill_frontier"},
 		{158, "one_consent_for_a_provider", "405a1f91f7b759421b98c8d179551cdf5cd7493e5b3ce18636da7bebbc048077", "carlina.consents"},
+		{159, "providers_that_describe_photos", "a68c7ed0a209602a24a36c91edefb060e2722ded486d91e53c0b2785ca9e0b88", "openai_compatible"},
+		{160, "problems_of_the_queue", "d0e06fec4162f4369963615bfcea2e0371bc55bea67b40ce9db988578a2a9c3a", "rests_until"},
 	}
 	for index, expected := range want {
 		migration := migrations[index]
@@ -210,8 +212,8 @@ func TestPlanMigrationsRejectsMigration30ForAnOlderBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(current) != 158 || current[157].Version != 158 {
-		t.Fatalf("current migration count = %d, want 158 ending at schema 158", len(current))
+	if len(current) != 160 || current[159].Version != 160 {
+		t.Fatalf("current migration count = %d, want 160 ending at schema 160", len(current))
 	}
 	legacyBinary := append([]Migration(nil), current[:29]...)
 	applied := make([]AppliedMigration, 0, len(current))

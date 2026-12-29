@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -57,16 +58,23 @@ type VisionResponse struct {
 }
 
 type VisionProvider struct {
-	Key          string `json:"provider_key"`
-	DisplayName  string `json:"display_name"`
-	ConfigDigest string `json:"-"`
+	Key          string              `json:"provider_key"`
+	DisplayName  string              `json:"display_name"`
+	ConfigDigest string              `json:"-"`
+	Kind         search.ProviderKind `json:"-"`
 	// Models are the names of those that somebody can choose.
 	Models []string `json:"-"`
+	// AtOnce is how many photos each of them gets at the same time.
+	AtOnce int `json:"-"`
+	// Timeout is how long an answer may take.
+	Timeout time.Duration `json:"-"`
 }
 
 // vertexVisionModels are those of Google that answer with a structure, the better one
 // first.
 var vertexVisionModels = []string{"gemini-3.8-flash", "gemini-3.5-flash-lite"}
+
+const vertexVisionAtOnce = 4
 
 type vertexVisionRequest struct {
 	Contents         []vertexVisionContent        `json:"contents"`
@@ -129,16 +137,20 @@ type vertexVisionPromptTokenDetail struct {
 	TokenCount json.RawMessage `json:"tokenCount"`
 }
 
+// VisionProviders returns the providers that can describe photos.
 func (registry *Registry) VisionProviders() []VisionProvider {
 	providers := make([]VisionProvider, 0)
 	for _, runtime := range registry.providers {
-		if runtime.config.Kind != search.ProviderVertex {
+		provider := VisionProvider{
+			Key: runtime.config.Key, DisplayName: runtime.config.DisplayName, ConfigDigest: runtime.config.configDigest,
+			Kind: runtime.config.Kind, Models: vertexVisionModels, AtOnce: vertexVisionAtOnce, Timeout: runtime.config.timeout,
+		}
+		if model := runtime.config.Describes; model != nil {
+			provider.Models, provider.AtOnce = []string{model.ID}, model.AtOnce
+		} else if provider.Kind != search.ProviderVertex {
 			continue
 		}
-		providers = append(providers, VisionProvider{
-			Key: runtime.config.Key, DisplayName: runtime.config.DisplayName,
-			ConfigDigest: runtime.config.configDigest, Models: vertexVisionModels,
-		})
+		providers = append(providers, provider)
 	}
 	sort.Slice(providers, func(left, right int) bool {
 		return providers[left].Key < providers[right].Key
@@ -150,13 +162,19 @@ func (registry *Registry) GenerateVision(ctx context.Context, providerKey, expec
 	input VisionRequest,
 ) (VisionResponse, error) {
 	runtime, exists := registry.providers[providerKey]
-	if !exists || runtime.config.Kind != search.ProviderVertex {
+	if !exists || runtime.config.Kind != search.ProviderVertex && runtime.chat == nil {
 		return VisionResponse{}, &ProviderError{Code: "provider.not_configured", Retryable: false,
 			Err: ErrProviderNotConfigured}
 	}
 	if expectedConfigDigest == "" || expectedConfigDigest != runtime.config.configDigest {
 		return VisionResponse{}, &ProviderError{Code: "provider.config_mismatch", Retryable: false,
 			Err: ErrProviderConfigMismatch}
+	}
+	if runtime.chat != nil {
+		if _, err := validateVisionRequest(runtime.config, input); err != nil {
+			return VisionResponse{}, err
+		}
+		return runtime.chat.describe(ctx, runtime.config, input)
 	}
 	adapter, ok := runtime.adapter.(*vertexAdapter)
 	if !ok {
@@ -220,8 +238,11 @@ func validateVisionRequest(provider ProviderConfig, input VisionRequest) (valida
 	if len(input.Instructions)+len(visionCanonicalRulesPrefix)+len(input.ResponseSchema) > maximumVisionFieldBytes {
 		return validatedVisionRequest{}, invalidVisionRequest()
 	}
-	if len(input.ModelID) > 128 || !visionModelPattern.MatchString(input.ModelID) ||
-		len(input.Instructions) < 1 || len(input.Instructions) > maximumVisionFieldBytes ||
+	known := len(input.ModelID) <= 128 && visionModelPattern.MatchString(input.ModelID)
+	if provider.Describes != nil {
+		known = input.ModelID == provider.Describes.ID
+	}
+	if !known || len(input.Instructions) < 1 || len(input.Instructions) > maximumVisionFieldBytes ||
 		!utf8.ValidString(input.Instructions) {
 		return validatedVisionRequest{}, invalidVisionRequest()
 	}

@@ -57,15 +57,18 @@ func TestConsentsOfALibrary(t *testing.T) {
 		"read by somebody else":   {"GET", "", "", false, consents.ErrForbidden, 403, "consent_forbidden", "read l [far]"},
 		"when the database fails": {"GET", "", "", false, errors.New("private detail"), 500, "consents_failed", "read l [far]"},
 	} {
-		stub := &stubConsents{err: test.err}
+		stub, entries := &stubConsents{err: test.err}, &stubQueue{}
 		handler := New(Dependencies{
 			Config: config.Config{Environment: "test", WebDirectory: t.TempDir()}, Identity: authenticatedStub(identity.SystemRoleUser),
-			AISettings: &stubAISettings{}, Consents: stub, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			AISettings: &stubAISettings{}, Consents: stub, Queue: entries, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		})
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, authenticatedRequest(test.method, "/api/v1/libraries/l/consents"+test.path, test.body, test.csrf))
 		if body := response.Body.String(); response.Code != test.status || !strings.Contains(body, test.want) || strings.Contains(body, "private") || stub.last != test.last {
 			t.Errorf("%s: %d %s, asked for %q", name, response.Code, body, stub.last)
+		}
+		if given := test.method == "PUT" && test.status == 200; given != (entries.last == "try far again") {
+			t.Errorf("%s: the queue did %q", name, entries.last)
 		}
 	}
 }

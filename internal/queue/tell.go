@@ -57,7 +57,7 @@ func (entry entry) instructions() string {
 
 // explain adds what the model has to know.
 func (batch *Batch) explain(ctx context.Context, transaction pgx.Tx, userID string, entry entry, library string) error {
-	batch.Instructions = entry.instructions()
+	batch.Instructions, batch.choosy = entry.instructions(), entry.Condition != ""
 	if slices.Contains(entry.Details, descriptions.Tags) {
 		words, err := readVocabulary(ctx, transaction, library)
 		if err != nil {

@@ -37,6 +37,8 @@ type Entry struct {
 	// MinutesLeft follows from the results of the last half hour, and is missing
 	// without any. In a trial it is about the photos of the trial.
 	MinutesLeft *int `json:"minutes_left,omitempty"`
+	// Problem is missing for programs, which tell their person themselves.
+	Problem *Problem `json:"problem,omitempty"`
 }
 
 type Person struct {
@@ -88,8 +90,8 @@ func (service *Service) entries(ctx context.Context, which string, arguments pgx
 	err := pgx.BeginTxFunc(ctx, service.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) error {
 		rows, _ := transaction.Query(ctx, `
 			SELECT entry.entry_id::text, entry.name, entry.selection, entry.details, entry.provider, entry.model, entry.language, entry.instructions,
-				entry.condition, entry.facts, entry.size, entry.trial, entry.live, entry.again, entry.paused, person.user_id::text, person.display_name,
-				photos.*, last.finished_at, last.model, lately.photos, EXTRACT(epoch FROM now() - lately.since) / 60
+				entry.condition, entry.facts, entry.size, entry.trial, entry.live, entry.again, entry.paused, entry.problem, entry.problem_since,
+				person.user_id::text, person.display_name, photos.*, last.finished_at, last.model, lately.photos, EXTRACT(epoch FROM now() - lately.since) / 60
 			FROM carlina.queue_entries AS entry JOIN carlina.users AS person USING (user_id)
 			CROSS JOIN LATERAL (
 				SELECT count(*), count(*) FILTER (WHERE state = 'done'), count(*) FILTER (WHERE state = 'skipped'), count(*) FILTER (WHERE state = 'failed')
@@ -132,13 +134,13 @@ func (service *Service) entries(ctx context.Context, which string, arguments pgx
 
 func readEntry(row pgx.CollectableRow) (Entry, error) {
 	entry := Entry{Working: []Working{}, May: May{Change: true}} // nobody else sees it
-	var provider, model, lastModel *string
-	var lastAt *time.Time
+	var provider, model, problem, lastModel *string
+	var since, lastAt *time.Time
 	var paused bool
 	var lately int
 	var minutes *float64
 	if err := row.Scan(&entry.ID, &entry.Name, &entry.Selection, &entry.Details, &provider, &model, &entry.Language, &entry.Instructions,
-		&entry.Condition, &entry.Facts, &entry.Size, &entry.Trial, &entry.Live, &entry.Again, &paused, &entry.By.ID, &entry.By.Name,
+		&entry.Condition, &entry.Facts, &entry.Size, &entry.Trial, &entry.Live, &entry.Again, &paused, &problem, &since, &entry.By.ID, &entry.By.Name,
 		&entry.Photos, &entry.Done, &entry.Skipped, &entry.Failed, &lastAt, &lastModel, &lately, &minutes); err != nil {
 		return Entry{}, err
 	}
@@ -160,6 +162,9 @@ func readEntry(row pgx.CollectableRow) (Entry, error) {
 	if entry.Trial != nil {
 		open -= entry.Photos - *entry.Trial
 	}
+	if problem != nil && open > 0 && !paused {
+		entry.Problem = &Problem{*problem, since.UTC()}
+	}
 	if open > 0 && lately > 0 {
 		left := int(float64(open)*max(*minutes, 1)/float64(lately)) + 1
 		entry.MinutesLeft = &left
@@ -179,10 +184,11 @@ type Change struct {
 	Writer *Writer
 }
 
-// Change changes an entry. Who has photos of it now can still hand them in.
+// Change changes an entry. Who has photos of it now can still hand them in. A problem is
+// forgotten when the entry goes on or gets another writer.
 func (service *Service) Change(ctx context.Context, actor Actor, id string, change Change) error {
 	arguments := pgx.NamedArgs{"entry": id, "person": actor.UserID, "name": nil, "instructions": nil, "paused": change.Paused, "go_on": change.GoOn,
-		"place": change.Place, "programs": false, "provider": nil, "model": nil}
+		"place": change.Place, "again": change.Paused != nil || change.Writer != nil, "programs": false, "provider": nil, "model": nil}
 	if change.Place != "" && change.Place != "first" && change.Place != "last" {
 		return photolist.InputError(`the place in the queue can be "first" or "last"`)
 	}
@@ -215,6 +221,8 @@ func (service *Service) Change(ctx context.Context, actor Actor, id string, chan
 				trial = CASE WHEN NOT @go_on::boolean THEN trial END,
 				provider = CASE WHEN NOT @programs::boolean THEN COALESCE(@provider, provider) END,
 				model = CASE WHEN NOT @programs::boolean THEN COALESCE(@model, model) END,
+				problem = CASE WHEN NOT @again::boolean THEN problem END, problem_since = CASE WHEN NOT @again::boolean THEN problem_since END,
+				rests_until = CASE WHEN NOT @again::boolean THEN rests_until END,
 				turn = CASE @place::text WHEN '' THEN turn ELSE (
 					SELECT CASE @place::text WHEN 'first' THEN min(other.turn) - 1 ELSE max(other.turn) + 1 END
 					FROM carlina.queue_entries AS other WHERE other.user_id = entry.user_id AND other.removed_at IS NULL) END
@@ -312,7 +320,7 @@ type Result struct {
 	Photo photolist.Photo `json:"photo"`
 	State string          `json:"state"`
 	// Reason is why a photo was skipped or has failed: NoAccess, LeftOut, NoPicture,
-	// NoAnswer, or the words of a model.
+	// NoAnswer, Rejected, Unusable, or the words of a model.
 	Reason    string          `json:"reason,omitempty"`
 	Caption   *string         `json:"caption,omitempty"`
 	Tags      []photolist.Tag `json:"tags"`

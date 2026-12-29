@@ -67,7 +67,10 @@ type Provider struct {
 	HasCredential  bool                `json:"has_credential"`
 	TimeoutSeconds int                 `json:"timeout_seconds"`
 	CanDescribe    bool                `json:"can_describe"`
-	Models         []Model             `json:"models"`
+	// Models are those for search.
+	Models []Model `json:"models"`
+	// Describes is the model of a provider that only describes photos.
+	Describes *DescribingModel `json:"describes,omitempty"`
 }
 
 type Model struct {
@@ -77,6 +80,16 @@ type Model struct {
 	Dimension int     `json:"dimension"`
 	State     State   `json:"state"`
 	Problem   Problem `json:"problem"`
+}
+
+type DescribingModel struct {
+	Model  string `json:"model"`
+	AtOnce int    `json:"at_once"`
+	// Extra are fields that the gallery adds to every request.
+	Extra json.RawMessage `json:"extra,omitempty"`
+	// Problem is what a check has just found, or that the key is missing. How the model
+	// gets on with photos, the queue shows.
+	Problem Problem `json:"problem"`
 }
 
 // State is what the last check of a model showed.
@@ -98,6 +111,32 @@ type NewProvider struct {
 	TimeoutSeconds int                 `json:"timeout_seconds"`
 	Credential     Secret              `json:"credential"`
 	Model          *NewModel           `json:"model"`
+	DescribingOptions
+}
+
+// DescribingOptions are for a model that only describes photos. What is left out stays
+// as it is.
+type DescribingOptions struct {
+	AtOnce *int            `json:"at_once"`
+	Extra  json.RawMessage `json:"extra"`
+}
+
+func (options DescribingOptions) apply(config *providers.ProviderConfig) error {
+	if config.Describes == nil {
+		if options.AtOnce != nil || options.Extra != nil {
+			return ErrInvalid
+		}
+		return nil
+	}
+	model := *config.Describes
+	if options.AtOnce != nil {
+		model.AtOnce = *options.AtOnce
+	}
+	if options.Extra != nil {
+		model.Extra = options.Extra
+	}
+	config.Describes = &model
+	return nil
 }
 
 // NewModel names a model. Instructions that are left out are those that the
@@ -115,6 +154,7 @@ type ProviderChange struct {
 	Endpoint       string `json:"endpoint"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
 	Credential     Secret `json:"credential"`
+	DescribingOptions
 }
 
 // Secret is a key that somebody typed. It stays out of logs and answers.
@@ -132,11 +172,17 @@ func (saved record) find(key string) int {
 	return slices.IndexFunc(saved.Providers, func(provider providers.ProviderConfig) bool { return provider.Key == key })
 }
 
-func (saved record) hasModel(kind search.ProviderKind, modelID string) bool {
+// has says whether the model of a provider is connected. For descriptions, another
+// computer with the same model is welcome.
+func (saved record) has(config providers.ProviderConfig) bool {
 	return slices.ContainsFunc(saved.Providers, func(provider providers.ProviderConfig) bool {
-		return provider.Kind == kind && slices.ContainsFunc(provider.Spaces, func(space providers.SpaceConfig) bool {
-			return space.ModelID == modelID
-		})
+		if provider.Kind != config.Kind {
+			return false
+		}
+		if config.Describes != nil {
+			return provider.Describes.ID == config.Describes.ID && provider.Endpoint == config.Endpoint
+		}
+		return slices.ContainsFunc(provider.Spaces, func(space providers.SpaceConfig) bool { return space.ModelID == config.Spaces[0].ModelID })
 	})
 }
 
@@ -292,7 +338,10 @@ func (service *Service) Providers(ctx context.Context) ([]Provider, error) {
 		provider := Provider{
 			Key: config.Key, Kind: config.Kind, Name: config.DisplayName, Endpoint: config.Endpoint,
 			HasCredential: hasKey && !stored.lost, TimeoutSeconds: int(timeout / time.Second),
-			CanDescribe: config.Kind == search.ProviderVertex, Models: make([]Model, 0, len(config.Spaces)),
+			CanDescribe: config.Kind == search.ProviderVertex || config.Describes != nil, Models: make([]Model, 0, len(config.Spaces)),
+		}
+		if model := config.Describes; model != nil {
+			provider.Describes = &DescribingModel{Model: model.ID, AtOnce: model.AtOnce, Extra: model.Extra, Problem: current.problems[config.Key]}
 		}
 		for _, space := range config.Spaces {
 			model := Model{Name: space.DisplayName, Model: space.ModelID, Dimension: space.Dimension, State: StateChecking}
@@ -354,7 +403,14 @@ func (service *Service) ChooseSearchModel(ctx context.Context, actor settings.Ac
 }
 
 // Check tries one provider again and returns it with the outcome.
-func (service *Service) Check(ctx context.Context, key string) (Provider, error) {
+func (service *Service) Check(ctx context.Context, actor settings.Actor, key string) (Provider, error) {
+	current, err := service.current(ctx)
+	if err != nil {
+		return Provider{}, err
+	}
+	if index := current.record.find(key); index >= 0 && current.record.Providers[index].Describes != nil {
+		return service.checkDescribing(ctx, actor, current, current.record.Providers[index])
+	}
 	if _, err := service.check(ctx, key); err != nil {
 		return Provider{}, err
 	}
@@ -426,10 +482,16 @@ func (input NewProvider) normalized() (providers.ProviderConfig, error) {
 		if id == "" || len(id) > maximumModelIDLength || !printable(id) {
 			return providers.ProviderConfig{}, ErrInvalid
 		}
-		config = providers.ProviderConfig{
-			Kind: input.Kind, DisplayName: shortened(id, maximumNameLength), RequestTimeout: "60s",
-			Spaces: []providers.SpaceConfig{{ModelID: id}},
+		config = providers.ProviderConfig{Kind: input.Kind, DisplayName: shortened(id, maximumNameLength), RequestTimeout: "60s"}
+		if input.Kind == search.ProviderOpenAICompatible {
+			config.RequestTimeout = "10m"
+			config.Describes = &providers.DescribingModel{ID: id, AtOnce: 1}
+		} else {
+			config.Spaces = []providers.SpaceConfig{{ModelID: id}}
 		}
+	}
+	if err := input.apply(&config); err != nil {
+		return providers.ProviderConfig{}, err
 	}
 	name, timeout := input.Name, input.TimeoutSeconds
 	if strings.TrimSpace(name) == "" {
@@ -446,7 +508,7 @@ func (input NewProvider) normalized() (providers.ProviderConfig, error) {
 func withTransport(config providers.ProviderConfig, name, endpoint string, timeoutSeconds int) (providers.ProviderConfig, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > maximumNameLength || !printable(name) ||
-		timeoutSeconds < 1 || timeoutSeconds > 300 {
+		timeoutSeconds < 1 || timeoutSeconds > int(providers.LongestTimeout(config.Kind)/time.Second) {
 		return providers.ProviderConfig{}, ErrInvalid
 	}
 	endpoint, err := providers.NormalizeEndpoint(config.Kind, endpoint)

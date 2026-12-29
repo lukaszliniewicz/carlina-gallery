@@ -5,13 +5,19 @@ package aisettings
 type Problem string
 
 const (
-	ProblemUnreachable        Problem = "provider_unreachable"
-	ProblemCertificate        Problem = "provider_certificate"
-	ProblemInsecureAddress    Problem = "provider_insecure_address"
-	ProblemRejectedKey        Problem = "provider_rejected_key"
-	ProblemModelNotFound      Problem = "provider_model_not_found"
-	ProblemModelChanged       Problem = "provider_model_changed"
-	ProblemNoImages           Problem = "provider_no_images"
+	ProblemUnreachable     Problem = "provider_unreachable"
+	ProblemCertificate     Problem = "provider_certificate"
+	ProblemInsecureAddress Problem = "provider_insecure_address"
+	ProblemRejectedKey     Problem = "provider_rejected_key"
+	ProblemModelNotFound   Problem = "provider_model_not_found"
+	ProblemModelChanged    Problem = "provider_model_changed"
+	ProblemNoImages        Problem = "provider_no_images"
+	// ProblemWrongAddress means that something answers, but not with the interface of
+	// OpenAI. The address probably lacks its path, such as /v1.
+	ProblemWrongAddress Problem = "provider_wrong_address"
+	// ProblemUnusableAnswers means that the model answers, but not in the right form, or
+	// that it does not come to an end.
+	ProblemUnusableAnswers    Problem = "provider_unusable_answers"
 	ProblemFailed             Problem = "provider_failed"
 	ProblemCredentialRequired Problem = "credential_required"
 )
@@ -34,6 +40,10 @@ func problemFor(code string) Problem {
 		return ProblemModelChanged
 	case "provider.capability_mismatch":
 		return ProblemNoImages
+	case "provider.wrong_address":
+		return ProblemWrongAddress
+	case "provider.unusable_answers":
+		return ProblemUnusableAnswers
 	default:
 		return ProblemFailed
 	}

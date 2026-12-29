@@ -32,16 +32,20 @@ func (service *Service) Connect(ctx context.Context, actor settings.Actor, input
 	if config.Kind == search.ProviderVertex && credential == "" {
 		return Provider{}, ErrCredentialRequired
 	}
-	modelID := config.Spaces[0].ModelID
 	current, err := service.current(ctx)
 	if err != nil {
 		return Provider{}, err
 	}
-	if current.record.hasModel(config.Kind, modelID) {
+	if current.record.has(config) {
 		return Provider{}, ErrAlreadyConnected
 	}
-	if input.Model != nil {
-		config.Key = newProviderKey(config.Kind, modelID)
+	if config.Describes != nil {
+		config.Key = newProviderKey(config.Kind, config.Describes.ID, config.Endpoint)
+		if config, err = described(ctx, config, []byte(credential)); err != nil {
+			return Provider{}, err
+		}
+	} else if input.Model != nil {
+		config.Key = newProviderKey(config.Kind, config.Spaces[0].ModelID, "")
 		remembered, err := service.search.RememberedSpaces(ctx, config.Key)
 		if err != nil {
 			return Provider{}, err
@@ -64,7 +68,7 @@ func (service *Service) Connect(ctx context.Context, actor settings.Actor, input
 		return Provider{}, err
 	}
 	err = service.save(ctx, actor, config, credential, func(saved *record, _ map[string]storedKey) error {
-		if saved.hasModel(config.Kind, modelID) || saved.find(config.Key) >= 0 {
+		if saved.has(config) || saved.find(config.Key) >= 0 {
 			return ErrAlreadyConnected
 		}
 		saved.Providers = append(saved.Providers, config)
@@ -92,6 +96,9 @@ func (service *Service) Change(ctx context.Context, actor settings.Actor, key st
 	if err != nil {
 		return Provider{}, err
 	}
+	if err := input.apply(&config); err != nil {
+		return Provider{}, err
+	}
 	stored, hasKey := current.keys[key]
 	credential := strings.TrimSpace(string(input.Credential))
 	material := []byte(credential)
@@ -104,40 +111,69 @@ func (service *Service) Change(ctx context.Context, actor settings.Actor, key st
 		}
 	}
 	defer clear(material)
-	_, builtin := providers.Builtin(config.Kind)
-	referenced := !slices.ContainsFunc(config.Spaces, func(space providers.SpaceConfig) bool { return space.Reference == nil })
-	var kept providers.ProviderConfig
-	if builtin || referenced {
-		kept, err = verified(ctx, config, material)
-	}
-	if builtin || referenced && err == nil {
-		config = kept
+	if config.Describes != nil {
+		config, err = described(ctx, config, material)
 	} else {
-		// The server may hold another model under the same name by now, or at the
-		// new address. Measuring it again shows whether the vectors still fit.
-		var remembered []search.RememberedSpace
-		if remembered, err = service.search.RememberedSpaces(ctx, key); err == nil {
-			config, err = measured(ctx, config, material, remembered)
-		}
+		config, err = service.recognised(ctx, config, material)
 	}
 	if err != nil {
 		return Provider{}, err
 	}
-	err = service.save(ctx, actor, config, credential, func(saved *record, keys map[string]storedKey) error {
-		index := saved.find(key)
+	if err := service.replace(ctx, actor, former, stored, config, credential); err != nil {
+		return Provider{}, err
+	}
+	return service.provider(ctx, key)
+}
+
+// replace saves a provider that was tested, unless somebody else has changed it since.
+func (service *Service) replace(ctx context.Context, actor settings.Actor, former providers.ProviderConfig, stored storedKey,
+	config providers.ProviderConfig, credential string,
+) error {
+	return service.save(ctx, actor, config, credential, func(saved *record, keys map[string]storedKey) error {
+		index := saved.find(former.Key)
 		if index < 0 {
 			return ErrNotFound
 		}
-		if !reflect.DeepEqual(saved.Providers[index], former) || !bytes.Equal(keys[key].ciphertext, stored.ciphertext) {
+		if !reflect.DeepEqual(saved.Providers[index], former) || !bytes.Equal(keys[former.Key].ciphertext, stored.ciphertext) {
 			return ErrChangedMeanwhile
 		}
 		saved.Providers[index] = config
 		return nil
 	})
-	if err != nil {
-		return Provider{}, err
+}
+
+// checkDescribing also saves the way to ask that works best now, because the server may
+// have learnt something since the last time.
+func (service *Service) checkDescribing(ctx context.Context, actor settings.Actor, current *connected, former providers.ProviderConfig) (Provider, error) {
+	stored, hasKey := current.keys[former.Key]
+	if current.problems[former.Key] != "" {
+		return service.provider(ctx, former.Key)
 	}
-	return service.provider(ctx, key)
+	var credential []byte
+	if hasKey {
+		var err error
+		if credential, err = service.openKey(former, stored); err != nil {
+			return Provider{}, ErrCredentialRequired
+		}
+		defer clear(credential)
+	}
+	config, err := described(ctx, former, credential)
+	var failed *TestError
+	switch {
+	case errors.As(err, &failed):
+		provider, err := service.provider(ctx, former.Key)
+		if err == nil && provider.Describes != nil {
+			provider.Describes.Problem = failed.Problem
+		}
+		return provider, err
+	case err != nil:
+		return Provider{}, err
+	case config.Describes.Answers != former.Describes.Answers:
+		if err := service.replace(ctx, actor, former, stored, config, ""); err != nil {
+			return Provider{}, err
+		}
+	}
+	return service.provider(ctx, former.Key)
 }
 
 // Remove forgets a provider and its key. What it has computed stays.
@@ -207,11 +243,37 @@ func (service *Service) save(ctx context.Context, actor settings.Actor, config p
 	return err
 }
 
+// recognised tries a provider for search again, and finds out whether it still has the
+// same model.
+func (service *Service) recognised(ctx context.Context, config providers.ProviderConfig, credential []byte) (providers.ProviderConfig, error) {
+	_, builtin := providers.Builtin(config.Kind)
+	if builtin || !slices.ContainsFunc(config.Spaces, func(space providers.SpaceConfig) bool { return space.Reference == nil }) {
+		if kept, err := verified(ctx, config, credential); builtin || err == nil {
+			return kept, err
+		}
+	}
+	// The server may hold another model under the same name by now, or at the new
+	// address. Measuring it again shows whether the vectors still fit.
+	remembered, err := service.search.RememberedSpaces(ctx, config.Key)
+	if err != nil {
+		return config, err
+	}
+	return measured(ctx, config, credential, remembered)
+}
+
 // verified tries a provider whose model is known, or was measured before.
 func verified(ctx context.Context, config providers.ProviderConfig, credential []byte) (providers.ProviderConfig, error) {
 	ctx, cancel := context.WithTimeout(ctx, TestTimeout)
 	defer cancel()
 	config, err := providers.Verify(ctx, config, credential)
+	return config, testOutcome(err)
+}
+
+// described tries a provider that describes photos and finds out how to ask it.
+func described(ctx context.Context, config providers.ProviderConfig, credential []byte) (providers.ProviderConfig, error) {
+	ctx, cancel := context.WithTimeout(ctx, TestTimeout)
+	defer cancel()
+	config, err := providers.MeasureDescribing(ctx, config, credential)
 	return config, testOutcome(err)
 }
 
@@ -274,10 +336,11 @@ func testOutcome(err error) error {
 var notInProviderKey = regexp.MustCompile(`[^a-z0-9]+`)
 
 // newProviderKey is the same whenever the same model is connected, so that it
-// takes up its old place. The hash keeps two models apart whose names look alike.
-func newProviderKey(kind search.ProviderKind, modelID string) string {
+// takes up its old place. The hash keeps two models apart whose names look alike, and
+// two computers with the same one if their address is given.
+func newProviderKey(kind search.ProviderKind, modelID, endpoint string) string {
 	name := strings.Trim(notInProviderKey.ReplaceAllString(strings.ToLower(modelID), "-"), "-")
-	hash := sha256.Sum256([]byte(string(kind) + "\x00" + modelID))
+	hash := sha256.Sum256([]byte(strings.TrimRight(string(kind)+"\x00"+modelID+"\x00"+endpoint, "\x00")))
 	return "model-" + strings.TrimRight(name[:min(len(name), 60)], "-") + "-" + hex.EncodeToString(hash[:4])
 }
 

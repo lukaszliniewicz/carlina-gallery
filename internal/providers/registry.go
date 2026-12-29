@@ -71,9 +71,12 @@ type adapter interface {
 	embedText(context.Context, ProviderConfig, SpaceConfig, string) ([]float32, error)
 }
 
+// providerRuntime has an adapter for the spaces of a provider, or a chat if it describes
+// photos behind the interface of OpenAI.
 type providerRuntime struct {
 	config  ProviderConfig
 	adapter adapter
+	chat    *chatAdapter
 }
 
 // Registry holds the connected providers, ready for use.
@@ -105,6 +108,7 @@ func (registry *Registry) Add(config ProviderConfig, credential []byte) error {
 
 func newProviderRuntime(config ProviderConfig, credential []byte) (providerRuntime, error) {
 	var implementation adapter
+	var chat *chatAdapter
 	var identity string
 	var err error
 	switch config.Kind {
@@ -116,6 +120,9 @@ func newProviderRuntime(config ProviderConfig, credential []byte) (providerRunti
 		implementation, identity, err = newLlamaCPPAdapter(config, credential)
 	case search.ProviderOpenAIMultimodal:
 		implementation, identity, err = newOpenAIMultimodalAdapter(config, credential)
+	case search.ProviderOpenAICompatible:
+		chat = &chatAdapter{client: newProviderHTTPClient(config)}
+		chat.bearer, identity, err = bearerCredential(config.Kind, credential)
 	default:
 		err = fmt.Errorf("unsupported embedding provider kind %q", config.Kind)
 	}
@@ -123,7 +130,7 @@ func newProviderRuntime(config ProviderConfig, credential []byte) (providerRunti
 		return providerRuntime{}, fmt.Errorf("prepare embedding provider %q: %w", config.Key, err)
 	}
 	config.configDigest = privateCredentialIdentity("provider-config", []byte(config.destinationDigest()), []byte(identity))
-	return providerRuntime{config: config, adapter: implementation}, nil
+	return providerRuntime{config: config, adapter: implementation, chat: chat}, nil
 }
 
 // Definitions returns what the search tables store about one provider.

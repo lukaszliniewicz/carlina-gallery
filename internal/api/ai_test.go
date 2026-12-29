@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -48,8 +49,8 @@ func (stub *stubAISettings) Remove(_ context.Context, actor settings.Actor, key 
 	return stub.err
 }
 
-func (stub *stubAISettings) Check(_ context.Context, key string) (aisettings.Provider, error) {
-	stub.calls = append(stub.calls, "check "+key)
+func (stub *stubAISettings) Check(_ context.Context, actor settings.Actor, key string) (aisettings.Provider, error) {
+	stub.calls, stub.actor = append(stub.calls, "check "+key), actor
 	return stub.provider, stub.err
 }
 
@@ -156,7 +157,7 @@ func TestAnAdministratorManagesAIProviders(t *testing.T) {
 		service.connected.Model == nil || service.connected.Model.ID != "model" || service.connected.Model.QueryInstruction != nil {
 		t.Fatalf("connected = %+v", service.connected)
 	}
-	if want := (aisettings.ProviderChange{Name: "Other", Endpoint: "https://other.example.com", TimeoutSeconds: 90}); service.changed != want {
+	if want := (aisettings.ProviderChange{Name: "Other", Endpoint: "https://other.example.com", TimeoutSeconds: 90}); !reflect.DeepEqual(service.changed, want) {
 		t.Fatalf("changed = %+v", service.changed)
 	}
 	if service.actor.UserID == "" || service.actor.SessionID == "" || service.actor.RequestID == "" {
@@ -171,6 +172,35 @@ func TestAnAdministratorManagesAIProviders(t *testing.T) {
 	handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, aiSettingsPath+"/providers", `{"kind":"vertex","key":"mine"}`, true))
 	if response.Code != http.StatusBadRequest || len(service.calls) != 0 {
 		t.Fatalf("an unknown field: %d %v", response.Code, service.calls)
+	}
+}
+
+func TestTheQueueGoesOnWithAProviderThatWorksAgain(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		provider aisettings.Provider
+		method   string
+		path     string
+		body     string
+		last     string
+	}{
+		"checked":     {aisettings.Provider{CanDescribe: true, Describes: &aisettings.DescribingModel{}}, http.MethodPost, aiProviderPath + "/check", "", "try model-1 again"},
+		"changed":     {aisettings.Provider{CanDescribe: true}, http.MethodPut, aiProviderPath, `{"name":"Other","at_once":2,"extra":{"seed":1}}`, "try model-1 again"},
+		"connected":   {aisettings.Provider{CanDescribe: true}, http.MethodPost, aiSettingsPath + "/providers", aiConnectBody, "try model-1 again"},
+		"broken":      {aisettings.Provider{CanDescribe: true, Describes: &aisettings.DescribingModel{Problem: aisettings.ProblemUnreachable}}, http.MethodPost, aiProviderPath + "/check", "", ""},
+		"only search": {aisettings.Provider{}, http.MethodPost, aiProviderPath + "/check", "", ""},
+	} {
+		test.provider.Key = "model-1"
+		entries := &stubQueue{}
+		handler := New(Dependencies{
+			Config: config.Config{WebDirectory: t.TempDir()}, Identity: authenticatedStub(identity.SystemRoleAdmin),
+			AISettings: &stubAISettings{provider: test.provider}, Queue: entries, Logger: slog.New(slog.DiscardHandler),
+		})
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, authenticatedRequest(test.method, test.path, test.body, true))
+		if response.Code >= 300 || entries.last != test.last {
+			t.Errorf("%s: %d, the queue did %q", name, response.Code, entries.last)
+		}
 	}
 }
 

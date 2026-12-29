@@ -228,19 +228,29 @@ func (worker *EmbeddingWorker) loadPicture(ctx context.Context, model search.Spa
 	if err != nil {
 		return nil, err
 	}
-	if picture.Bytes < 1 || picture.Bytes > worker.options.MaximumBytes {
-		return nil, &embeddingFailure{code: "embedding.input_size"}
-	}
-	store, exists := worker.stores[picture.BackendKey]
-	if !exists {
-		return nil, &embeddingFailure{code: "embedding.store_unavailable", again: true}
-	}
-	object, err := store.Open(ctx, picture.ObjectKey, 0, -1)
+	data, err := readPicture(ctx, worker.stores, picture, worker.options.MaximumBytes)
 	if errors.Is(err, storage.ErrObjectNotFound) {
 		if err := worker.repository.PictureLost(ctx, picture.ID); err != nil {
 			return nil, err
 		}
 		return nil, fmt.Errorf("%w: its preview is gone", search.ErrNotPermitted)
+	}
+	return data, err
+}
+
+// readPicture reads the file of a preview. The error is storage.ErrObjectNotFound if it
+// is gone, and otherwise an embeddingFailure.
+func readPicture(ctx context.Context, stores map[string]storage.ObjectStore, picture previews.File, maximum int64) ([]byte, error) {
+	if picture.Bytes < 1 || picture.Bytes > maximum {
+		return nil, &embeddingFailure{code: "embedding.input_size"}
+	}
+	store, exists := stores[picture.BackendKey]
+	if !exists {
+		return nil, &embeddingFailure{code: "embedding.store_unavailable", again: true}
+	}
+	object, err := store.Open(ctx, picture.ObjectKey, 0, -1)
+	if errors.Is(err, storage.ErrObjectNotFound) {
+		return nil, err
 	}
 	var data []byte
 	if err == nil {

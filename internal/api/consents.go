@@ -46,8 +46,17 @@ func registerConsentRoutes(mux *routes, dependencies Dependencies) {
 			writeConsentError(writer, request, dependencies, err)
 			return
 		}
+		tryAgain(request, dependencies, request.PathValue("provider"))
 		writeConsents(writer, request, dependencies, session.User.ID)
 	})
+}
+
+// tryAgain lets the queue ask a provider at once for which something has just been put
+// right. Without it, the queue would find out later.
+func tryAgain(request *http.Request, dependencies Dependencies, provider string) {
+	if err := dependencies.Queue.TryAgain(request.Context(), provider); err != nil {
+		dependencies.Logger.Error("wake the queue", "request_id", requestID(request), "error", err)
+	}
 }
 
 // writeConsents answers with the providers that can describe photos. What belongs to

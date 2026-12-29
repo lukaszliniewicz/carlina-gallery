@@ -18,7 +18,7 @@ type AISettings interface {
 	Connect(context.Context, settings.Actor, aisettings.NewProvider) (aisettings.Provider, error)
 	Change(context.Context, settings.Actor, string, aisettings.ProviderChange) (aisettings.Provider, error)
 	Remove(context.Context, settings.Actor, string) error
-	Check(context.Context, string) (aisettings.Provider, error)
+	Check(context.Context, settings.Actor, string) (aisettings.Provider, error)
 	Describers(context.Context) ([]providers.VisionProvider, error)
 	SearchModels(context.Context) (search.SearchModels, error)
 	ChooseSearchModel(ctx context.Context, actor settings.Actor, spaceID string) (search.SearchModels, error)
@@ -28,6 +28,12 @@ type AISettings interface {
 const maximumAISettingsBodyBytes = 64 << 10
 
 func registerAISettingsRoutes(mux *routes, dependencies Dependencies) {
+	tested := func(request *http.Request, provider aisettings.Provider, err error) (any, error) {
+		if err == nil && provider.CanDescribe && (provider.Describes == nil || provider.Describes.Problem == "") {
+			tryAgain(request, dependencies, provider.Key)
+		}
+		return provider, err
+	}
 	mux.HandleFunc("GET /api/v1/admin/settings/ai", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if _, ok := requireAdministrator(writer, request, dependencies); !ok {
@@ -63,13 +69,15 @@ func registerAISettingsRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("POST /api/v1/admin/settings/ai/providers", func(writer http.ResponseWriter, request *http.Request) {
 		var input aisettings.NewProvider
 		changeAISettings(writer, request, dependencies, &input, http.StatusCreated, func(actor settings.Actor) (any, error) {
-			return dependencies.AISettings.Connect(request.Context(), actor, input)
+			provider, err := dependencies.AISettings.Connect(request.Context(), actor, input)
+			return tested(request, provider, err)
 		})
 	})
 	mux.HandleFunc("PUT /api/v1/admin/settings/ai/providers/{key}", func(writer http.ResponseWriter, request *http.Request) {
 		var input aisettings.ProviderChange
 		changeAISettings(writer, request, dependencies, &input, http.StatusOK, func(actor settings.Actor) (any, error) {
-			return dependencies.AISettings.Change(request.Context(), actor, request.PathValue("key"), input)
+			provider, err := dependencies.AISettings.Change(request.Context(), actor, request.PathValue("key"), input)
+			return tested(request, provider, err)
 		})
 	})
 	mux.HandleFunc("DELETE /api/v1/admin/settings/ai/providers/{key}", func(writer http.ResponseWriter, request *http.Request) {
@@ -78,8 +86,9 @@ func registerAISettingsRoutes(mux *routes, dependencies Dependencies) {
 		})
 	})
 	mux.HandleFunc("POST /api/v1/admin/settings/ai/providers/{key}/check", func(writer http.ResponseWriter, request *http.Request) {
-		changeAISettings(writer, request, dependencies, nil, http.StatusOK, func(settings.Actor) (any, error) {
-			return dependencies.AISettings.Check(request.Context(), request.PathValue("key"))
+		changeAISettings(writer, request, dependencies, nil, http.StatusOK, func(actor settings.Actor) (any, error) {
+			provider, err := dependencies.AISettings.Check(request.Context(), actor, request.PathValue("key"))
+			return tested(request, provider, err)
 		})
 	})
 }
