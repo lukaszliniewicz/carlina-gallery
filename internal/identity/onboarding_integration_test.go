@@ -162,6 +162,11 @@ func TestCreateInitialLibraryAgainstPostgreSQL(t *testing.T) {
 	if _, err := repository.CreateInitialLibrary(ctx, sessionOne, NewLibrary{Name: "Changed Photos"}, requestPrefix+"-changed-name"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("changed-name replay = %v, want conflict", err)
 	}
+	for language, want := range map[string]error{"en": nil, "pl": ErrConflict} {
+		if _, err := repository.CreateInitialLibrary(ctx, sessionOne, NewLibrary{Name: "Photos", Language: language}, requestPrefix+"-language"); !errors.Is(err, want) {
+			t.Errorf("a replay with tags in %q = %v, want %v", language, err, want)
+		}
+	}
 
 	if _, err := repository.CreateLocalUser(ctx, sessionOne, CreateLocalUserInput{
 		Username: viewerUsername, DisplayName: "Onboarding Viewer", SystemRole: SystemRoleUser, Password: password,
