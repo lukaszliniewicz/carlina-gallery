@@ -523,6 +523,21 @@ func TestAStepIsTakenBackAfterAnotherSearch(t *testing.T) {
 	}
 }
 
+func TestANameGoesBackToWhoHadIt(t *testing.T) {
+	g := newGallery(t)
+	one, other := g.two(t)
+	g.name(t, "Anna", "a1")
+	before := g.everything(t)
+	undo, err := g.Join(t.Context(), g.by(t, g.UserID), one, other, Faces{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.expect(t, "Anna: a1* a2 a3 a4 b1 b2 b3")
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), undo); err != nil || g.everything(t) != before {
+		t.Errorf("take back: %v, and there is\n%s\nwant\n%s", err, g.everything(t), before)
+	}
+}
+
 // Two people open the same page. One takes a face away, and the other one says a
 // moment later that all of them are Anna.
 func TestTwoPeopleCheckTheSameFaces(t *testing.T) {

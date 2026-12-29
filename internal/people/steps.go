@@ -451,7 +451,8 @@ func (step *step) undo(ctx context.Context) error {
 		return err
 	}
 	for _, person := range step.before.People {
-		if err := step.nameIsFree(ctx, person.Name, person.ID); errors.Is(err, ErrNameTaken) {
+		// Each of them gets back their own name.
+		if err := step.nameIsFree(ctx, person.Name, step.people()...); errors.Is(err, ErrNameTaken) {
 			return ErrChangedSince
 		} else if err != nil {
 			return err
