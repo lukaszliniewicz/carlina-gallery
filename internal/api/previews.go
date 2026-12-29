@@ -213,8 +213,12 @@ func sendPreview(writer http.ResponseWriter, request *http.Request, dependencies
 	}
 	defer delivery.Reader.Close() //nolint:errcheck
 	headers := writer.Header()
-	headers.Set("Cache-Control", previewCacheControl)
-	headers.Set("Vary", "Cookie, Accept")
+	// A program has no cookie by which a cache could tell one key from another, and
+	// signing out does not empty its cache. For it, no-store stays.
+	if programKey(request) == "" {
+		headers.Set("Cache-Control", previewCacheControl)
+		headers.Set("Vary", "Cookie, Accept")
+	}
 	headers.Set("Cross-Origin-Resource-Policy", "same-origin")
 	headers.Set("ETag", `"sha256-`+delivery.SHA256+`"`)
 	if request.Header.Get("If-None-Match") == headers.Get("ETag") {

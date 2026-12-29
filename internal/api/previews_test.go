@@ -262,6 +262,22 @@ func TestPagesAskForMissingPreviews(t *testing.T) {
 	}
 }
 
+// Another key, or the same one after it has ended, must not get a picture out of a cache.
+func TestAProgramKeepsNoPreview(t *testing.T) {
+	t.Parallel()
+	stub := &stubPreviews{}
+	handler := New(Dependencies{
+		Identity: programStub(identity.SystemRoleUser, identity.ScopePictures), Gallery: stub, Logger: slog.New(slog.DiscardHandler),
+	})
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/previews/"+authTestUUID(20), nil)
+	request.Header.Set("Authorization", "Bearer "+authTestKey)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Body.String() != "a picture" || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("status=%d headers=%v body=%q", response.Code, response.Header(), response.Body)
+	}
+}
+
 func TestAnAdministratorChangesPreviews(t *testing.T) {
 	t.Parallel()
 	const path = "/api/v1/admin/settings/previews"
