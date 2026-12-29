@@ -32,6 +32,11 @@ class Session {
       (!library || library_id === library) && role !== 'viewer' && location_precision === 'exact') ?? false;
   }
 
+  /** Otherwise some files are not for this person, because they say exactly where a photo was taken. */
+  seesAllPlaces() {
+    return this.current?.memberships.every(({ location_precision }) => location_precision === 'exact') ?? false;
+  }
+
   /** Whether this person can connect folders with photos. */
   mayAddFolders() {
     return Boolean(this.config?.source_management_enabled && this.current?.memberships.some(({ role }) => role !== 'viewer'));

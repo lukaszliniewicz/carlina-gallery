@@ -102,7 +102,8 @@ export const en = {
     rating: 'Rating',
     stars: (stars: number) => (stars === 1 ? '1 star' : `${stars} stars`),
     size: (width: number, height: number) => `${width} × ${height}`,
-    description: 'Description by AI'
+    description: 'Description by AI',
+    noDownload: 'You cannot download this file, because it says exactly where the photo was taken.'
   },
 
   /** What a model has found in a photo */
@@ -386,7 +387,7 @@ export const en = {
     problems: {
       no_answer: 'The provider does not answer. The gallery tries again by itself.',
       refused: 'The provider refuses the requests. Look at its settings.',
-      not_allowed: 'The owner of the library no longer allows this provider to get photos.',
+      not_allowed: 'This provider may not get the photos that are left. The owner of the library can change that in its settings.',
       limit: 'The limit of the provider is reached. The gallery goes on later by itself.'
     },
     removeTitle: (name: string) => `Remove “${name}” from the queue?`,
@@ -396,6 +397,14 @@ export const en = {
     discardHelp: 'Descriptions that were there before come back.',
     back: 'All descriptions',
     states: { done: 'Described', skipped: 'Left out', failed: 'Did not work' },
+    reasons: {
+      no_access: 'Whoever started this may no longer change the photo.',
+      left_out: 'Its folder is left out of descriptions by AI.',
+      no_picture: 'There is no picture of it, because its file could not be read.',
+      no_answer: 'The model has not answered.',
+      rejected: 'The provider did not accept this picture.',
+      unusable_answer: 'The answers of the model were of no use.'
+    } as Record<string, string>,
     noResults: { done: 'Nothing is described yet.', skipped: 'No photo was left out.', failed: 'Everything has worked so far.' },
     retry: 'Try these again',
     textIn: 'Text',
@@ -430,10 +439,10 @@ export const en = {
     disabled: 'switched off',
     disable: 'Switch off this account',
     disableQuestion: (name: string) => `Switch off the account of ${name}?`,
-    disableHelp: 'They are signed out at once and cannot sign in again. Their photos stay in the library.',
+    disableHelp: 'They are signed out at once and cannot sign in again. Their photos stay, but nothing new arrives from their folders.',
     disableProblem: 'The account could not be switched off. Try again.',
     enable: 'Switch on this account',
-    enableHelp: 'Switched on again, it has its old password, but needs access to a library.',
+    enableHelp: 'Their photos are still here. Once it is switched on again, everything is as before: password, access and folders.',
     enableProblem: 'The account could not be switched on. Try again.',
     programs: 'May connect programs',
     programsHelp: 'Assistants and other programs then work with the gallery in the name of this person.',
@@ -655,6 +664,9 @@ export const en = {
     incomplete: (missing: number, all: number) =>
       `The folder of ${missing.toLocaleString('en-GB')} of these ${count(all)} is not available now. The download is without them, and says which ones are missing.`,
     outOfReach: 'The folder with these photos is not available now, so they cannot be downloaded.',
+    withoutPlaces: (missing: number, all: number) =>
+      `The download is without ${missing.toLocaleString('en-GB')} of these ${count(all)}. Their files say exactly where they were taken, and you may not see that here.`,
+    allPlaces: 'You cannot download these files, because they say exactly where the photos were taken.',
     otherNumber: 'Photos have been added or removed in the meantime. Look at the number again, and then try once more.',
     tooMany: (most: string) => `No more than ${most} can be chosen one by one. Choose all of them instead, or fewer.`,
     refused: {
@@ -665,7 +677,9 @@ export const en = {
       other_library: (photos: string) => `${photos} could not be added, because the album belongs to another library.`,
       new_tag: (photos: string) => `${photos} did not get the tag, because only managers of the library can make a new one.`,
       read_only: (photos: string) => `${photos} could not be moved, because the gallery may only read that folder.`,
-      busy: (photos: string) => `The files are still being moved, so ${photos} could not be changed just now.`
+      not_in_trash: (photos: string) => `${photos} could not be restored, because Nextcloud does not have the files any more.`,
+      busy: (photos: string) => `The files are still being moved, so ${photos} could not be changed just now.`,
+      changed_since: (photos: string) => `Somebody has changed ${photos} again since then, and that stays.`
     }
   },
 
@@ -678,6 +692,7 @@ export const en = {
     reasons: {
       refused: 'Nextcloud refused. The file may have changed, or you may not have the permission.',
       busy: 'Its file was in use in Nextcloud.',
+      no_trash: 'Nextcloud keeps no deleted files at the moment, so the photo would have been lost.',
       not_allowed: 'The gallery can no longer reach its folder.',
       unknown: 'The gallery could not find out what became of its file. The photo appears again as soon as the gallery finds it.',
       failed: 'Something went wrong on the way.'

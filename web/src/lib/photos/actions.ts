@@ -2,9 +2,11 @@ import { APIError } from '../auth';
 import { BrokenOff, Stopped } from '../request';
 import { t } from '../text';
 import { message, type Action } from '../ui/message.svelte';
-import type { Photo } from './api';
+import { session } from '../session.svelte';
+import { detailsOf, type Photo } from './api';
 import { archive, isOtherNumber, most, send, type Change, type Outcome, type Refusal, type Step, type Which } from './changes';
 import { refreshLists, type PhotoList } from './list.svelte';
+import { refusalWords } from './refusals';
 
 /** The photos with which something is to be done. */
 export type Target = {
@@ -69,16 +71,11 @@ export async function act(
 
   const words: string[] = [];
   if (changed && said) words.push(said(t.photos.count(changed)));
-  if (refusals) words.push(t.done.refused[mostFrequent([...refused.values()])](t.photos.count(refusals)));
+  if (refusals) words.push(refusalWords([...refused.values()], refusals));
   if (!changed && !refusals && said) words.push(t.done.nothing);
   const back = undo.length ? [{ label: t.common.undo, run: () => void takeBack(undo, [...months]).then(target.back) }] : [];
   if (words.length) message.say(words.join('. ').replace('..', '.'), ...(changed ? [...more, ...back] : []));
   return true;
-}
-
-function mostFrequent(reasons: Refusal[]): Refusal {
-  const count = (reason: Refusal) => reasons.filter((other) => other === reason).length;
-  return reasons.toSorted((a, b) => count(b) - count(a))[0] ?? 'not_allowed';
 }
 
 async function takeBack(steps: Step[], months: string[]) {
@@ -114,14 +111,19 @@ function fetchFile(address: string) {
 export async function download(target: Target) {
   const which = target.which();
   if (tooMany(which)) return;
-  if ('photos' in which && which.photos.length === 1) {
-    fetchFile(originalOf(which.photos[0]));
-    return;
-  }
   try {
-    const { address, photos, unavailable = 0 } = await archive(which);
-    if (address) fetchFile(address);
-    if (unavailable) message.say(address ? t.done.incomplete(unavailable, photos) : t.done.outOfReach);
+    if ('photos' in which && which.photos.length === 1) {
+      const [id] = which.photos;
+      if (session.seesAllPlaces() || (await detailsOf(id)).may.download) fetchFile(originalOf(id));
+      else message.say(t.photo.noDownload);
+      return;
+    }
+    const { address, photos, unavailable = 0, place_withheld: withheld = 0 } = await archive(which);
+    if (address) {
+      fetchFile(address);
+      const missing = [unavailable && t.done.incomplete(unavailable, photos), withheld && t.done.withoutPlaces(withheld, photos)].filter(Boolean);
+      if (missing.length) message.say(missing.join(' '));
+    } else if (photos) message.say(unavailable ? t.done.outOfReach : t.done.allPlaces);
   } catch (error) {
     explain(error);
   }

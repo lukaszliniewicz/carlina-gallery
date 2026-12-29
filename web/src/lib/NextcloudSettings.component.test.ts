@@ -43,6 +43,15 @@ describe('Nextcloud setting', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('says what it means to do without encryption', async () => {
+    const { address, user } = await show({ url: '', own_network: true, accounts: 0 });
+    await user.type(address, 'https://cloud.home.example');
+    expect(screen.queryByText(/also passwords/)).toBeNull();
+    await user.clear(address);
+    await user.type(address, 'http://192.168.1.20/nextcloud');
+    expect(screen.getByText(/also passwords/)).toBeTruthy();
+  });
+
   it('warns before connected accounts are affected', async () => {
     const { address, user } = await show({ url: 'https://old.example.com', own_network: false, accounts: 2 });
     expect(screen.queryByText(/connected at the present address/)).toBeNull();

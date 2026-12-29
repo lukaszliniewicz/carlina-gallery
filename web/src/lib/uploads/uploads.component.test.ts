@@ -54,11 +54,12 @@ describe('uploads', () => {
   });
 
   it('try again by themselves with the same key when the connection fails', async () => {
-    send.mockRejectedValueOnce(new APIError('no connection', 0, 'no_connection')).mockRejectedValueOnce(new APIError('busy', 429, 'upload_busy'));
+    send.mockRejectedValueOnce(new APIError('no connection', 0, 'no_connection')).mockRejectedValueOnce(new APIError('busy', 429, 'upload_busy'))
+      .mockRejectedValueOnce(new APIError('half', 400, 'upload_interrupted'));
     uploads.add(files('a.jpg'), { library }, limits);
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(25_000);
     expect(uploads.done).toBe(1);
-    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledTimes(4);
     expect(new Set(send.mock.calls.map(([, , key]) => key)).size).toBe(1);
   });
 

@@ -86,12 +86,17 @@
       <p>{severalLibraries ? t.sources.placeFor(folder.place, source.library_name) : folder.place}</p>
     </div>
     <div class="actions">
-      {#if permissions.canScan}<button class="secondary-action" type="button" onclick={look} disabled={busy || status.checking !== undefined}>{t.sources.look}</button>{/if}
+      {#if permissions.canScan && !status.paused}<button class="secondary-action" type="button" onclick={look} disabled={busy || status.checking !== undefined}>{t.sources.look}</button>{/if}
       {#if permissions.canRevoke}<button class="quiet-action" type="button" onclick={() => (removing = true)} disabled={busy}>{t.sources.remove}</button>{/if}
     </div>
   </header>
 
-  {#if status.unavailable}
+  {#if status.paused}
+    <div class="notice" role="status">
+      <strong>{t.sources.paused}</strong>
+      <p>{t.sources.pausedHelp} {t.sources.photosStay}</p>
+    </div>
+  {:else if status.unavailable}
     <div class="notice" role="status">
       <strong>{t.sources.unavailableSince(momentOf(status.unavailable.since))}</strong>
       <p>{t.sources.unavailable[status.unavailable.reason] ?? t.sources.unavailableOther} {t.sources.photosStay} {asked ? t.sources.triesNow : ''}</p>
@@ -105,7 +110,7 @@
       <button class="text-action" type="button" onclick={toggleFailed} aria-expanded={failed !== null} disabled={busy}>{t.sources.failed(status.failed)}</button>
     {:else if status.failed}<span>{t.sources.failed(status.failed)}</span>{/if}
   </p>
-  {#if !status.unavailable}<p>{activity}</p>{/if}
+  {#if !status.unavailable && !status.paused}<p>{activity}</p>{/if}
   {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
 
   {#if failed}

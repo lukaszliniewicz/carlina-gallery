@@ -100,7 +100,8 @@ export const pl: Text = {
     rating: 'Ocena',
     stars: many('gwiazdka', 'gwiazdki', 'gwiazdek'),
     size: (width, height) => `${width} × ${height}`,
-    description: 'Opis AI'
+    description: 'Opis AI',
+    noDownload: 'Nie możesz pobrać tego pliku, bo podaje dokładne miejsce zrobienia zdjęcia.'
   },
 
   seen: {
@@ -381,7 +382,7 @@ export const pl: Text = {
     problems: {
       no_answer: 'Dostawca nie odpowiada. Galeria sama próbuje ponownie.',
       refused: 'Dostawca odrzuca zapytania. Zajrzyj do jego ustawień.',
-      not_allowed: 'Właściciel biblioteki nie pozwala już, aby ten dostawca dostawał zdjęcia.',
+      not_allowed: 'Ten dostawca nie może dostać pozostałych zdjęć. Właściciel biblioteki może to zmienić w jej ustawieniach.',
       limit: 'Limit u dostawcy jest wyczerpany. Galeria sama ruszy dalej później.'
     },
     removeTitle: (name) => `Usunąć „${name}” z kolejki?`,
@@ -391,6 +392,14 @@ export const pl: Text = {
     discardHelp: 'Wrócą opisy, które były wcześniej.',
     back: 'Wszystkie opisy',
     states: { done: 'Opisane', skipped: 'Pominięte', failed: 'Nieudane' },
+    reasons: {
+      no_access: 'Osoba, która to rozpoczęła, nie może już zmieniać tego zdjęcia.',
+      left_out: 'Zdjęcia z tego folderu nie są opisywane przez AI.',
+      no_picture: 'Nie ma podglądu tego zdjęcia, bo nie udało się odczytać pliku.',
+      no_answer: 'Model nie odpowiedział.',
+      rejected: 'Dostawca nie przyjął tego zdjęcia.',
+      unusable_answer: 'Odpowiedzi modelu do niczego się nie nadawały.'
+    },
     noResults: { done: 'Nic jeszcze nie jest opisane.', skipped: 'Nie pominięto żadnego zdjęcia.', failed: 'Jak dotąd wszystko się udało.' },
     retry: 'Spróbuj z nimi ponownie',
     textIn: 'Tekst',
@@ -425,10 +434,10 @@ export const pl: Text = {
     disabled: 'wyłączone',
     disable: 'Wyłącz to konto',
     disableQuestion: (name) => `Wyłączyć konto: ${name}?`,
-    disableHelp: 'Ta osoba zostanie od razu wylogowana i nie zaloguje się ponownie. Jej zdjęcia pozostaną w bibliotece.',
+    disableHelp: 'Ta osoba zostanie od razu wylogowana i nie zaloguje się ponownie. Jej zdjęcia pozostaną, ale z jej folderów nie przyjdą nowe.',
     disableProblem: 'Nie udało się wyłączyć konta. Spróbuj ponownie.',
     enable: 'Włącz to konto',
-    enableHelp: 'Po włączeniu działa dawne hasło, ale potrzebny jest dostęp do biblioteki.',
+    enableHelp: 'Zdjęcia tej osoby nadal tu są. Po włączeniu wszystko będzie tak jak przedtem: hasło, dostęp i foldery.',
     enableProblem: 'Nie udało się włączyć konta. Spróbuj ponownie.',
     programs: 'Może łączyć programy',
     programsHelp: 'Asystenci i inne programy pracują wtedy z galerią w imieniu tej osoby.',
@@ -648,6 +657,9 @@ export const pl: Text = {
     incomplete: (missing, all) =>
       `Folder części tych zdjęć jest teraz niedostępny (${number(missing)} z ${number(all)}). Pobrany plik ich nie zawiera i podaje, których brakuje.`,
     outOfReach: 'Folder z tymi zdjęciami jest teraz niedostępny, więc nie można ich pobrać.',
+    withoutPlaces: (missing, all) =>
+      `Pobrany plik nie zawiera części tych zdjęć (${number(missing)} z ${number(all)}). Ich pliki podają dokładne miejsce, a tutaj go nie widzisz.`,
+    allPlaces: 'Nie możesz pobrać tych plików, bo podają dokładne miejsce zrobienia zdjęć.',
     otherNumber: 'W międzyczasie dodano lub usunięto zdjęcia. Spójrz jeszcze raz na ich liczbę i dopiero spróbuj ponownie.',
     tooMany: (most) => `Pojedynczo można zaznaczyć najwyżej ${most}. Zaznacz zamiast tego wszystkie albo mniej.`,
     refused: {
@@ -658,7 +670,9 @@ export const pl: Text = {
       other_library: (photos) => `Nie dodano: ${photos}. Album należy do innej biblioteki.`,
       new_tag: (photos) => `Bez tagu pozostają: ${photos}. Nowy tag może utworzyć tylko zarządzający biblioteką.`,
       read_only: (photos) => `Nie przeniesiono: ${photos}. Galeria może tylko czytać ten folder.`,
-      busy: (photos) => `Teraz nie można zmienić: ${photos}. Pliki są jeszcze przenoszone.`
+      not_in_trash: (photos) => `Nie przywrócono: ${photos}. Nextcloud nie ma już tych plików.`,
+      busy: (photos) => `Teraz nie można zmienić: ${photos}. Pliki są jeszcze przenoszone.`,
+      changed_since: (photos) => `Zmienione od tamtej pory jeszcze raz: ${photos}. To pozostaje.`
     }
   },
 
@@ -670,6 +684,7 @@ export const pl: Text = {
     reasons: {
       refused: 'Nextcloud odmówił. Plik mógł się zmienić albo brakuje Ci uprawnień.',
       busy: 'Plik był właśnie używany w Nextcloud.',
+      no_trash: 'Nextcloud nie przechowuje teraz usuniętych plików, więc zdjęcie by przepadło.',
       not_allowed: 'Galeria nie ma już dostępu do jego folderu.',
       unknown: 'Galeria nie zdołała ustalić, co stało się z plikiem. Zdjęcie pojawi się znowu, gdy tylko go znajdzie.',
       failed: 'Coś poszło nie tak po drodze.'

@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
 import { monthOfPhotos, summary } from '../../test/photos';
+import { library, session as signedIn } from '../../test/fixtures';
+import { session } from '../session.svelte';
 import { t } from '../text';
 import { message } from '../ui/message.svelte';
 import { act, download, only } from './actions';
@@ -103,7 +105,30 @@ describe('doing something with photos', () => {
     server.on('POST /api/v1/photos/archive', { photos: 3, unavailable: 3 });
     await download(three);
     expect(message.text).toBe('The folder with these photos is not available now, so they cannot be downloaded.');
+    server.on('POST /api/v1/photos/archive', { photos: 3, place_withheld: 3 });
+    await download(three);
+    expect(message.text).toBe('You cannot download these files, because they say exactly where the photos were taken.');
     expect(click).toHaveBeenCalledOnce();
+    server.on('POST /api/v1/photos/archive', { address: '/zip', photos: 3, place_withheld: 1 });
+    await download(three);
+    expect(message.text).toMatch(/^The download is without 1 of these 3 photos/);
+    expect(click).toHaveBeenCalledTimes(2);
+    click.mockRestore();
+  });
+
+  it('asks before it fetches a file that somebody may not have', async () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const [photo] = photos;
+    const details = `GET /api/v1/photos/${encodeURIComponent(photo.id)}`;
+    server.on(details, { photo, may: { download: false, no_download: 'place_withheld' } });
+    session.signedIn(signedIn({ memberships: [{ ...library, location_precision: 'coarse' }] }));
+    await download(only(photo));
+    expect(message.text).toBe('You cannot download this file, because it says exactly where the photo was taken.');
+    expect(click).not.toHaveBeenCalled();
+    session.signedIn(signedIn());
+    await download(only(photo));
+    expect(click).toHaveBeenCalledOnce();
+    expect(server.calls(details)).toHaveLength(1);
     click.mockRestore();
   });
 
