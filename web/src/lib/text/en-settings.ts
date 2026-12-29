@@ -117,6 +117,21 @@ export const settingsTexts = {
     problem: 'The time zone could not be changed. Try again shortly.'
   },
 
+  libraries: {
+    title: 'Libraries',
+    help: 'The photos in a library are for the people who have access to it. Somebody who wants to keep photos to themselves needs one of their own.',
+    add: 'Add a library',
+    name: 'Name of the library',
+    owner: 'Belongs to',
+    own: 'With a library of their own',
+    ownHelp: 'Nobody else sees the photos in it until an administrator gives them access.',
+    added: (library: string) => `${library} is there now.`,
+    taken: 'Another library has this name.',
+    addProblem: 'The library could not be added. Try again.',
+    renamed: 'The name was changed.',
+    renameProblem: 'The name could not be changed. Try again.'
+  },
+
   mapSettings: {
     question: 'Which map does Places show?',
     free: 'OpenFreeMap',

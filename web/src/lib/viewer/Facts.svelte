@@ -27,6 +27,8 @@
   const alike = (...condition: Condition) => addressOf('/', [condition]);
   const may = $derived(readonly ? undefined : details?.may);
   const mayPlace = $derived(may?.correct && session.mayPlace(photo.library));
+  const memberships = $derived(session.current?.memberships ?? []);
+  const library = $derived(memberships.length > 1 ? memberships.find(({ library_id }) => library_id === photo.library) : undefined);
   const settings = $derived(details?.camera ? cameraSettings(details.camera) : '');
 
   /** A caption while somebody writes it. It belongs to one photo, so it does not move on to the next. */
@@ -110,6 +112,12 @@
       <dd>{measures(photo, details?.file.size)}</dd>
       {#if details?.file.folder}<dd>{#if details.file.source}{`${details.file.source}, `}{/if}<a href="/folders/{details.file.folder.id}">{details.file.folder.path}</a></dd>{/if}
     </div>
+    {#if library}
+      <div>
+        <dt><Icon name="photos" /><span class="sr-only">{t.photo.library}</span></dt>
+        <dd><a href={alike('library', library.library_id)}>{library.library_name}</a></dd>
+      </div>
+    {/if}
     {#if details?.albums.length}
       <div>
         <dt><Icon name="album" /><span class="sr-only">{t.photo.albums}</span></dt>

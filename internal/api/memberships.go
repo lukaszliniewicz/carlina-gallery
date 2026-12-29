@@ -74,6 +74,47 @@ func registerMembershipAdministrationRoutes(mux *routes, dependencies Dependenci
 	})
 }
 
+func registerLibraryRoutes(mux *routes, dependencies Dependencies) {
+	mux.HandleFunc("POST /api/v1/admin/libraries", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		session, ok := requireAdministrator(writer, request, dependencies)
+		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
+			return
+		}
+		var body struct {
+			Name    string `json:"name"`
+			OwnerID string `json:"owner_id"`
+		}
+		if !decodeIdentityJSON(writer, request, &body) {
+			return
+		}
+		id, err := dependencies.Admin.CreateLibrary(request.Context(), session, body.Name, body.OwnerID, requestID(request))
+		if err != nil {
+			writeIdentityServiceError(writer, request, dependencies, "create a library", err)
+			return
+		}
+		writeJSON(writer, http.StatusCreated, map[string]string{"library_id": id})
+	})
+	mux.HandleFunc("PUT /api/v1/libraries/{libraryID}/name", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		session, ok := requireSession(writer, request, dependencies)
+		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
+			return
+		}
+		var body struct {
+			Name string `json:"name"`
+		}
+		if !decodeIdentityJSON(writer, request, &body) {
+			return
+		}
+		if err := dependencies.Admin.RenameLibrary(request.Context(), session, request.PathValue("libraryID"), body.Name, requestID(request)); err != nil {
+			writeIdentityServiceError(writer, request, dependencies, "rename a library", err)
+			return
+		}
+		writer.WriteHeader(http.StatusNoContent)
+	})
+}
+
 func requireAdministrator(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) (identity.Session, bool) {
 	session, ok := requireSession(writer, request, dependencies)
 	if !ok {

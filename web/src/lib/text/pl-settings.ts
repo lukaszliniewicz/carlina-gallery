@@ -119,6 +119,21 @@ export const polishSettingsTexts: typeof settingsTexts = {
     problem: 'Nie udało się zmienić strefy czasowej. Spróbuj za chwilę.'
   },
 
+  libraries: {
+    title: 'Biblioteki',
+    help: 'Zdjęcia w bibliotece widzą te osoby, które mają do niej dostęp. Kto chce mieć zdjęcia tylko dla siebie, potrzebuje własnej.',
+    add: 'Dodaj bibliotekę',
+    name: 'Nazwa biblioteki',
+    owner: 'Należy do',
+    own: 'Z własną biblioteką',
+    ownHelp: 'Nikt inny nie widzi w niej zdjęć, dopóki administrator nie nada mu dostępu.',
+    added: (library) => `Biblioteka ${library} jest gotowa.`,
+    taken: 'Inna biblioteka ma już tę nazwę.',
+    addProblem: 'Nie udało się dodać biblioteki. Spróbuj ponownie.',
+    renamed: 'Zmieniono nazwę.',
+    renameProblem: 'Nie udało się zmienić nazwy. Spróbuj ponownie.'
+  },
+
   mapSettings: {
     question: 'Jaką mapę pokazywać na stronie „Miejsca”?',
     free: 'OpenFreeMap',

@@ -4,6 +4,7 @@ import type { Suggestion } from '../photos/changes';
 import { dayTitle, monthName } from '../photos/dates';
 import { countryName } from '../photos/places-by-hand';
 import { ask } from '../request';
+import { session } from '../session.svelte';
 import { t } from '../text';
 import type { IconName } from '../ui/Icon.svelte';
 
@@ -38,6 +39,7 @@ const selections = {
   camera: (value) => ({ camera: value }),
   uploader: (value) => ({ uploader: value }),
   folder: (value) => ({ folder: value, subfolders: true }),
+  library: (value) => ({ library: value }),
   words: (value) => ({ words: value }),
   /** What a photo shows, in the words of a person */
   meaning: (value) => ({ meaning: value, best }),
@@ -51,7 +53,7 @@ export type Kind = keyof typeof selections;
 const isKind = (name: string): name is Kind => Object.hasOwn(selections, name);
 
 export const icons: Record<Kind, IconName> = {
-  place: 'place', country: 'place', area: 'place', tag: 'tag', taken: 'date', added: 'date', camera: 'camera', uploader: 'person', folder: 'folder', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
+  place: 'place', country: 'place', area: 'place', tag: 'tag', taken: 'date', added: 'date', camera: 'camera', uploader: 'person', folder: 'folder', library: 'photos', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
 };
 
 const valid = (kind: Kind, value: string) =>
@@ -65,7 +67,7 @@ export const selectionOf = ([kind, value]: Condition): Selection => selections[k
 
 /** A photo has only one of each of these, so two labels of the same kind mean one or the other. */
 const single: Partial<Record<Kind, string>> = {
-  place: 'place', country: 'place', taken: 'taken', added: 'added', camera: 'camera', uploader: 'uploader', folder: 'folder'
+  place: 'place', country: 'place', taken: 'taken', added: 'added', camera: 'camera', uploader: 'uploader', folder: 'folder', library: 'library'
 };
 
 /** Within a group, one of the conditions is enough. */
@@ -107,6 +109,7 @@ export function nameOf([kind, value]: Condition): string | undefined {
   if (kind === 'words') return t.search.quoted(value);
   if (kind === 'camera') return value;
   if (kind === 'country') return countryName(value);
+  if (kind === 'library') return session.current?.memberships.find(({ library_id }) => library_id === value)?.library_name;
   if (kind === 'added' && /^\d{4}-\d\d-\d\d$/.test(value)) return t.search.addedOn(dayTitle(value, true));
   if (kind === 'taken' && /^\d{4}(-\d\d){0,2}$/.test(value)) {
     return value.length === 4 ? value : value.length === 7 ? monthName(value) : dayTitle(value, true);

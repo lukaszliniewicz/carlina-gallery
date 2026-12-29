@@ -83,6 +83,7 @@ export const pl: Text = {
     camera: 'Aparat',
     file: 'Plik',
     albums: 'Albumy',
+    library: 'Biblioteka',
     tags: 'Tagi',
     addedBy: 'Dodane przez',
     noDate: 'Bez daty',
@@ -200,7 +201,7 @@ export const pl: Text = {
     none: 'Bez dostępu'
   },
   roleHelp: {
-    owner: 'Decyduje też, kto widzi bibliotekę i które usługi mogą oglądać jej zdjęcia.',
+    owner: 'Decyduje też, które usługi mogą oglądać zdjęcia i jak nazywa się biblioteka.',
     manager: 'Dodaje zdjęcia oraz poprawia i usuwa dowolne zdjęcia z biblioteki.',
     contributor: 'Dodaje zdjęcia, nadaje tagi wszystkim zdjęciom, a poprawia i usuwa te, które pochodzą od tej osoby.',
     viewer: 'Ogląda wszystkie zdjęcia, ma własne ulubione i własne oceny.',
@@ -417,6 +418,8 @@ export const pl: Text = {
     administratorHelp: 'Może zmieniać ustawienia galerii i konta innych osób.',
     access: (library) => `Dostęp do biblioteki ${library}`,
     places: (library) => `Miejsca w bibliotece ${library}`,
+    moreAccess: 'Dostęp do innej biblioteki',
+    chooseLibrary: 'Wybierz bibliotekę',
     you: 'to Ty',
     isAdministrator: 'administrator',
     disabled: 'wyłączone',
@@ -442,7 +445,8 @@ export const pl: Text = {
     usernameTaken: 'Ta nazwa użytkownika jest zajęta.',
     addProblem: 'Nie udało się utworzyć konta. Spróbuj ponownie.',
     adding: 'Tworzenie…',
-    added: (name) => `${name} może się już zalogować.`
+    added: (name) => `${name} może się już zalogować.`,
+    addedOnly: (name) => `${name} może się już zalogować, ale nie udało się nadać całego dostępu. Brakuje go na liście poniżej.`
   },
 
   tags: {
@@ -561,6 +565,7 @@ export const pl: Text = {
     found: 'Propozycje',
     words: (text) => `Wszystko, co zawiera „${text}”`,
     showing: (text) => `Zdjęcia, które przedstawiają „${text}”`,
+    allIn: (library) => `Wszystko z biblioteki ${library}`,
     addedBy: (person) => `Od: ${person}`,
     addedOn: (day) => `Dodane ${day}`,
     season: (season, year) => `${{ spring: 'Wiosna', summer: 'Lato', autumn: 'Jesień', winter: 'Zima' }[season]} ${year}`,

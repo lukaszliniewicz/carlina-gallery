@@ -60,7 +60,37 @@ func TestMembershipAdministrationRoutesEnforceAdminAndCSRF(t *testing.T) {
 	}
 }
 
+func TestLibrariesAreMadeAndRenamed(t *testing.T) {
+	t.Parallel()
+	const create, rename = "POST /api/v1/admin/libraries", "PUT /api/v1/libraries/l/name"
+	for name, test := range map[string]struct {
+		role, route, body string
+		csrf              bool
+		err               error
+		status            int
+		last              string
+	}{
+		"made":                      {identity.SystemRoleAdmin, create, `{"name":"Anna","owner_id":"u"}`, true, nil, 201, "create Anna for u"},
+		"made by somebody else":     {identity.SystemRoleUser, create, `{"name":"Anna","owner_id":"u"}`, true, nil, 403, ""},
+		"made from another site":    {identity.SystemRoleAdmin, create, `{"name":"Anna","owner_id":"u"}`, false, nil, 403, ""},
+		"a name that is taken":      {identity.SystemRoleAdmin, create, `{"name":"Anna","owner_id":"u"}`, true, identity.ErrConflict, 409, "create Anna for u"},
+		"renamed":                   {identity.SystemRoleUser, rename, `{"name":"Family"}`, true, nil, 204, "rename l to Family"},
+		"renamed from another site": {identity.SystemRoleUser, rename, `{"name":"Family"}`, false, nil, 403, ""},
+		"renamed without the right": {identity.SystemRoleUser, rename, `{"name":"Family"}`, true, identity.ErrForbidden, 403, "rename l to Family"},
+	} {
+		administration := &stubAdministration{err: test.err}
+		response := httptest.NewRecorder()
+		method, path, _ := strings.Cut(test.route, " ")
+		membershipTestHandler(authenticatedStub(test.role), administration).ServeHTTP(response, authenticatedRequest(method, path, test.body, test.csrf))
+		if response.Code != test.status || administration.last != test.last {
+			t.Errorf("%s: %d %s, asked for %q", name, response.Code, response.Body, administration.last)
+		}
+	}
+}
+
 type stubAdministration struct {
+	err         error
+	last        string
 	directories []identity.LibraryDirectory
 	setCalls    int
 	revokeCalls int
@@ -81,6 +111,16 @@ func (administration *stubAdministration) SetMembership(_ context.Context, _, li
 func (administration *stubAdministration) RevokeMembership(context.Context, string, string, string, string) error {
 	administration.revokeCalls++
 	return nil
+}
+
+func (administration *stubAdministration) CreateLibrary(_ context.Context, _ identity.Session, name, ownerID, _ string) (string, error) {
+	administration.last = "create " + name + " for " + ownerID
+	return "new", administration.err
+}
+
+func (administration *stubAdministration) RenameLibrary(_ context.Context, _ identity.Session, libraryID, name, _ string) error {
+	administration.last = "rename " + libraryID + " to " + name
+	return administration.err
 }
 
 func membershipTestHandler(identityService identity.Service, administration identity.AdministrationService) http.Handler {

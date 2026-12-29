@@ -101,6 +101,8 @@ type AdministrationService interface {
 	ListLibraryDirectory(context.Context, string) ([]LibraryDirectory, error)
 	SetMembership(context.Context, string, string, string, SetMembershipInput, string) (Membership, error)
 	RevokeMembership(context.Context, string, string, string, string) error
+	CreateLibrary(ctx context.Context, session Session, name, ownerID, requestID string) (id string, err error)
+	RenameLibrary(ctx context.Context, session Session, libraryID, name, requestID string) error
 }
 
 // CreateInitialLibraryInput holds what the browser may choose. The key and the

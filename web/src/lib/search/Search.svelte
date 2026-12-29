@@ -4,6 +4,7 @@
   import { page } from '$app/state';
   import { suggestions, type Suggestion } from '../photos/changes';
   import { questionIn } from '../photos/question';
+  import { session } from '../session.svelte';
   import { t } from '../text';
   import Icon, { type IconName } from '../ui/Icon.svelte';
   import { addressOf, conditionOf, conditionsIn, icons, nameOf, names, remember, type Condition } from './labels';
@@ -26,6 +27,9 @@
   const collecting = $derived(page.url.searchParams.get('for'));
   const more = (condition: Condition) => () => addressOf(here, [...present.filter((other) => String(other) !== String(condition)), condition], collecting);
 
+  /** With only one, there is nothing to tell apart. */
+  const libraries = $derived(session.current && session.current.memberships.length > 1 ? session.current.memberships : []);
+
   const folded = (words: string) => words.normalize('NFD').replace(/\p{Mn}/gu, '').toLowerCase();
   // Until the answer for these words has come, the last one helps as far as it fits.
   const fitting = $derived((answer?.suggestions ?? []).filter(({ kind, label }) => answer?.text === wanted || (kind !== 'meaning' && folded(label).includes(folded(wanted)))));
@@ -37,6 +41,8 @@
       const found = conditionOf(condition);
       return found ? [{ key: String(found), icon: icons[found[0]], label: nameOf(found) ?? (kind === 'person' ? t.search.addedBy(label) : label), photos, go: () => { remember(suggestion); return more(found)(); } }] : [];
     }),
+    ...libraries.filter(({ library_name }) => (wanted ? folded(library_name).includes(folded(wanted)) : !present.length))
+      .map(({ library_id, library_name }): Choice => ({ key: `library ${library_id}`, icon: icons.library, label: t.search.allIn(library_name), go: more(['library', library_id]) })),
     ...names.filter((name) => (wanted ? folded(t.search.named[name]).includes(folded(wanted)) : name === 'recent' && !present.length))
       .map((name): Choice => ({ key: `is ${name}`, icon: icons.is, label: t.search.named[name], go: more(['is', name]) }))
   ]);

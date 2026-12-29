@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { listLibraryDirectory, listUsers, type AuthenticatedSession, type LibraryDirectory, type User } from '../auth';
+  import { session } from '../session.svelte';
   import { t } from '../text';
   import AddPerson from './AddPerson.svelte';
+  import Libraries from './Libraries.svelte';
   import Person from './Person.svelte';
 
   let { auth }: { auth: AuthenticatedSession } = $props();
@@ -30,9 +32,14 @@
     }
   }
 
-  async function added(name: string) {
+  /** The change can be about the person who makes it. */
+  async function changed() {
+    await Promise.all([load(), session.refresh()]);
+  }
+
+  async function added(text: string) {
     adding = false;
-    message = t.people.added(name);
+    message = text;
     await load();
   }
 </script>
@@ -49,8 +56,9 @@
   {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
   {#if people}
     <ul>
-      {#each people as person (person.id)}<Person {auth} {person} {libraries} onchanged={load} />{/each}
+      {#each people as person (person.id)}<Person {auth} {person} {libraries} onchanged={changed} />{/each}
     </ul>
+    <Libraries {people} {libraries} onchanged={changed} />
   {:else if !problem}
     <p role="status">{t.common.loading}</p>
   {/if}

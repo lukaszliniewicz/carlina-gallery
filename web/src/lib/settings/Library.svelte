@@ -7,6 +7,7 @@
   import TimeZoneSettings from '../TimeZoneSettings.svelte';
   import { allow, outsiders, type Outsider } from './approvals';
   import Approvals from './Approvals.svelte';
+  import LibraryName from './LibraryName.svelte';
 
   let { auth, membership, config }: { auth: AuthenticatedSession; membership: Membership; config: PublicConfig } = $props();
 
@@ -38,6 +39,7 @@
 </script>
 
 <div class="settings-view">
+  {#if membership.role === 'owner'}<LibraryName {membership} />{/if}
   {#if config.search_results_enabled}
     <LibrarySearchSettings {auth} {membership} describing={describing.map(({ provider }) => provider)} onasking={(providers) => (searching = providers)} />
   {/if}

@@ -55,6 +55,24 @@ describe('what a library lets providers have', () => {
     expect(screen.getAllByRole('group', { name: 'Which photos may Google Cloud have?' })).toHaveLength(1);
   });
 
+  it('lets the owner choose another name', async () => {
+    const address = `PUT /api/v1/libraries/${library.library_id}/name`;
+    const server = fakeServer({
+      [`GET ${consents}`]: { providers: [] }, [`GET /api/v1/libraries/${library.library_id}/time-zone`]: { time_zone: 'UTC', choices: ['UTC'] },
+      [address]: status(204), 'GET /api/v1/auth/session': session()
+    });
+    render(Library, { auth: session(), membership: library, config });
+    const user = userEvent.setup();
+    const name = screen.getByLabelText<HTMLInputElement>('Name of the library');
+    const save = screen.getAllByRole<HTMLButtonElement>('button', { name: 'Save' })[0];
+    expect([name.value, save.disabled]).toEqual(['My photos', true]);
+    await user.clear(name);
+    await user.type(name, 'Family ');
+    await user.click(save);
+    expect(await screen.findByText('The name was changed.')).toBeTruthy();
+    expect(server.calls(address)[0].body).toEqual({ name: 'Family' });
+  });
+
   it('says nothing when no provider needs a consent', async () => {
     const { server } = show([]);
     await waitFor(() => expect(server.calls(`GET ${consents}`)).toHaveLength(1));

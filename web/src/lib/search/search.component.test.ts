@@ -2,7 +2,9 @@ import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, type RecordedRequest } from '../../test/fake-server';
+import { library, session, uuid } from '../../test/fixtures';
 import { pageOf, questionIn } from '../photos/question';
+import { session as current } from '../session.svelte';
 import { addressOf, conditionOf, conditionsIn, nameOf } from './labels';
 import Labels from './Labels.svelte';
 import Search from './Search.svelte';
@@ -71,6 +73,20 @@ describe('search', () => {
     await user.type(screen.getByRole('combobox'), 'he');
     await user.click(await screen.findByRole('option', { name: /Helsinki/ }));
     expect(goto).toHaveBeenLastCalledWith('/albums/a');
+  });
+
+  it('offers the libraries when there are several', async () => {
+    const user = userEvent.setup();
+    fakeServer({ 'GET /api/v1/photos/suggestions': { suggestions: [] } });
+    current.signedIn(session({ memberships: [library, { ...library, library_id: uuid(200), library_name: 'Only mine' }] }));
+    render(Search);
+    await user.click(screen.getByRole('combobox'));
+    expect(await screen.findByRole('option', { name: 'Everything in My photos' })).toBeTruthy();
+    await user.type(screen.getByRole('combobox'), 'only');
+    await user.click(await screen.findByRole('option', { name: 'Everything in Only mine' }));
+    expect(goto).toHaveBeenLastCalledWith(`/?library=${uuid(200)}`);
+    expect(questionIn(`?library=${uuid(200)}`)).toEqual({ selection: { library: uuid(200) } });
+    current.signedIn(session());
   });
 
   it('tells folders and albums apart that have the same name', async () => {

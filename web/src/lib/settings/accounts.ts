@@ -21,6 +21,12 @@ export const switchOn = (person: string) =>
 export const allowPrograms = (person: string, allowed: boolean) =>
   ask(`/api/v1/admin/users/${encodeURIComponent(person)}/programs`, { method: 'PUT', body: { allowed } });
 
+/** Only this person sees what is in it, until others get access. */
+export const createLibrary = (name: string, owner: string) =>
+  ask('/api/v1/admin/libraries', { method: 'POST', body: { name, owner_id: owner } });
+export const renameLibrary = (library: string, name: string) =>
+  ask(`/api/v1/libraries/${encodeURIComponent(library)}/name`, { method: 'PUT', body: { name } });
+
 export const devices = async () => (await ask<{ devices: Device[] }>('/api/v1/account/devices')).devices;
 /** Without a device, all others are signed out. */
 export const signOut = (device?: string) =>

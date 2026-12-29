@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
-import { library, session, user as person } from '../../test/fixtures';
+import { library, session, user as person, uuid } from '../../test/fixtures';
 import { session as current } from '../session.svelte';
 import People from './People.svelte';
 
@@ -19,6 +19,7 @@ function show(routes: Record<string, unknown> = {}) {
         members: [{ user_id: bea.id, username: 'bea', display_name: 'Bea', user_state: 'active', role: 'viewer', location_precision: 'coarse', revision: 1 }]
       }]
     },
+    'GET /api/v1/auth/session': session(),
     [`PUT ${members}/${bea.id}`]: library,
     [`PUT ${members}/${cyril.id}`]: library,
     [`DELETE ${members}/${bea.id}`]: status(204),
@@ -35,7 +36,7 @@ describe('people', () => {
   it('shows who is there, with switched off accounts last', async () => {
     show();
     await entry('Bea');
-    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['Ada', 'Bea', 'Cyril', 'Dora']);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['Ada', 'Bea', 'Cyril', 'Dora', 'Libraries']);
     expect((await entry('Ada')).getByText('ada, administrator, this is you')).toBeTruthy();
     expect((await entry('Dora')).queryByRole('combobox')).toBeNull();
     expect((await entry('Ada')).queryByRole('button', { name: 'Switch off this account' })).toBeNull();
@@ -124,6 +125,66 @@ describe('people', () => {
       username: 'eve', display_name: 'Eve', system_role: 'user', password: 'long-test-password'
     });
     expect(server.calls(`PUT ${members}/${eve.id}`)[0].body).toEqual({ role: 'contributor', location_precision: 'exact' });
+  });
+
+  it('gives a new person a library that nobody else sees', async () => {
+    const eve = person(14, 'Eve');
+    const { server, user } = show({
+      'POST /api/v1/admin/users': status(201, eve), [`PUT ${members}/${eve.id}`]: library, 'POST /api/v1/admin/libraries': status(201, { library_id: uuid(200) }),
+      'GET /api/v1/admin/libraries': { libraries: [{ library_id: library.library_id, library_key: 'photos', name: 'eve', members: [] }] }
+    });
+    await user.click(await screen.findByRole('button', { name: 'Add a person' }));
+    await user.type(screen.getByLabelText('Name'), 'Eve');
+    await user.type(screen.getByLabelText('Username'), 'eve');
+    await user.type(screen.getByLabelText('First password'), 'long-test-password');
+    await user.click(screen.getByRole('checkbox', { name: /With a library of their own/ }));
+    await user.click(screen.getByRole('button', { name: 'Add a person' }));
+    expect(await screen.findByText('Eve can sign in now.')).toBeTruthy();
+    expect(server.calls('POST /api/v1/admin/libraries').map(({ body }) => body)).toEqual([{ name: 'Eve 2', owner_id: eve.id }]);
+  });
+
+  it('says when a new person did not get everything', async () => {
+    const { user } = show({ 'POST /api/v1/admin/users': status(201, person(14, 'Eve')), [`PUT ${members}/${person(14, 'Eve').id}`]: library, 'POST /api/v1/admin/libraries': status(500) });
+    await user.click(await screen.findByRole('button', { name: 'Add a person' }));
+    await user.type(screen.getByLabelText('Name'), 'Eve');
+    await user.type(screen.getByLabelText('Username'), 'eve');
+    await user.type(screen.getByLabelText('First password'), 'long-test-password');
+    await user.click(screen.getByRole('checkbox', { name: /With a library of their own/ }));
+    await user.click(screen.getByRole('button', { name: 'Add a person' }));
+    expect(await screen.findByText(/Eve can sign in now, but not all/)).toBeTruthy();
+  });
+
+  it('adds a library for one of several people', async () => {
+    let taken = true;
+    const { server, user } = show({
+      'POST /api/v1/admin/libraries': () => taken ? status(409, { error: { code: 'identity_conflict', message: '' } }) : status(201, { library_id: uuid(200) })
+    });
+    await user.click(await screen.findByRole('button', { name: 'Add a library' }));
+    await user.type(screen.getByLabelText('Name of the library'), 'Only mine');
+    expect(within(screen.getByLabelText('Belongs to')).queryByRole('option', { name: 'Dora' })).toBeNull();
+    await user.selectOptions(screen.getByLabelText('Belongs to'), 'Cyril');
+    await user.click(screen.getByRole('button', { name: 'Add a library' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Another library has this name.');
+    taken = false;
+    await user.click(screen.getByRole('button', { name: 'Add a library' }));
+    expect(await screen.findByText('Only mine is there now.')).toBeTruthy();
+    expect(server.calls('POST /api/v1/admin/libraries')[1].body).toEqual({ name: 'Only mine', owner_id: cyril.id });
+  });
+
+  it('shows only the libraries that somebody has access to, and can give more', async () => {
+    const other = `/api/v1/admin/libraries/${uuid(200)}/members/${bea.id}`;
+    const { server, user } = show({
+      'GET /api/v1/admin/libraries': { libraries: [
+        { library_id: library.library_id, library_key: 'photos', name: 'My photos', members: [{ user_id: bea.id, display_name: 'Bea', role: 'viewer', location_precision: 'exact' }] },
+        { library_id: uuid(200), library_key: 'other', name: 'Cyril', members: [{ user_id: cyril.id, display_name: 'Cyril', role: 'owner', location_precision: 'exact' }] }
+      ] },
+      [`PUT ${other}`]: library
+    });
+    const entryOfBea = await entry('Bea');
+    expect(entryOfBea.getByLabelText('Access to My photos')).toBeTruthy();
+    expect(entryOfBea.queryByLabelText('Access to Cyril')).toBeNull();
+    await user.selectOptions(entryOfBea.getByLabelText('Access to another library'), 'Cyril');
+    await waitFor(() => expect(server.calls(`PUT ${other}`).map(({ body }) => body)).toEqual([{ role: 'viewer', location_precision: 'exact' }]));
   });
 
   it('sets a new password for somebody who has forgotten theirs', async () => {
