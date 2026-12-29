@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { APIError, type Membership } from '../auth';
   import { session } from '../session.svelte';
   import { t } from '../text';
@@ -7,7 +8,8 @@
   let { membership }: { membership: Membership } = $props();
 
   const id = $props.id();
-  let name = $derived(membership.library_name);
+  // What somebody is writing stays when the session is read again.
+  let name = $state(untrack(() => membership.library_name));
   let busy = $state(false);
   let message = $state('');
   let problem = $state('');

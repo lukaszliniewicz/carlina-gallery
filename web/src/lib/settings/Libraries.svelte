@@ -27,10 +27,11 @@
     if (busy) return;
     busy = true;
     problem = '';
+    const called = name.trim();
     try {
-      await createLibrary(name.trim(), owner);
+      await createLibrary(called, owner);
       adding = false;
-      message = t.libraries.added(name.trim());
+      message = t.libraries.added(called);
       await onchanged();
     } catch (error) {
       problem = error instanceof APIError && error.code === 'identity_conflict' ? t.libraries.taken : t.libraries.addProblem;

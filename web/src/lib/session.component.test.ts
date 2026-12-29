@@ -38,6 +38,29 @@ describe('the session', () => {
     expect(session.phase).toBe('signed in');
   });
 
+  it('is not replaced by an answer about an earlier one', async () => {
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    fakeServer({ 'GET /api/v1/auth/session': () => promise });
+    const late = session.refresh();
+    session.expire();
+    session.signedIn({ ...another(), session: { ...signedIn().session, id: 'another' } });
+    resolve(signedIn());
+    await late;
+    expect(session.current?.csrf_token).toBe('the-next-one');
+  });
+
+  it('keeps the latest answer about what somebody may do', async () => {
+    const [first, second] = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+    const answers = [first.promise, second.promise];
+    fakeServer({ 'GET /api/v1/auth/session': () => answers.shift() });
+    const both = Promise.all([session.refresh(), session.refresh()]);
+    second.resolve({ ...signedIn(), memberships: [] });
+    await new Promise((done) => setTimeout(done));
+    first.resolve(signedIn());
+    await both;
+    expect(session.current?.memberships).toEqual([]);
+  });
+
   it('ends only once, however often somebody asks', async () => {
     const { promise, resolve } = Promise.withResolvers<Response>();
     const server = fakeServer({ 'POST /api/v1/auth/logout': () => promise });

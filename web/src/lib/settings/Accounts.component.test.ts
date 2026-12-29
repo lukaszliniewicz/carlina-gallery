@@ -127,6 +127,23 @@ describe('accounts', () => {
     expect(server.calls(`PUT ${members}/${eve.id}`)[0].body).toEqual({ role: 'contributor', location_precision: 'exact' });
   });
 
+  it('shortens the name of a library when it needs a number', async () => {
+    const [eve, name] = [person(14, 'Eve'), 'E'.repeat(200)];
+    const { server, user } = show({
+      'POST /api/v1/admin/users': status(201, eve), [`PUT ${members}/${eve.id}`]: library, 'POST /api/v1/admin/libraries': status(201, { library_id: uuid(200) }),
+      'GET /api/v1/admin/libraries': { libraries: [{ library_id: library.library_id, library_key: 'photos', name, members: [] }] }
+    });
+    await user.click(await screen.findByRole('button', { name: 'Add a person' }));
+    await user.click(screen.getByLabelText('Name'));
+    await user.paste(name);
+    await user.type(screen.getByLabelText('Username'), 'eve');
+    await user.type(screen.getByLabelText('First password'), 'long-test-password');
+    await user.click(screen.getByRole('checkbox', { name: /With a library of their own/ }));
+    await user.click(screen.getByRole('button', { name: 'Add a person' }));
+    await waitFor(() => expect(server.calls('POST /api/v1/admin/libraries')).toHaveLength(1));
+    expect(server.calls('POST /api/v1/admin/libraries')[0].body).toMatchObject({ name: `${'E'.repeat(198)} 2` });
+  });
+
   it('gives a new person a library that nobody else sees', async () => {
     const eve = person(14, 'Eve');
     const { server, user } = show({
