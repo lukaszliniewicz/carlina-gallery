@@ -63,6 +63,8 @@ type ranking struct {
 	// around are the plain conditions. For a ranking in a smart album they end with
 	// the album, which has the same photos wherever somebody names it.
 	around []string
+	// beside are the plain conditions outside that album. They do not change the ranking.
+	beside []string
 	// album is the library of that album.
 	album string
 
@@ -139,12 +141,16 @@ func (search *search) all(parts ...string) string {
 	}
 	for index := range search.rankings {
 		ranking := &search.rankings[index]
-		if ranking.album != "" || !slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(part, ranking.mark) }) {
+		if !slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(part, ranking.mark) }) {
 			continue
 		}
+		conditions := &ranking.around
+		if ranking.album != "" {
+			conditions = &ranking.beside
+		}
 		for _, condition := range plain {
-			if !slices.Contains(ranking.around, condition) {
-				ranking.around = append(ranking.around, condition)
+			if !slices.Contains(*conditions, condition) {
+				*conditions = append(*conditions, condition)
 			}
 		}
 	}
@@ -216,7 +222,7 @@ func (search *search) vectorOf(ctx context.Context, photoID, space string, libra
 
 // nearest finds the photos of a ranking, the nearest first.
 func (search *search) nearest(ctx context.Context, ranking *ranking, space string, libraries []string, vector string) error {
-	alone, around := search.around(ranking)
+	alone, around := search.around(ranking.around)
 	rows, _ := alone.queryWithSome(ctx, `
 		SELECT photo.asset_id::text, vector.embedding <=> `+alone.argument(vector)+`::halfvec AS distance
 		FROM carlina.listed_photos AS photo
@@ -244,16 +250,16 @@ func (search *search) nearest(ctx context.Context, ranking *ranking, space strin
 	return nil
 }
 
-// around returns the conditions that a photo of a ranking has to meet, and a search for
+// around returns some conditions and those that every photo has to meet, and a search for
 // statements of their own.
-func (search *search) around(ranking *ranking) (alone *search, conditions string) {
+func (search *search) around(plain []string) (alone *search, conditions string) {
 	copied := *search
 	copied.arguments = slices.Clone(search.arguments)
-	return &copied, "(" + strings.Join(append([]string{search.visible}, ranking.around...), ") AND (") + ")"
+	return &copied, "(" + strings.Join(append([]string{search.visible}, plain...), ") AND (") + ")"
 }
 
-// unprepared counts the photos that could be in the only ranking, but which the model has
-// not had yet. Those that it cannot read or may not have are not among them, because they
+// unprepared counts the photos that could be in the list with the only ranking, but which the
+// model has not had yet. Those that it cannot read or may not have are not among them, because they
 // have a row that says so. The index alone tells whether there is a row.
 func (search *search) unprepared(ctx context.Context) (int, error) {
 	if len(search.rankings) != 1 {
@@ -263,7 +269,8 @@ func (search *search) unprepared(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	alone, around := search.around(&search.rankings[0])
+	only := search.rankings[0]
+	alone, around := search.around(slices.Concat(only.around, only.beside))
 	rows, _ := alone.queryWithSome(ctx, `
 		SELECT count(*) FROM carlina.listed_photos AS photo
 		WHERE `+around+` AND `+alone.of(func(origin origin) bool { return slices.Contains(libraries, origin.LibraryID) })+`
