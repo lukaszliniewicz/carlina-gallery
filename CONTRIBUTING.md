@@ -46,7 +46,7 @@ for working on the web interface and its tests.
 checkout, and `make dev-seed` adds a few generated pictures. Others wait in
 `var/dev/photos`, which is a folder of the server in the settings. With
 `make dev-seed PHOTOS=142000`, a whole invented library follows, with folders, dates,
-places, tags and albums. It never reads your own settings, photos or Nextcloud account.
+places, tags, albums and people. It never reads your own settings, photos or Nextcloud account.
 Open <http://127.0.0.1:8088> and sign in as `dev.admin` with the password in
 `var/dev/secrets/admin.password`. If the port is taken, choose another the first time:
 `python3 scripts/dev.py up --port 8188`.

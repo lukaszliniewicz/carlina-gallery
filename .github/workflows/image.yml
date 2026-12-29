@@ -192,7 +192,7 @@ jobs:
       - name: Start the development environment
         run: |
           make dev-up
-          make dev-seed
+          make dev-seed PHOTOS=1000
 
       - name: Prepare the browser
         working-directory: dev

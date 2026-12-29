@@ -350,12 +350,14 @@ test('put photos on a map, and open them there', async ({ page }, testInfo) => {
 
   await place((dialog) => dialog.getByRole('button', { name: 'Use the place from the file again' }).click());
   await page.goto('/places');
-  await expect(page.getByRole('main').getByRole('heading')).toBeVisible();
+  await expect(page.getByRole('main').getByRole('heading').first()).toBeVisible();
   await expect(page.getByRole('link', { name: 'Honolulu', exact: true })).toHaveCount(0);
 });
 
 test('add a folder of the server, leave a part of it out, and let it in again', async ({ page }, testInfo) => {
-  const inside = '/?words=';
+  // The invented library has a beach as well.
+  const { memberships } = await (await page.request.get('/api/v1/auth/session')).json();
+  const inside = `/?library=${memberships[0].library_id}&words=`;
   const names = { all: ['beach', 'cake', 'mountains', 'office'], without: ['beach', 'mountains'] };
   const found = async (expected) => {
     for (const name of names.all) {
@@ -415,11 +417,15 @@ test('add a folder of the server, leave a part of it out, and let it in again', 
   await button(page, 'Save').click();
   await expect(page.getByText('The folders are saved.')).toBeVisible();
   await found([...names.without, 'cake']);
-  await page.goto('/favourites?words=cake');
+  await page.goto(`/favourites${inside.slice(1)}cake`);
   await expect(tiles(page)).toHaveCount(1);
 
-  await page.goto('/folders'); // There is only this one, so its page opens at once.
-  for (const name of ['Work', 'Party']) await page.getByRole('main').getByRole('link', { name: new RegExp(`^${name}`) }).click();
+  await page.goto('/folders');
+  const [family, work, party] = ['Family', 'Work', 'Party'].map((name) => page.getByRole('main').getByRole('link', { name: new RegExp(`^${name}`) }));
+  await expect(family.or(work).first()).toBeVisible();
+  if (await family.count()) await family.click(); // If there is only this one, its page opens at once.
+  await work.click();
+  await party.click();
   await button(page, 'Leave this folder out').click();
   await expect(page.getByRole('dialog').getByText('1 photo will leave the gallery')).toBeVisible();
   await button(page, 'Leave it out').click();
@@ -505,7 +511,8 @@ test('have photos described by a model of my own', async ({ page }, testInfo) =>
     await fits(page);
 
     await page.goto('/settings/library');
-    const consent = page.getByRole('group', { name: 'Which photos may stand-in have?' });
+    // Each library shows up when its answer is there, so their order changes at first.
+    const consent = page.getByRole('article', { name: 'Descriptions in Development Photos', exact: true }).getByRole('group', { name: 'Which photos may stand-in have?' });
     const uploaded = consent.getByRole('checkbox', { name: 'Uploaded photos' });
     await uploaded.check();
     await page.screenshot({ path: testInfo.outputPath('consent.png'), fullPage: true });
@@ -548,6 +555,68 @@ test('have photos described by a model of my own', async ({ page }, testInfo) =>
   await tidy();
   await page.goto('/?words=stripes');
   await expect(page.getByText('No photo has all of this')).toBeVisible();
+});
+
+// The faces come with "make dev-seed PHOTOS=1000".
+test('find people, give somebody a name, and take it back', async ({ page }, testInfo) => {
+  const search = page.getByRole('checkbox', { name: /^Find faces in the photos/ });
+  const find = async (wanted) => {
+    await page.goto('/settings/faces');
+    await expect(search).toBeEnabled();
+    if ((await search.isChecked()) !== wanted) await search.click();
+    await expect(search).toBeEnabled();
+    await expect(search).toBeChecked({ checked: wanted });
+  };
+  const one = page.getByRole('link', { name: /^Person 1 / }).first();
+  await find(true);
+  await page.goto('/people');
+  await expect(one.or(page.getByRole('heading', { name: 'Nobody has been found yet' }))).toBeVisible();
+  if (!process.env.CI && !(await one.count())) {
+    await find(false);
+    test.skip(true, 'nobody is in the photos');
+  }
+  await picturesOf(one.locator('img'));
+  await fits(page);
+  await page.screenshot({ path: testInfo.outputPath('people.png') });
+
+  const name = `Ola on ${testInfo.project.name}`;
+  const named = page.getByRole('link', { name: new RegExp(`^${name} `) });
+  await page.getByRole('button', { name: /^Somebody without a name/ }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Who is this?' });
+  await picturesOf(dialog.locator('img'));
+  await page.screenshot({ path: testInfo.outputPath('name.png') });
+  await dialog.getByLabel('Name', { exact: true }).fill(name);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await says(page, `${name} has a name now.`);
+  await button(page, 'Undo').click();
+  await says(page, 'Everything is as it was before.');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(named).toHaveCount(0);
+
+  await one.click();
+  await expect(page.getByRole('heading', { name: 'Person 1', exact: true })).toBeVisible();
+  await picturesOf(tiles(page).first().locator('img'));
+  await fits(page);
+  await page.screenshot({ path: testInfo.outputPath('person.png') });
+
+  await page.goto('/');
+  await expect(tiles(page).first()).toBeVisible();
+  const field = page.getByRole('combobox', { name: 'Search' });
+  await field.focus();
+  await field.fill('Person 1');
+  await page.getByRole('option', { name: /^Person 1 / }).first().click();
+  await expect(page.getByRole('link', { name: /^Remove Person 1/ })).toBeVisible();
+  await tiles(page).first().click();
+  const viewer = page.getByRole('dialog', { name: 'Photo', exact: true });
+  await viewer.getByRole('button', { name: 'Details', exact: true }).click();
+  await expect(viewer.getByRole('link', { name: 'Person 1', exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('who.png') });
+
+  await find(false);
+  await page.goto('/');
+  await expect(tiles(page).first()).toBeVisible();
+  await expect(page.getByRole('link', { name: 'People', exact: true })).toHaveCount(0);
 });
 
 test('nobody sees a photo after signing out', async ({ page }) => {

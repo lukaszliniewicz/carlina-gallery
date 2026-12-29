@@ -324,7 +324,9 @@ print("outer:" + sys.stdin.read(), end="")
 
     def test_a_picture_gets_the_name_of_an_invented_photo(self) -> None:
         archive = io.BytesIO()
-        self.assertEqual(link_pictures([b"ab12 cd34\n"], archive), 1)
+        self.assertEqual(
+            link_pictures([b"previews/ab/ab12.jpg previews/cd/cd34.jpg\n"], archive), 1
+        )
         archive.seek(0)
         folder = self.root / "store"
         (folder / "previews/cd").mkdir(parents=True)
