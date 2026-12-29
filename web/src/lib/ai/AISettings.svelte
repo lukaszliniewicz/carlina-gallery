@@ -34,8 +34,12 @@
   });
 
   async function load() {
+    const before = changes;
     try {
-      known = await providers();
+      const found = await providers();
+      if (before !== changes) return load();
+      known = found;
+      problem = '';
     } catch {
       problem = t.ai.loadProblem;
       return;
