@@ -6,8 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photoplaces"
 )
 
 type point struct{ latitude, longitude float64 }
@@ -119,9 +119,9 @@ func (placing *location) apply(ctx context.Context, batch *batch) error {
 		INSERT INTO carlina.asset_location_authority_states (asset_id, library_id)
 		SELECT asset_id, library_id FROM carlina.assets WHERE asset_id = ANY(@photos::uuid[])
 		ON CONFLICT DO NOTHING`, `
-		INSERT INTO carlina.asset_location_authority_revisions (asset_id, library_id, observed_revision_id, generation, operation,
+		INSERT INTO carlina.asset_location_authority_revisions (asset_id, library_id, observed_revision_id, generation,
 			coordinate_mode, manual_point, release_policy, supersedes_authority_revision_id, ` + entryColumns + `)
-		SELECT asset.asset_id, asset.library_id, asset.current_revision_id, state.generation + 1, CASE WHEN wanted.latitude IS NULL THEN 'source' ELSE 'set' END,
+		SELECT asset.asset_id, asset.library_id, asset.current_revision_id, state.generation + 1,
 			CASE WHEN wanted.latitude IS NULL THEN 'source' ELSE 'manual' END, ST_SetSRID(ST_MakePoint(wanted.longitude, wanted.latitude), 4326), wanted.release,
 			state.head_authority_revision_id, ` + entryValues + `
 		FROM unnest(@photos::uuid[], @releases::text[], @latitudes::float8[], @longitudes::float8[]) AS wanted (asset_id, release, latitude, longitude)
@@ -136,5 +136,5 @@ func (placing *location) apply(ctx context.Context, batch *batch) error {
 			return err
 		}
 	}
-	return locationauthority.Refresh(ctx, batch.Tx, ids)
+	return photoplaces.Refresh(ctx, batch.Tx, ids)
 }

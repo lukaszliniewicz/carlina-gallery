@@ -35,7 +35,7 @@ func newAccountsTest(t *testing.T) *accountsTest {
 		t.Fatal(err)
 	}
 	repository, err := New(pool, hasher, SessionPolicy{
-		IdleTimeout: 24 * time.Hour, AbsoluteTimeout: 48 * time.Hour, MapFilterTTL: 2 * time.Minute,
+		IdleTimeout: 24 * time.Hour, AbsoluteTimeout: 48 * time.Hour,
 		PasswordConcurrency: 2, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
 	})
 	if err != nil {

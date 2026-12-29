@@ -97,7 +97,7 @@ func ConnectAccountForTest(t *testing.T, pool *pgxpool.Pool, session identity.Se
 		t.Fatal(err)
 	}
 	identities, err := identity.NewWithOptions(pool, hasher, identity.SessionPolicy{
-		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour, MapFilterTTL: 2 * time.Minute,
+		IdleTimeout: 10 * time.Minute, AbsoluteTimeout: time.Hour,
 		PasswordConcurrency: 1, LoginFailureLimit: 3, LoginLockDuration: time.Minute,
 	}, identity.RepositoryOptions{CredentialCipher: cipher})
 	if err != nil {

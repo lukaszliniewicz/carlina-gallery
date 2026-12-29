@@ -13,8 +13,8 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photoplaces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
@@ -242,12 +242,8 @@ func (repository *Repository) CompleteInspection(
 		return jobs.Job{}, err
 	}
 
-	var locationPoint *locationauthority.Point
-	if place := inspection.Details.Location; place != nil {
-		locationPoint = &locationauthority.Point{Latitude: place.Latitude, Longitude: place.Longitude}
-	}
-	if err := locationauthority.PublishEXIFFact(ctx, transaction, target.AssetID, target.LibraryID,
-		target.RevisionID, inspection.Version, locationPoint); err != nil {
+	if err := photoplaces.SaveFromFile(ctx, transaction, target.AssetID, target.LibraryID,
+		target.RevisionID, inspection.Version, inspection.Details.Location); err != nil {
 		return jobs.Job{}, err
 	}
 	if err := insertPhotoDetails(ctx, transaction, target.RevisionID, target.LibraryID, inspection.Details); err != nil {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,9 +18,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -101,21 +103,19 @@ func TestAnEditIsUndone(t *testing.T) {
 	g := newGallery(t)
 	g.save(t, "photo.jpg", "lake #Lake", 0)
 	g.work(t)
-	places, err := locationauthority.NewRepository(g.pool)
+	var photo string
+	person := photochanges.Actor{UserID: g.session.User.ID, SessionID: g.session.ID, RequestID: "place"}
+	if err := g.pool.QueryRow(t.Context(), `SELECT csrf_hash, asset_id::text FROM carlina.sessions, carlina.assets WHERE session_id = $1::uuid`,
+		person.SessionID).Scan(&person.CSRFHash, &photo); err != nil {
+		t.Fatal(err)
+	}
+	change, err := photochanges.Parse([]byte(`{"location":{"latitude":48.5,"longitude":9.25}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	person := locationauthority.Actor{UserID: g.session.User.ID, SessionID: g.session.ID, RequestID: "place"}
-	latitude, longitude := 48.5, 9.25
-	input := locationauthority.Input{Operation: locationauthority.OperationSet,
-		Latitude: &latitude, Longitude: &longitude, ReleasePolicy: "exact", IdempotencyKey: "place"}
-	if err := g.pool.QueryRow(t.Context(), `
-		SELECT csrf_hash, asset_id::text, current_revision_id::text FROM carlina.sessions, carlina.assets WHERE session_id = $1::uuid`,
-		person.SessionID).Scan(&person.CSRFHash, &input.AssetID, &input.RevisionID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := places.Apply(t.Context(), person, input); err != nil {
-		t.Fatal(err)
+	service := photochanges.New(g.pool, photolist.New(g.pool), nil, nil, slog.New(slog.DiscardHandler))
+	if result, err := service.Apply(t.Context(), person, photolist.Which{Photos: []string{photo}}, change, func(photochanges.Progress) {}); err != nil || result.Changed != 1 {
+		t.Fatalf("%+v, %v", result, err)
 	}
 	for age, step := range []struct {
 		content  string
@@ -127,7 +127,7 @@ func TestAnEditIsUndone(t *testing.T) {
 		if shown := number(t, g, `
 			SELECT count(*) FROM carlina.assets AS photo
 			JOIN carlina.asset_locations AS place ON place.revision_id = photo.current_revision_id
-			WHERE ST_Y(place.point) = $1`, latitude); shown != 1 {
+			WHERE ST_Y(place.point) = 48.5`); shown != 1 {
 			t.Errorf("%q has lost its place", step.content)
 		}
 		if tags := number(t, g, `SELECT count(*) FROM carlina.photo_tags`); tags != step.keywords {

@@ -31,7 +31,7 @@ const (
 func validDate(at time.Time) bool { return at.Year() >= 1800 && at.Year() <= 9999 }
 
 func (dating *taken) rules() rules {
-	return rules{photos: 1000, who: correctors, epoch: "carlina.capture_date_correction_library_states"}
+	return rules{photos: 1000, who: correctors}
 }
 
 // date is the present date of a photo.
@@ -114,9 +114,9 @@ func (dating *taken) apply(ctx context.Context, batch *batch) error {
 		INSERT INTO carlina.capture_date_correction_states (asset_id, library_id)
 		SELECT asset_id, library_id FROM carlina.assets WHERE asset_id = ANY(@photos::uuid[])
 		ON CONFLICT DO NOTHING`, `
-		INSERT INTO carlina.capture_date_correction_revisions (asset_id, library_id, observed_revision_id, generation, operation,
+		INSERT INTO carlina.capture_date_correction_revisions (asset_id, library_id, observed_revision_id, generation,
 			captured_local, offset_minutes, resolved_at, day_only, supersedes_revision_id, ` + entryColumns + `)
-		SELECT asset.asset_id, asset.library_id, asset.current_revision_id, state.generation + 1, CASE WHEN wanted.at IS NULL THEN 'clear' ELSE 'set' END,
+		SELECT asset.asset_id, asset.library_id, asset.current_revision_id, state.generation + 1,
 			wanted.at, wanted.minutes, (wanted.at - make_interval(mins => wanted.minutes)) AT TIME ZONE 'UTC', wanted.is_day,
 			state.head_correction_revision_id, ` + entryValues + `
 		FROM unnest(@photos::uuid[], @dates::timestamp[], @offsets::smallint[], @days::boolean[]) AS wanted (asset_id, at, minutes, is_day)
@@ -124,11 +124,9 @@ func (dating *taken) apply(ctx context.Context, batch *batch) error {
 		JOIN carlina.capture_date_correction_states AS state ON state.asset_id = wanted.asset_id`, `
 		UPDATE carlina.capture_date_correction_states AS state
 		SET generation = entry.generation, head_correction_revision_id = entry.correction_revision_id,
-			active_correction_revision_id = CASE WHEN entry.operation = 'set' THEN entry.correction_revision_id END, updated_at = clock_timestamp()
+			active_correction_revision_id = CASE WHEN entry.captured_local IS NOT NULL THEN entry.correction_revision_id END, updated_at = clock_timestamp()
 		FROM carlina.capture_date_correction_revisions AS entry
-		WHERE state.asset_id = ANY(@photos::uuid[]) AND entry.asset_id = state.asset_id AND entry.generation = state.generation + 1`, `
-		UPDATE carlina.capture_date_correction_library_states SET generation = generation + 1, updated_at = clock_timestamp()
-		WHERE library_id IN (SELECT library_id FROM carlina.assets WHERE asset_id = ANY(@photos::uuid[]))`,
+		WHERE state.asset_id = ANY(@photos::uuid[]) AND entry.asset_id = state.asset_id AND entry.generation = state.generation + 1`,
 	} {
 		if _, err := batch.Exec(ctx, statement, arguments); err != nil {
 			return err

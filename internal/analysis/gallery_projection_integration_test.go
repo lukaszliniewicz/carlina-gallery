@@ -10,6 +10,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func galleryProjectionFixture(t *testing.T, n int) (*analysisFixture, *directService) {
@@ -134,7 +135,7 @@ func TestGalleryAnalysisProjectionAgainstPostgreSQL(t *testing.T) {
 		if e = f.pool.QueryRow(f.ctx, `SELECT count(*) FROM carlina.gallery_effective_analysis_tags($1::uuid,$2::uuid[],$3::uuid,$4)`, f.fx.Actor.UserID, []string{f.fx.LibraryID}, f.assets[0], "%current renamed%").Scan(&matches); e != nil || matches != 1 {
 			t.Fatalf("current-label text lookup=%d err=%v", matches, e)
 		}
-		if _, e = tagRepo.ApplyUserTags(f.ctx, tagActor, tags.UserTagInput{AssetID: f.assets[0], RevisionID: f.revisions[0], ExpectedTaxonomyGeneration: 2, Operation: tags.TagSet, NodeIDs: []string{painting}, IdempotencyKey: "gallery-human-media"}); e != nil {
+		if e = testsupport.GiveTags(f.ctx, f.pool, f.fx.Actor.UserID, f.fx.Actor.SessionID, f.assets[0], painting); e != nil {
 			t.Fatal(e)
 		}
 		out = galleryRead(t, f, 0)

@@ -56,14 +56,8 @@ func TestPhotoTagsFollowEveryChange(t *testing.T) {
 			}
 		}
 	}
-	generation := int64(0)
-	tag := func(taxonomy int64, ids ...string) error {
-		_, err := tagged.ApplyUserTags(f.ctx, actor, tags.UserTagInput{
-			AssetID: photo.AssetID, RevisionID: photo.RevisionID, ExpectedGeneration: generation, ExpectedTaxonomyGeneration: taxonomy,
-			Operation: tags.TagSet, NodeIDs: ids, IdempotencyKey: "tags-" + string(rune('a'+generation)),
-		})
-		generation++
-		return err
+	tag := func(ids ...string) error {
+		return testsupport.GiveTags(f.ctx, f.pool, f.fx.Actor.UserID, f.fx.Actor.SessionID, f.assets[0], ids...)
 	}
 	describe := func(key string, ids ...string) error {
 		run, err := f.repo.CreateRun(f.ctx, f.actor, CreateRunInput{RequestKey: key, AssetIDs: f.assets, Model: "synthetic-v1", Components: []Component{Tags}})
@@ -90,11 +84,11 @@ func TestPhotoTagsFollowEveryChange(t *testing.T) {
 		}
 	}
 
-	must(tag(1, food))
+	must(tag(food))
 	assertTags(map[string]string{food: "person"})
 	must(describe("first", food, animal, photograph))
 	assertTags(map[string]string{food: "person", animal: "ai", photograph: "ai"})
-	must(tag(1, painting))
+	must(tag(painting))
 	assertTags(map[string]string{food: "ai", animal: "ai", painting: "person"})
 	review := ReviewInput{AssetID: photo.AssetID, RevisionID: photo.RevisionID, RequestKey: "hide", BlockedNodeIDs: []string{animal}}
 	_, err = f.repo.WriteReview(f.ctx, f.human(), review)
@@ -114,7 +108,7 @@ func TestPhotoTagsFollowEveryChange(t *testing.T) {
 	review.RequestKey, review.ExpectedGeneration, review.BlockedNodeIDs = "hide-nothing", 2, []string{}
 	_, err = f.repo.WriteReview(f.ctx, f.human(), review)
 	must(err)
-	must(tag(2, plant))
+	must(tag(plant))
 	assertTags(map[string]string{food: "ai", animal: "ai", photograph: "ai", plant: "person"})
 
 	// A person takes a tag away while an AI service gives the photo the same one.
@@ -138,7 +132,7 @@ func TestPhotoTagsFollowEveryChange(t *testing.T) {
 	described, untagged := make(chan error, 1), make(chan error, 1)
 	go func() { described <- describe("second", plant) }()
 	waiting(1)
-	go func() { untagged <- tag(2) }()
+	go func() { untagged <- tag() }()
 	waiting(2)
 	must(holder.Commit(f.ctx))
 	must(<-described)

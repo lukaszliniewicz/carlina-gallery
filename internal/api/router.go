@@ -17,15 +17,11 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/analysis"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/librarypreferences"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/managedpurge"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/preferences"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/readiness"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/retention"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
@@ -57,13 +53,9 @@ type Dependencies struct {
 	LibrarySearch      LibrarySearch
 	AISettings         AISettings
 	Uploads            upload.Service
-	CaptureDate        capturedate.Service
-	LocationAuthority  locationauthority.Service
 	Tags               tags.Service
 	Albums             Albums
 	PhotoChanges       PhotoChanges
-	Preferences        preferences.Service
-	LibraryPreferences librarypreferences.Service
 	Retention          retention.Service
 	ManagedPurge       managedpurge.Service
 	SourceMutation     sourcemutation.Service
@@ -114,11 +106,7 @@ func New(dependencies Dependencies) http.Handler {
 			"gallery_enabled":                 dependencies.Identity != nil && dependencies.Gallery != nil,
 			"search_results_enabled":          dependencies.Identity != nil && dependencies.LibrarySearch != nil,
 			"browser_upload_enabled":          dependencies.Identity != nil && dependencies.Uploads != nil,
-			"capture_date_correction_enabled": dependencies.Identity != nil && dependencies.CaptureDate != nil,
-			"location_authority_enabled":      dependencies.Identity != nil && dependencies.LocationAuthority != nil,
 			"taxonomy_tags_enabled":           dependencies.Identity != nil && dependencies.Tags != nil,
-			"preferences_enabled":             dependencies.Identity != nil && dependencies.Preferences != nil,
-			"library_preferences_enabled":     dependencies.Identity != nil && dependencies.LibraryPreferences != nil,
 			"retention_policy_enabled":        dependencies.Identity != nil && dependencies.Retention != nil,
 			"managed_purge_enabled":           dependencies.Identity != nil && dependencies.ManagedPurge != nil,
 			"source_mutation_enabled":         dependencies.Identity != nil && dependencies.SourceMutation != nil,
@@ -145,15 +133,11 @@ func New(dependencies Dependencies) http.Handler {
 	registerUploadRoutes(mux, dependencies)
 	registerTimeZoneRoutes(mux, dependencies)
 	registerPhotoRoutes(mux, dependencies)
-	registerCaptureDateCorrectionRoutes(mux, dependencies)
-	registerLocationAuthorityRoutes(mux, dependencies)
-	registerTaxonomyTagRoutes(mux, dependencies)
+	registerTaxonomyRoutes(mux, dependencies)
 	registerAnalysisRoutes(mux, dependencies)
 	registerGalleryAnalysisRoute(mux, dependencies)
 	registerDirectAnalysisRoutes(mux, dependencies)
 	registerAlbumRoutes(mux, dependencies)
-	registerPreferenceRoutes(mux, dependencies)
-	registerLibraryPreferenceRoutes(mux, dependencies)
 	registerRetentionRoutes(mux, dependencies)
 	registerManagedPurgeRoutes(mux, dependencies)
 	registerSourceMutationRoutes(mux, dependencies)

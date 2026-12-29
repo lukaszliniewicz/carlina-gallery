@@ -21,7 +21,7 @@ func registerRetentionRoutes(mux *http.ServeMux, dependencies Dependencies) {
 	policyPath := "/api/v1/libraries/{libraryID}/retention-policy"
 	mux.HandleFunc("GET "+policyPath, func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
-		if !preferenceBodylessRequest(request) {
+		if !bodylessRequest(request) {
 			writeRetentionPolicyInputError(writer, request)
 			return
 		}
@@ -86,7 +86,7 @@ func registerRetentionRoutes(mux *http.ServeMux, dependencies Dependencies) {
 	holdPath := "/api/v1/gallery/assets/{assetID}/retention-hold"
 	mux.HandleFunc("GET "+holdPath, func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
-		if !preferenceBodylessRequest(request) {
+		if !bodylessRequest(request) {
 			writeRetentionHoldInputError(writer, request)
 			return
 		}

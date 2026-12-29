@@ -683,9 +683,7 @@ func TestAnalysisBranchMasksUserTagsAndLiteralOCRRemainDistinct(t *testing.T) {
 	if _, e = f.repo.WriteReview(f.ctx, f.human(), blocked); e != nil {
 		t.Fatal(e)
 	}
-	tagsRepo, _ := tags.NewRepository(f.pool)
-	tagActor := tags.Actor{UserID: f.fx.Actor.UserID, SessionID: f.fx.Actor.SessionID, CSRFHash: f.fx.Actor.CSRFHash, RequestID: "analysis-user-media"}
-	if _, e = tagsRepo.ApplyUserTags(f.ctx, tagActor, tags.UserTagInput{AssetID: f.assets[0], RevisionID: f.revisions[0], ExpectedTaxonomyGeneration: 1, Operation: tags.TagSet, NodeIDs: []string{artwork}, IdempotencyKey: "analysis-user-media"}); e != nil {
+	if e = testsupport.GiveTags(f.ctx, f.pool, f.fx.Actor.UserID, f.fx.Actor.SessionID, f.assets[0], artwork); e != nil {
 		t.Fatal(e)
 	}
 	publish := func(run Run, key string) {
@@ -793,9 +791,7 @@ func TestAnalysisSourceSelectionDriftAndUserTagCursorInvalidation(t *testing.T) 
 	if e = f.pool.QueryRow(f.ctx, `SELECT node_id::text FROM carlina.taxonomy_stable_nodes WHERE library_id=$1::uuid AND node_key='media.painting'`, f.fx.LibraryID).Scan(&node); e != nil {
 		t.Fatal(e)
 	}
-	repo, _ := tags.NewRepository(f.pool)
-	_, e = repo.ApplyUserTags(f.ctx, tags.Actor{UserID: f.fx.Actor.UserID, SessionID: f.fx.Actor.SessionID, CSRFHash: f.fx.Actor.CSRFHash, RequestID: "analysis-tag-cursor"}, tags.UserTagInput{AssetID: f.assets[0], RevisionID: f.revisions[0], ExpectedTaxonomyGeneration: 1, Operation: tags.TagSet, NodeIDs: []string{node}, IdempotencyKey: "analysis-tag-cursor"})
-	if e != nil {
+	if e = testsupport.GiveTags(f.ctx, f.pool, f.fx.Actor.UserID, f.fx.Actor.SessionID, f.assets[0], node); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = f.repo.Search(f.ctx, f.actor, SearchInput{RunID: run.ID, Query: "tagcursorterm", Cursor: page.NextCursor}); !errors.Is(e, ErrConflict) {
@@ -883,9 +879,8 @@ func TestAnalysisUserTagContention(t *testing.T) {
 	if e := f.pool.QueryRow(f.ctx, `SELECT node_id::text FROM carlina.taxonomy_stable_nodes WHERE library_id=$1::uuid AND node_key='media.painting'`, f.fx.LibraryID).Scan(&node); e != nil {
 		t.Fatal(e)
 	}
-	repo, _ := tags.NewRepository(f.pool)
 	close(start)
-	if _, e := repo.ApplyUserTags(f.ctx, tags.Actor{UserID: f.fx.Actor.UserID, SessionID: f.fx.Actor.SessionID, CSRFHash: f.fx.Actor.CSRFHash, RequestID: "contended-tag"}, tags.UserTagInput{AssetID: f.assets[0], RevisionID: f.revisions[0], ExpectedTaxonomyGeneration: 1, Operation: tags.TagSet, NodeIDs: []string{node}, IdempotencyKey: "contended-tag"}); e != nil {
+	if e := testsupport.GiveTags(f.ctx, f.pool, f.fx.Actor.UserID, f.fx.Actor.SessionID, f.assets[0], node); e != nil {
 		t.Fatalf("tag during a publication: %v", e)
 	}
 	if e := <-published; e != nil {

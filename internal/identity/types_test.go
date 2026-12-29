@@ -61,7 +61,6 @@ func validSessionPolicy() SessionPolicy {
 	return SessionPolicy{
 		IdleTimeout:         30 * time.Minute,
 		AbsoluteTimeout:     24 * time.Hour,
-		MapFilterTTL:        5 * time.Minute,
 		PasswordConcurrency: 2,
 		LoginFailureLimit:   5,
 		LoginLockDuration:   15 * time.Minute,

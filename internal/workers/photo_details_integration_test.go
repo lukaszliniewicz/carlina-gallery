@@ -9,9 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/locationauthority"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photodetails"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestDetailsAreShownToThoseWhoMaySeeThem(t *testing.T) {
@@ -56,26 +56,11 @@ func TestDetailsAreShownToThoseWhoMaySeeThem(t *testing.T) {
 		t.Errorf("details for somebody who sees places roughly = %+v, want %+v", got, want)
 	}
 
-	places, err := locationauthority.NewRepository(f.pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	person := locationauthority.Actor(f.SignIn(t, f.UserID))
-	hidden, err := places.Apply(t.Context(), person, locationauthority.Input{
-		AssetID: photo.AssetID, RevisionID: photo.RevisionID, Operation: locationauthority.OperationSource, ReleasePolicy: "coarse", IdempotencyKey: "rough",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, f.pool, `UPDATE carlina.asset_locations SET release_policy = 'coarse' WHERE asset_id = $1::uuid`, photo.AssetID)
 	if got := read(f.UserID); !reflect.DeepEqual(got, want) {
 		t.Errorf("details of a photo with a rough place = %+v, want %+v", got, want)
 	}
-	if _, err := places.Apply(t.Context(), person, locationauthority.Input{
-		AssetID: photo.AssetID, RevisionID: photo.RevisionID, ExpectedGeneration: hidden.Generation, Operation: locationauthority.OperationSet,
-		Latitude: new(50.0), Longitude: new(8.0), ReleasePolicy: "exact", IdempotencyKey: "moved",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.Exec(t, f.pool, `UPDATE carlina.asset_locations SET release_policy = 'exact', source = 'manual' WHERE asset_id = $1::uuid`, photo.AssetID)
 	if got := read(f.UserID); !reflect.DeepEqual(got, want) {
 		t.Errorf("details of a photo in another place = %+v, want %+v", got, want)
 	}

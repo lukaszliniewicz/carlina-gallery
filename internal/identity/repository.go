@@ -84,9 +84,6 @@ func validateSessionPolicy(policy SessionPolicy) error {
 	if policy.AbsoluteTimeout < policy.IdleTimeout || policy.AbsoluteTimeout > 365*24*time.Hour {
 		return fmt.Errorf("session absolute timeout must be at least the idle timeout and no more than one year")
 	}
-	if policy.MapFilterTTL < 30*time.Second || policy.MapFilterTTL > time.Hour {
-		return fmt.Errorf("map filter TTL must be between 30 seconds and one hour")
-	}
 	if policy.PasswordConcurrency < 1 || policy.PasswordConcurrency > 16 {
 		return fmt.Errorf("password concurrency must be between 1 and 16")
 	}

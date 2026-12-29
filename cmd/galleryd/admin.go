@@ -186,7 +186,7 @@ func accountsIn(ctx context.Context, pool *pgxpool.Pool, cfg config.Config) (*id
 	}
 	return identity.New(pool, hasher, identity.SessionPolicy{
 		IdleTimeout: cfg.AuthSessionIdle, AbsoluteTimeout: cfg.AuthSessionAbsolute,
-		MapFilterTTL: cfg.AuthMapFilterTTL, LoginFailureLimit: int(cfg.AuthLoginFailureLimit),
+		LoginFailureLimit: int(cfg.AuthLoginFailureLimit),
 		LoginLockDuration: cfg.AuthLoginLockDuration, PasswordConcurrency: int(cfg.AuthPasswordConcurrency),
 	})
 }

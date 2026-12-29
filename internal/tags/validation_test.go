@@ -50,22 +50,6 @@ func TestEveryLabelHasASlugOfItsOwn(t *testing.T) {
 	}
 }
 
-func TestCanonicalNodeIDsAndDigest(t *testing.T) {
-	t.Parallel()
-	ids, err := canonicalNodeIDs([]string{" " + testNodeB, testNodeA})
-	if err != nil || strings.Join(ids, ",") != testNodeA+","+testNodeB {
-		t.Fatalf("canonicalNodeIDs() = %v, %v", ids, err)
-	}
-	if _, err := canonicalNodeIDs([]string{testNodeA, testNodeA}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("duplicate canonicalNodeIDs error = %v, want ErrInvalidInput", err)
-	}
-	first := tagDigest(UserTagInput{AssetID: testNodeA, RevisionID: testNodeB, ExpectedGeneration: 1, ExpectedTaxonomyGeneration: 1, Operation: TagSet, NodeIDs: ids})
-	second := tagDigest(UserTagInput{AssetID: testNodeA, RevisionID: testNodeB, ExpectedGeneration: 1, ExpectedTaxonomyGeneration: 1, Operation: TagSet, NodeIDs: []string{testNodeB, testNodeA}})
-	if first == second {
-		t.Fatal("tag digest must require canonical node ID ordering")
-	}
-}
-
 func TestValidateTreeRejectsStructuralViolations(t *testing.T) {
 	t.Parallel()
 	valid := []TaxonomyNode{

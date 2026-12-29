@@ -9,6 +9,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/tags"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestGalleryAnalysisTagFiltersAgainstPostgreSQL(t *testing.T) {
@@ -54,7 +55,7 @@ func TestGalleryAnalysisTagFiltersAgainstPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	tagActor := tags.Actor{UserID: f.fx.Actor.UserID, SessionID: f.fx.Actor.SessionID, CSRFHash: f.fx.Actor.CSRFHash, RequestID: "ai-filter-tags"}
-	if _, err := tagRepo.ApplyUserTags(f.ctx, tagActor, tags.UserTagInput{AssetID: f.assets[0], RevisionID: f.revisions[0], ExpectedTaxonomyGeneration: 1, Operation: tags.TagSet, NodeIDs: []string{nodes["subject.plant"]}, IdempotencyKey: "ai-human-duplicate"}); err != nil {
+	if err := testsupport.GiveTags(f.ctx, f.pool, f.fx.Actor.UserID, f.fx.Actor.SessionID, f.assets[0], nodes["subject.plant"]); err != nil {
 		t.Fatal(err)
 	}
 	assertMatches(plant, 2)
@@ -74,11 +75,11 @@ func TestGalleryAnalysisTagFiltersAgainstPostgreSQL(t *testing.T) {
 			t.Fatal("human duplicate or independent media lost")
 		}
 	}
-	if _, err := tagRepo.ApplyUserTags(f.ctx, tagActor, tags.UserTagInput{AssetID: f.assets[0], RevisionID: f.revisions[0], ExpectedGeneration: 1, ExpectedTaxonomyGeneration: 1, Operation: tags.TagSet, NodeIDs: []string{}, IdempotencyKey: "ai-human-clear"}); err != nil {
+	if err := testsupport.GiveTags(f.ctx, f.pool, f.fx.Actor.UserID, f.fx.Actor.SessionID, f.assets[0]); err != nil {
 		t.Fatal(err)
 	}
 	assertMatches(plant, 3)
-	if _, err := tagRepo.ApplyUserTags(f.ctx, tagActor, tags.UserTagInput{AssetID: f.assets[1], RevisionID: f.revisions[1], ExpectedTaxonomyGeneration: 1, Operation: tags.TagSet, NodeIDs: []string{nodes["media.painting"]}, IdempotencyKey: "ai-human-media"}); err != nil {
+	if err := testsupport.GiveTags(f.ctx, f.pool, f.fx.Actor.UserID, f.fx.Actor.SessionID, f.assets[1], nodes["media.painting"]); err != nil {
 		t.Fatal(err)
 	}
 	assertMatches(ai("media.photograph"), 2)
