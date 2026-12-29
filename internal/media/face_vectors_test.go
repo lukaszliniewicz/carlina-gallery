@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/draw"
@@ -90,6 +91,13 @@ func TestDescribeFacesReturnsDirections(t *testing.T) {
 	}
 	if len(vectors) != 2 || !slices.Equal(vectors[1], []float32{0.6, 0, -0.8}) || len(describer.pictures) != 2 {
 		t.Errorf("vectors = %v of %d pictures", vectors, len(describer.pictures))
+	}
+
+	given, stop := context.WithCancel(t.Context())
+	stop()
+	describer.pictures = nil
+	if _, err := renderer.DescribeFaces(given, "test", []CutOut{face}); !errors.Is(err, context.Canceled) || describer.pictures != nil {
+		t.Errorf("after the end of the job: %v, %d pictures", err, len(describer.pictures))
 	}
 
 	damaged, huge := face, face
