@@ -169,31 +169,6 @@ func TestRetentionMapsAccessConflictsAndHidesErrors(t *testing.T) {
 	}
 }
 
-func TestRetentionCapabilityRequiresIdentityAndService(t *testing.T) {
-	t.Parallel()
-	identityService := authenticatedStub(identity.SystemRoleUser)
-	service := &stubRetentionService{}
-	for _, test := range []struct {
-		name string
-		id   identity.Service
-		view retention.Service
-		want string
-	}{
-		{name: "enabled", id: identityService, view: service, want: `"retention_policy_enabled":true`},
-		{name: "identity missing", view: service, want: `"retention_policy_enabled":false`},
-		{name: "service missing", id: identityService, want: `"retention_policy_enabled":false`},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			response := httptest.NewRecorder()
-			New(Dependencies{Config: config.Config{WebDirectory: t.TempDir()}, Identity: test.id, Retention: test.view, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/config/public", nil))
-			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), test.want) {
-				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-			}
-		})
-	}
-}
-
 type stubRetentionService struct {
 	policy      retention.LibraryPolicy
 	hold        retention.HoldStatus

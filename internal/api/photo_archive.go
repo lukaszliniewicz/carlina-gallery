@@ -152,7 +152,7 @@ func sendArchive(writer http.ResponseWriter, request *http.Request, dependencies
 		one := request.Clone(request.Context())
 		one.Header.Del("Range")
 		one.SetPathValue("assetID", photo.ID)
-		original, err := openGalleryOriginal(one, dependencies, session, "", catalog.ByteRange{})
+		original, err := openGalleryOriginal(one, dependencies, session, catalog.ByteRange{})
 		if err != nil {
 			if request.Context().Err() != nil {
 				return request.Context().Err()

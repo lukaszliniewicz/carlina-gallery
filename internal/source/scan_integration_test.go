@@ -684,7 +684,7 @@ func TestAFolderOfTheGalleryTakesUploads(t *testing.T) {
 			t.Fatalf("%s is %s, and the chosen folder is %s", folder, id, destinations[0].FolderID)
 		}
 		target, err := g.sources.NextcloudUploadFolder(t.Context(), g.session, g.library, id)
-		if want := (source.NextcloudUploadTargetInput{DestinationID: destinations[0].ID, RelativeChild: below}); err != nil || target != want {
+		if want := (source.NextcloudUploadTargetInput{DestinationID: "nextcloud_dav:" + g.nextcloud, RelativeChild: below}); err != nil || target != want {
 			t.Fatalf("%s is %+v, %v, want %+v", folder, target, err, want)
 		}
 		if _, err := g.sources.NextcloudUploadFolder(t.Context(), g.session, id, id); !errors.Is(err, source.ErrNotFound) {

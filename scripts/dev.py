@@ -280,7 +280,7 @@ class Scope:
 
     def build_application(self) -> None:
         provenance = read_source_provenance(self.root)
-        revision, source_modified = provenance
+        revision, _ = provenance
         if not (self.root / "web/node_modules").is_dir():
             self.run(["npm", "--prefix", "web", "ci"], label="web-install", timeout=600)
         self.run(["npm", "--prefix", "web", "run", "build"], label="web-build", timeout=300)
@@ -292,7 +292,7 @@ class Scope:
                 "-buildvcs=false",
                 "-trimpath",
                 "-ldflags",
-                f"-X main.commit={revision} -X main.sourceModified={source_modified}",
+                f"-X main.commit={revision}",
                 "-o",
                 str(target),
                 "./cmd/galleryd",

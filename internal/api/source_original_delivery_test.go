@@ -4,25 +4,28 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
 type sourceOriginalGalleryStub struct {
 	stubGalleryService
-	authorize func(context.Context, string, string, string, catalog.ByteRange) (catalog.SourceOriginalAuthorization, bool, error)
+	authorize func(context.Context, string, string, catalog.ByteRange) (catalog.SourceOriginalAuthorization, bool, error)
 }
 
-func (stub *sourceOriginalGalleryStub) AuthorizeSourceOriginal(ctx context.Context, user, asset, revision string,
+func (stub *sourceOriginalGalleryStub) AuthorizeSourceOriginal(ctx context.Context, user, asset string,
 	requested catalog.ByteRange) (catalog.SourceOriginalAuthorization, bool, error) {
-	return stub.authorize(ctx, user, asset, revision, requested)
+	return stub.authorize(ctx, user, asset, requested)
 }
 
 type sourceOriginalProviderStub struct {
@@ -57,7 +60,7 @@ func (stub *sourceOriginalIdentityStub) ResolveSession(_ context.Context, token 
 
 func TestSourceOriginalDeliveryPinsRevisionAcrossProviderOpen(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"full", "range", "head", "revoked_after_open", "session_revoked_after_open", "session_replaced_after_open", "revision_replaced", "etag_changed", "name_changed", "size_changed", "mtime_changed", "provider_error"} {
+	for _, scenario := range []string{"full", "range", "head", "revoked_after_open", "session_revoked_after_open", "session_replaced_after_open", "revision_replaced", "content_replaced", "etag_changed", "name_changed", "size_changed", "mtime_changed", "provider_error"} {
 		t.Run(scenario, func(t *testing.T) {
 			body := &sourceOriginalBody{Reader: strings.NewReader("original")}
 			authorization := catalog.SourceOriginalAuthorization{
@@ -85,16 +88,19 @@ func TestSourceOriginalDeliveryPinsRevisionAcrossProviderOpen(t *testing.T) {
 			identityService := &sourceOriginalIdentityStub{session: session}
 			calls := 0
 			gallery := &sourceOriginalGalleryStub{}
-			gallery.authorize = func(_ context.Context, user, asset, revision string, actual catalog.ByteRange) (catalog.SourceOriginalAuthorization, bool, error) {
+			gallery.authorize = func(_ context.Context, user, asset string, actual catalog.ByteRange) (catalog.SourceOriginalAuthorization, bool, error) {
 				calls++
-				if user != authTestUUID(1) || asset != authTestUUID(12) || revision != authorization.RevisionID || actual != requested {
-					t.Fatal("source delivery crossed user, asset, revision or range identity")
+				if user != authTestUUID(1) || asset != authTestUUID(12) || actual != requested {
+					t.Fatal("source delivery crossed user, asset or range identity")
 				}
 				if calls > 1 && scenario == "revoked_after_open" {
 					return catalog.SourceOriginalAuthorization{}, false, catalog.ErrNotFound
 				}
 				current := authorization
 				if calls > 1 && scenario == "revision_replaced" {
+					current.RevisionID = authTestUUID(14)
+				}
+				if calls > 1 && scenario == "content_replaced" {
 					current.Delivery.SHA256 = strings.Repeat("b", 64)
 				}
 				return current, true, nil
@@ -128,11 +134,10 @@ func TestSourceOriginalDeliveryPinsRevisionAcrossProviderOpen(t *testing.T) {
 				}
 				return original, nil
 			}}
-			delivery, err := openGalleryOriginal(request, Dependencies{Gallery: gallery, Sources: provider, Identity: identityService}, session,
-				authorization.RevisionID, requested)
+			delivery, err := openGalleryOriginal(request, Dependencies{Gallery: gallery, Sources: provider, Identity: identityService}, session, requested)
 			valid := scenario == "full" || scenario == "range" || scenario == "head"
 			if valid {
-				if err != nil || delivery.Reader != body || calls != 2 || gallery.originalRevisionCalls != 0 {
+				if err != nil || delivery.Reader != body || calls != 2 {
 					t.Fatalf("authorized source original was not delivered: %v", err)
 				}
 				_ = delivery.Reader.Close()
@@ -140,5 +145,35 @@ func TestSourceOriginalDeliveryPinsRevisionAcrossProviderOpen(t *testing.T) {
 				t.Fatalf("stale or private upstream delivery escaped: %v closed=%t", err, body.closed)
 			}
 		})
+	}
+}
+
+// The file changed while it was sent. The browser has to notice that the download
+// is not complete.
+func TestAnOriginalThatEndsEarlyIsCutOff(t *testing.T) {
+	t.Parallel()
+	gallery := &sourceOriginalGalleryStub{authorize: func(_ context.Context, _, _ string, _ catalog.ByteRange) (catalog.SourceOriginalAuthorization, bool, error) {
+		return catalog.SourceOriginalAuthorization{ETag: `"v1"`, Delivery: catalog.Delivery{Filename: "photo.jpg", MediaType: "image/jpeg", Bytes: 8, Length: 8}}, true, nil
+	}}
+	provider := &sourceOriginalProviderStub{open: func(context.Context, identity.Session, string, string, source.OriginalRequest) (source.Original, error) {
+		return source.Original{Name: "photo.jpg", MediaType: "image/jpeg", ETag: `"v1"`, StatusCode: http.StatusOK, ContentLength: 8, TotalLength: 8,
+			Body: io.NopCloser(io.MultiReader(strings.NewReader("origina"), iotest.ErrReader(source.ErrChanged)))}, nil
+	}}
+	server := httptest.NewServer(New(Dependencies{Config: config.Config{Environment: "test"}, Identity: authenticatedStub(identity.SystemRoleUser),
+		Gallery: gallery, Sources: provider, Logger: slog.New(slog.DiscardHandler), Now: func() time.Time { return authTestNow }}))
+	defer server.Close()
+	path := "/api/v1/gallery/assets/" + authTestUUID(12) + "/original"
+	request, err := http.NewRequest(http.MethodGet, server.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header = authenticatedRequest(http.MethodGet, path, "", false).Header
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close() //nolint:errcheck
+	if content, err := io.ReadAll(response.Body); response.StatusCode != http.StatusOK || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("status %d, %q, %v, want an incomplete download", response.StatusCode, content, err)
 	}
 }

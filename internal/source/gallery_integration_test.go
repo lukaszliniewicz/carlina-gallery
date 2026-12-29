@@ -322,12 +322,8 @@ func (g *gallery) work(t *testing.T) {
 // returns the ID of the photo.
 func (g *gallery) recordUpload(t *testing.T, folder, name string) string {
 	t.Helper()
-	destinations, err := g.sources.ListNextcloudUploadDestinations(t.Context(), g.session)
-	if err != nil || len(destinations) != 1 {
-		t.Fatalf("the places for uploads are %+v, %v", destinations, err)
-	}
 	target, err := g.sources.ResolveNextcloudUploadTarget(t.Context(), g.session, source.NextcloudUploadTargetInput{
-		DestinationID: destinations[0].ID, RelativeChild: "/" + strings.TrimPrefix(folder, "/"), Filename: name})
+		DestinationID: "nextcloud_dav:" + g.nextcloud, RelativeChild: "/" + strings.TrimPrefix(folder, "/"), Filename: name})
 	if err != nil {
 		t.Fatal(err)
 	}

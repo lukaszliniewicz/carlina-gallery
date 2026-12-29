@@ -89,7 +89,7 @@ func TestUploadsGoByTheLimitSavedNow(t *testing.T) {
 	}{{8, http.StatusAccepted}, {4, http.StatusRequestEntityTooLarge}, {5, http.StatusAccepted}} {
 		limits.limits.LargestFileBytes = test.largest
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, uploadRequest("/api/v1/uploads?destination_id=x&filename=a.jpg", "12345", true))
+		handler.ServeHTTP(response, uploadRequest("/api/v1/uploads?library=x&filename=a.jpg", "12345", true))
 		if response.Code != test.want {
 			t.Errorf("largest file %d: status=%d body=%s, want %d", test.largest, response.Code, response.Body.String(), test.want)
 		}

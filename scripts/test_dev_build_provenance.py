@@ -185,7 +185,6 @@ class SourceProvenanceTests(unittest.TestCase):
                 "VERSION=fixture",
                 "BUILD_TIME=fixture-time",
                 f"COMMIT={OTHER_REVISION}",
-                "SOURCE_MODIFIED=true",
             ],
             cwd=self.inner,
             env=environment,
@@ -195,7 +194,7 @@ class SourceProvenanceTests(unittest.TestCase):
             check=False,
         )
 
-    def assert_make_stamp(self, target: Path, revision: str, modified: str) -> dict[str, Any]:
+    def assert_make_stamp(self, target: Path, revision: str) -> dict[str, Any]:
         payload: dict[str, Any] = json.loads(target.read_text())
         arguments = payload["arguments"]
         self.assertEqual(arguments[0], "build")
@@ -207,7 +206,6 @@ class SourceProvenanceTests(unittest.TestCase):
         fields = shlex.split(arguments[arguments.index("-ldflags") + 1])
         identity = dict(field.split("=", 1) for field in fields if field.startswith("main."))
         self.assertEqual(identity["main.commit"], revision)
-        self.assertEqual(identity["main.sourceModified"], modified)
         self.assertEqual(identity["main.version"], "fixture")
         self.assertEqual(identity["main.buildTime"], "fixture-time")
         self.assertIn("-s", fields)
@@ -218,8 +216,8 @@ class SourceProvenanceTests(unittest.TestCase):
         revision = self.install_make_fixture()
         result = self.run_make_fixture("build", "linux-amd64")
         self.assertEqual(result.returncode, 0)
-        normal = self.assert_make_stamp(self.inner / "bin/galleryd", revision, "false")
-        cross = self.assert_make_stamp(self.inner / "dist/linux-amd64/galleryd", revision, "false")
+        normal = self.assert_make_stamp(self.inner / "bin/galleryd", revision)
+        cross = self.assert_make_stamp(self.inner / "dist/linux-amd64/galleryd", revision)
         self.assertEqual(normal["environment"], dict.fromkeys(("CGO_ENABLED", "GOOS", "GOARCH")))
         self.assertEqual(
             cross["environment"], {"CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "amd64"}
@@ -234,7 +232,7 @@ class SourceProvenanceTests(unittest.TestCase):
         revision = self.install_make_fixture()
         result = self.run_make_fixture("build", npm_mutates=True)
         self.assertEqual(result.returncode, 0)
-        self.assert_make_stamp(self.inner / "bin/galleryd", revision, "true")
+        self.assert_make_stamp(self.inner / "bin/galleryd", revision)
         self.assertEqual(read_source_provenance(self.inner), (revision, "true"))
 
     def test_make_compile_drift_preserves_each_target_and_cleans_only_its_pending_file(
@@ -272,7 +270,7 @@ class SourceProvenanceTests(unittest.TestCase):
         try:
             result = self.run_make_fixture("build")
             self.assertEqual(result.returncode, 0)
-            self.assert_make_stamp(self.inner / "bin/galleryd", "unknown", "unknown")
+            self.assert_make_stamp(self.inner / "bin/galleryd", "unknown")
         finally:
             unavailable.rename(pointer)
 
@@ -391,7 +389,7 @@ class DevelopmentBuildProvenanceTests(unittest.TestCase):
                 self.assertEqual(arguments[:4], ["go", "build", "-buildvcs=false", "-trimpath"])
                 self.assertEqual(
                     arguments[arguments.index("-ldflags") + 1],
-                    f"-X main.commit={provenance[0]} -X main.sourceModified={provenance[1]}",
+                    f"-X main.commit={provenance[0]}",
                 )
                 self.assertEqual(keywords["extra_env"], {"CGO_ENABLED": "0"})
                 self.assertEqual(self.executable.read_bytes(), b"new executable")

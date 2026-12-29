@@ -75,21 +75,12 @@ def seed(scope: Scope) -> None:
             library = created["membership"]["library_id"]
         else:
             library = session["memberships"][0]["library_id"]
-        client.request("/api/v1/onboarding/ai/skip", {})
         for index, name in enumerate(FAMILY):
             photo = scope.directory / "photos" / "Family" / name
             photo.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             photo.write_bytes(fixture_png(FIXTURE_COUNT + index))
         destinations = client.request("/api/v1/uploads/destinations")["destinations"]
-        destination = next(
-            (
-                d
-                for d in destinations
-                if d["kind"] == "managed_originals" and d["library_id"] == library
-            ),
-            None,
-        )
-        if destination is None:
+        if not any(d["library"] == library and "folder" not in d for d in destinations):
             raise DevError("No authorized managed-original destination is available.")
         uploads: list[str] = []
         for index in range(FIXTURE_COUNT):
@@ -100,8 +91,7 @@ def seed(scope: Scope) -> None:
                 raise DevError("Fixture path must not be a symlink.")
             path.write_bytes(image)
             response = client.request(
-                "/api/v1/uploads?"
-                + urlencode({"destination_id": destination["id"], "filename": filename}),
+                "/api/v1/uploads?" + urlencode({"library": library, "filename": filename}),
                 image,
                 {
                     "Content-Type": "image/png",

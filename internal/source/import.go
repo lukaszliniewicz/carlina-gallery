@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
@@ -80,20 +79,14 @@ const (
 			  AND job.state IN ('queued', 'waiting', 'running') AND job.cancel_requested_at IS NULL
 		)))`
 
-	importColumns = `import.materialization_id::text, import.source_object_id::text, import.asset_id::text,
-		import.library_id::text, import.materialization_job_id::text, import.state,
-		COALESCE(import.cache_blob_id::text, ''), COALESCE(import.revision_id::text, ''),
+	importColumns = `import.materialization_id::text, import.asset_id::text, import.state, COALESCE(import.revision_id::text, ''),
 		COALESCE(import.inspection_job_id::text, ''),
-		COALESCE((SELECT job.state FROM carlina.jobs AS job WHERE job.job_id = import.inspection_job_id), ''),
-		COALESCE(import.failure_code, ''), import.created_at, import.updated_at, import.completed_at`
+		COALESCE((SELECT job.state FROM carlina.jobs AS job WHERE job.job_id = import.inspection_job_id), '')`
 )
 
 func (materialization *Materialization) columns() []any {
-	return []any{&materialization.ID, &materialization.SourceObjectID, &materialization.AssetID,
-		&materialization.LibraryID, &materialization.JobID, &materialization.State,
-		&materialization.BlobID, &materialization.RevisionID, &materialization.InspectionJobID,
-		&materialization.InspectionState, &materialization.FailureCode, &materialization.CreatedAt,
-		&materialization.UpdatedAt, &materialization.CompletedAt}
+	return []any{&materialization.ID, &materialization.AssetID, &materialization.State, &materialization.RevisionID,
+		&materialization.InspectionJobID, &materialization.InspectionState}
 }
 
 // TopUpImports gives every source that has photos to import some work, the
@@ -224,54 +217,16 @@ func authorizeSource(ctx context.Context, transaction pgx.Tx, sourceID, userID s
 	return nil
 }
 
-// importNow imports a photo before the others, also one that was given up.
-func (repository *Repository) importNow(ctx context.Context, session identity.Session, sourceID, objectID string) (MaterializationResult, error) {
-	if !uuidPattern.MatchString(sourceID) || !uuidPattern.MatchString(objectID) {
-		return MaterializationResult{}, ErrInvalidInput
-	}
-	var result MaterializationResult
-	err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		if err := repository.validateSession(ctx, transaction, session); err != nil {
-			return err
-		}
-		if err := authorizeSource(ctx, transaction, sourceID, session.User.ID); err != nil {
-			return err
-		}
-		var mediaType string
-		var bytes int64
-		err := transaction.QueryRow(ctx, `
-			UPDATE carlina.source_objects AS file SET failed_etag = NULL, failure = NULL, failed_at = NULL
-			FROM carlina.source_bindings AS source
-			WHERE file.source_object_id = $1::uuid AND file.source_binding_id = $2::uuid
-			  AND source.source_binding_id = file.source_binding_id AND file.state = 'active'
-			  AND file.mutation_state = 'active' AND `+selectedFile+`
-			RETURNING COALESCE(file.media_type, ''), COALESCE(file.content_length, 0)`,
-			objectID, sourceID).Scan(&mediaType, &bytes)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return fmt.Errorf("find file to import: %w", err)
-		}
-		if bytes < 1 || !materializableMediaType(mediaType) {
-			return ErrConflict
-		}
-		result, err = repository.requestImport(ctx, transaction, objectID, priorityWaited)
-		return err
-	})
-	return result, err
-}
-
 // requestImport queues the import of the present version of a file, unless it is
 // under way or done. The caller holds the lock on the source.
-func (repository *Repository) requestImport(ctx context.Context, transaction pgx.Tx, objectID string, priority int16) (MaterializationResult, error) {
+func (repository *Repository) requestImport(ctx context.Context, transaction pgx.Tx, objectID string, priority int16) (Materialization, error) {
 	var sourceID, libraryID, version string
 	var grantID, accountID *string
 	if err := transaction.QueryRow(ctx, `
 		SELECT source_binding_id::text, source_grant_id::text, connector_account_id::text, library_id::text, version
 		FROM carlina.source_objects WHERE source_object_id = $1::uuid FOR UPDATE`, objectID).Scan(
 		&sourceID, &grantID, &accountID, &libraryID, &version); err != nil {
-		return MaterializationResult{}, fmt.Errorf("lock file to import: %w", err)
+		return Materialization{}, fmt.Errorf("lock file to import: %w", err)
 	}
 	var existing Materialization
 	var underWay, done bool
@@ -282,33 +237,33 @@ func (repository *Repository) requestImport(ctx context.Context, transaction pgx
 		WHERE import.source_object_id = $1::uuid AND import.source_version = file.version`, objectID).Scan(
 		append([]any{&underWay, &done}, existing.columns()...)...)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return MaterializationResult{}, fmt.Errorf("read earlier import: %w", err)
+		return Materialization{}, fmt.Errorf("read earlier import: %w", err)
 	}
 	if underWay || done {
-		return MaterializationResult{Materialization: existing}, nil
+		return existing, nil
 	}
 	assetID, err := ensureSourceAsset(ctx, transaction, objectID, sourceID, grantID, accountID, libraryID)
 	if err != nil {
-		return MaterializationResult{}, err
+		return Materialization{}, err
 	}
 	importID := existing.ID
 	if importID == "" {
 		if err := transaction.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&importID); err != nil {
-			return MaterializationResult{}, fmt.Errorf("allocate import: %w", err)
+			return Materialization{}, fmt.Errorf("allocate import: %w", err)
 		}
 	} else if _, err := transaction.Exec(ctx, `
 		DELETE FROM carlina.source_revision_inputs WHERE materialization_id = $1::uuid`, importID); err != nil {
-		return MaterializationResult{}, fmt.Errorf("forget earlier import: %w", err)
+		return Materialization{}, fmt.Errorf("forget earlier import: %w", err)
 	}
 	payload, err := json.Marshal(map[string]string{"source_id": sourceID, "materialization_id": importID})
 	if err != nil {
-		return MaterializationResult{}, fmt.Errorf("encode import job: %w", err)
+		return Materialization{}, fmt.Errorf("encode import job: %w", err)
 	}
 	job, err := repository.jobs.EnqueueTx(ctx, transaction, jobs.EnqueueRequest{
 		Queue: "source", Kind: ImportJobKind, Payload: payload, Priority: priority,
 	})
 	if err != nil {
-		return MaterializationResult{}, fmt.Errorf("queue import: %w", err)
+		return Materialization{}, fmt.Errorf("queue import: %w", err)
 	}
 	var requested Materialization
 	if err := transaction.QueryRow(ctx, `
@@ -321,9 +276,9 @@ func (repository *Repository) requestImport(ctx context.Context, transaction pgx
 			updated_at = clock_timestamp()
 		RETURNING `+importColumns, importID, objectID, sourceID, assetID, libraryID, job.Job.ID, version).Scan(
 		requested.columns()...); err != nil {
-		return MaterializationResult{}, fmt.Errorf("record import: %w", err)
+		return Materialization{}, fmt.Errorf("record import: %w", err)
 	}
-	return MaterializationResult{Materialization: requested, Created: existing.ID == "", Requeued: existing.ID != ""}, nil
+	return requested, nil
 }
 
 func ensureSourceAsset(ctx context.Context, transaction pgx.Tx, objectID, bindingID string, grantID, connectorID *string,

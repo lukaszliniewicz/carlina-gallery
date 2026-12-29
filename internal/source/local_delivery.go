@@ -35,13 +35,6 @@ func (coordinator *Coordinator) openLocalOriginal(ctx context.Context, session i
 	if err != nil {
 		return Original{}, err
 	}
-	input.IfRange = strings.TrimSpace(input.IfRange)
-	if len(input.IfRange) > 1024 || strings.ContainsAny(input.IfRange, "\r\n") {
-		return Original{}, ErrInvalidInput
-	}
-	if input.IfRange != "" && input.IfRange != target.ETag {
-		normalizedRange = ""
-	}
 	file, err := coordinator.localRoots.openFile(target.RootID, target.FolderPath, target.Path, target.ETag)
 	if err != nil {
 		return Original{}, localDeliveryError(err)

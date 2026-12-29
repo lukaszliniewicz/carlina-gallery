@@ -14,7 +14,6 @@ type pinnedReadRequest struct {
 	ExpectedETag  string
 	ExpectedBytes int64
 	Range         string
-	IfRange       string
 }
 
 type pinnedReadResponse struct {
@@ -37,7 +36,7 @@ type davBindingReader struct {
 func (reader davBindingReader) Open(ctx context.Context, request pinnedReadRequest) (pinnedReadResponse, error) {
 	response, err := reader.client.OpenDAVFile(ctx, reader.user, reader.login, reader.password, nextcloud.DAVFileRequest{
 		Method: request.Method, Path: request.Path, ExpectedETag: request.ExpectedETag,
-		ExpectedBytes: request.ExpectedBytes, Range: request.Range, IfRange: request.IfRange,
+		ExpectedBytes: request.ExpectedBytes, Range: request.Range,
 	})
 	if err != nil {
 		return pinnedReadResponse{}, err

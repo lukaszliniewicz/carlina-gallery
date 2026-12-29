@@ -204,11 +204,7 @@ func TestABrokenPhotoIsGivenUp(t *testing.T) {
 		t.Fatalf("tried again %d times without a reason", attempts-5)
 	}
 
-	var objectID string
-	if err := g.pool.QueryRow(t.Context(), `SELECT source_object_id::text FROM carlina.source_objects WHERE name = 'broken.jpg'`).Scan(&objectID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.sources.RequestMaterialization(t.Context(), g.session, g.server, objectID); err != nil {
+	if err := g.sources.RetryFailed(t.Context(), g.session, g.server); err != nil {
 		t.Fatal(err)
 	}
 	g.work(t)

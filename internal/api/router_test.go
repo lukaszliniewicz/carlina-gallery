@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/readiness"
 )
@@ -29,8 +28,7 @@ func TestHealthAndMetadataEndpoints(t *testing.T) {
 	}{
 		{path: "/api/v1/health/live", wantStatus: http.StatusOK, wantBody: `"status":"ok"`},
 		{path: "/api/v1/health/ready", wantStatus: http.StatusOK, wantBody: `"status":"ready"`},
-		{path: "/api/v1/version", wantStatus: http.StatusOK, wantBody: `"version":"0.0.0-test"`},
-		{path: "/api/v1/config/public", wantStatus: http.StatusOK, wantBody: `"product_name":"Carlina Gallery"`},
+		{path: "/api/v1/config/public", wantStatus: http.StatusOK, wantBody: `"search_results_enabled":false`},
 	}
 
 	for _, test := range tests {
@@ -92,7 +90,6 @@ func TestWebHandlerServesAssetsAndSPAFallback(t *testing.T) {
 
 	handler := New(Dependencies{
 		Config:    config.Config{Environment: "test", WebDirectory: directory},
-		Build:     buildinfo.New("test", "none", "unknown"),
 		Readiness: readyProvider{report: readiness.Report{Status: "ready"}},
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
@@ -144,7 +141,6 @@ func testHandler(t *testing.T, provider readiness.Provider) http.Handler {
 	t.Helper()
 	return New(Dependencies{
 		Config:    config.Config{Environment: "test", WebDirectory: t.TempDir()},
-		Build:     buildinfo.New("0.0.0-test", "test-commit", time.Date(2026, 8, 3, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)),
 		Readiness: provider,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:       func() time.Time { return time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC) },

@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-const ProductName = "Carlina Gallery"
-
 var storeKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,99}$`)
 
 // Config is the process-level configuration used by galleryd. Secret-bearing

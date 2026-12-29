@@ -6,7 +6,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -182,11 +181,6 @@ func deliverOriginal(writer http.ResponseWriter, request *http.Request, dependen
 	if !ok {
 		return
 	}
-	revisionID, valid := parseOriginalRevisionBinding(request)
-	if !valid {
-		writeError(writer, request, http.StatusNotFound, "gallery_object_not_found", "the gallery object was not found")
-		return
-	}
 	if dependencies.Gallery == nil {
 		writeError(writer, request, http.StatusServiceUnavailable, "gallery_unavailable", "the gallery catalog is unavailable")
 		return
@@ -196,7 +190,7 @@ func deliverOriginal(writer http.ResponseWriter, request *http.Request, dependen
 		writeError(writer, request, http.StatusRequestedRangeNotSatisfiable, "invalid_byte_range", "the requested byte range is invalid")
 		return
 	}
-	delivery, err := openGalleryOriginal(request, dependencies, session, revisionID, requestedRange)
+	delivery, err := openGalleryOriginal(request, dependencies, session, requestedRange)
 	if err != nil {
 		switch {
 		case errors.Is(err, catalog.ErrNotFound):
@@ -293,24 +287,6 @@ func deliverDeepZoomTile(writer http.ResponseWriter, request *http.Request, depe
 	}
 	writer.WriteHeader(http.StatusOK)
 	_, _ = sendBody(writer, delivery.Reader, delivery.Length)
-}
-
-// parseOriginalRevisionBinding accepts at most one exact, lower-case UUID
-// query parameter. It deliberately treats malformed, repeated, and unknown
-// parameters like an absent gallery object so the route reveals no asset fact.
-func parseOriginalRevisionBinding(request *http.Request) (string, bool) {
-	if request.URL.RawQuery == "" {
-		return "", true
-	}
-	values, err := url.ParseQuery(request.URL.RawQuery)
-	if err != nil || len(values) > 1 {
-		return "", false
-	}
-	revisionIDs, exists := values["revision_id"]
-	if !exists || len(revisionIDs) != 1 || !galleryUUIDPattern.MatchString(revisionIDs[0]) {
-		return "", false
-	}
-	return revisionIDs[0], true
 }
 
 func parseSingleByteRange(value string) (catalog.ByteRange, error) {

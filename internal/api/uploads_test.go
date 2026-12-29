@@ -22,8 +22,7 @@ func TestUploadRoutesListAndStreamOneBoundedFile(t *testing.T) {
 
 	service := &stubUploadService{
 		destinations: []upload.Destination{{
-			ID: "managed_originals:" + authTestUUID(7), Kind: upload.DestinationKindManagedOriginals,
-			Label: "Photos · Managed originals", LibraryID: authTestUUID(7),
+			Library: authTestUUID(7),
 		}},
 		created: upload.Status{UploadID: authTestUUID(8), State: upload.StateInspecting, Filename: "Łąka.nef"},
 	}
@@ -46,7 +45,7 @@ func TestUploadRoutesListAndStreamOneBoundedFile(t *testing.T) {
 		t.Fatalf("destinations status=%d body=%s", destinations.Code, destinations.Body.String())
 	}
 
-	endpoint := "/api/v1/uploads?destination_id=" + url.QueryEscape(service.destinations[0].ID) +
+	endpoint := "/api/v1/uploads?library=" + authTestUUID(7) +
 		"&filename=" + url.QueryEscape("Łąka.nef")
 	withoutCSRF := httptest.NewRecorder()
 	handler.ServeHTTP(withoutCSRF, uploadRequest(endpoint, "raw-nef", false))
@@ -57,8 +56,8 @@ func TestUploadRoutesListAndStreamOneBoundedFile(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, uploadRequest(endpoint, "raw-nef", true))
 	if response.Code != http.StatusAccepted || service.createCalls != 1 || service.body != "raw-nef" ||
-		service.request.DestinationID != service.destinations[0].ID || service.request.Filename != "Łąka.nef" ||
-		service.request.DeclaredMedia != "application/octet-stream" || service.request.RelativeChild != "" ||
+		service.request.DestinationID != "in "+authTestUUID(7) || service.request.Filename != "Łąka.nef" ||
+		service.request.DeclaredMedia != "application/octet-stream" || service.request.RelativeChild != "/" ||
 		service.request.IdempotencyKey != "browser-upload-1" || service.request.ContentLength != int64(len("raw-nef")) ||
 		service.request.RequestID == "" || service.request.MaximumBytes != 1024 ||
 		!strings.Contains(response.Body.String(), authTestUUID(8)) {
@@ -72,8 +71,8 @@ func TestUploadRouteStrictBoundsBusyTimeoutAndErrors(t *testing.T) {
 
 	for _, path := range []string{
 		"/api/v1/uploads?filename=a.jpg",
-		"/api/v1/uploads?destination_id=x&filename=a.jpg&unknown=x",
-		"/api/v1/uploads?destination_id=x&destination_id=y&filename=a.jpg",
+		"/api/v1/uploads?library=x&filename=a.jpg&unknown=x",
+		"/api/v1/uploads?library=x&library=y&filename=a.jpg",
 	} {
 		service := &stubUploadService{}
 		response := httptest.NewRecorder()
@@ -90,7 +89,7 @@ func TestUploadRouteStrictBoundsBusyTimeoutAndErrors(t *testing.T) {
 		BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 1,
 	})
 	tooLarge := httptest.NewRecorder()
-	handler.ServeHTTP(tooLarge, uploadRequest("/api/v1/uploads?destination_id=x&filename=a.jpg", "12345", true))
+	handler.ServeHTTP(tooLarge, uploadRequest("/api/v1/uploads?library=x&filename=a.jpg", "12345", true))
 	if tooLarge.Code != http.StatusRequestEntityTooLarge || service.createCalls != 0 {
 		t.Fatalf("too-large status=%d calls=%d body=%s", tooLarge.Code, service.createCalls, tooLarge.Body.String())
 	}
@@ -113,12 +112,12 @@ func TestUploadRouteStrictBoundsBusyTimeoutAndErrors(t *testing.T) {
 	firstDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
-		busyHandler.ServeHTTP(response, uploadRequest("/api/v1/uploads?destination_id=x&filename=a.jpg", "one", true))
+		busyHandler.ServeHTTP(response, uploadRequest("/api/v1/uploads?library=x&filename=a.jpg", "one", true))
 		firstDone <- response
 	}()
 	<-entered
 	busy := httptest.NewRecorder()
-	busyHandler.ServeHTTP(busy, uploadRequest("/api/v1/uploads?destination_id=x&filename=b.jpg", "two", true))
+	busyHandler.ServeHTTP(busy, uploadRequest("/api/v1/uploads?library=x&filename=b.jpg", "two", true))
 	if busy.Code != http.StatusTooManyRequests || busy.Header().Get("Retry-After") != "2" {
 		t.Fatalf("busy status=%d headers=%v body=%s", busy.Code, busy.Header(), busy.Body.String())
 	}
@@ -136,7 +135,7 @@ func TestUploadRouteStrictBoundsBusyTimeoutAndErrors(t *testing.T) {
 		BrowserUploadTimeout: time.Millisecond, BrowserUploadConcurrency: 1,
 	})
 	timedOut := httptest.NewRecorder()
-	timeoutHandler.ServeHTTP(timedOut, uploadRequest("/api/v1/uploads?destination_id=x&filename=a.jpg", "one", true))
+	timeoutHandler.ServeHTTP(timedOut, uploadRequest("/api/v1/uploads?library=x&filename=a.jpg", "one", true))
 	if timedOut.Code != http.StatusGatewayTimeout {
 		t.Fatalf("timeout status=%d body=%s", timedOut.Code, timedOut.Body.String())
 	}
@@ -156,7 +155,7 @@ func TestUploadRouteStrictBoundsBusyTimeoutAndErrors(t *testing.T) {
 		response := httptest.NewRecorder()
 		uploadTestHandler(authenticatedStub(identity.SystemRoleUser), failedService, 16, config.Config{
 			BrowserUploadTimeout: time.Minute, BrowserUploadConcurrency: 1,
-		}).ServeHTTP(response, uploadRequest("/api/v1/uploads?destination_id=x&filename=a.jpg", "one", true))
+		}).ServeHTTP(response, uploadRequest("/api/v1/uploads?library=x&filename=a.jpg", "one", true))
 		if response.Code != test.wantStatus || !strings.Contains(response.Body.String(), test.wantCode) {
 			t.Errorf("error %v status=%d body=%s", test.err, response.Code, response.Body.String())
 		}
@@ -208,11 +207,10 @@ func TestUploadsGoToAFolderOfTheGallery(t *testing.T) {
 		status             int
 		destination, below string
 	}{
-		"library=l&filename=a.jpg":                  {http.StatusAccepted, "in l", "/"},
-		"library=l&folder=f&filename=a.jpg":         {http.StatusAccepted, "in l", "/f"},
-		"library=l&folder=missing&filename=a.jpg":   {http.StatusForbidden, "", ""},
-		"library=l&destination_id=x&filename=a.jpg": {http.StatusBadRequest, "", ""},
-		"folder=f&filename=a.jpg":                   {http.StatusBadRequest, "", ""},
+		"library=l&filename=a.jpg":                {http.StatusAccepted, "in l", "/"},
+		"library=l&folder=f&filename=a.jpg":       {http.StatusAccepted, "in l", "/f"},
+		"library=l&folder=missing&filename=a.jpg": {http.StatusForbidden, "", ""},
+		"folder=f&filename=a.jpg":                 {http.StatusBadRequest, "", ""},
 	} {
 		service := &stubUploadService{}
 		response := httptest.NewRecorder()

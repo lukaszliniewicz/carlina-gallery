@@ -1394,67 +1394,6 @@ func (repository *Repository) flipSelectionAuthority(ctx context.Context, transa
 	return authorization, nil
 }
 
-// listObjects lists the photos of a source. A folder on the server belongs to the
-// library, so that its members see them. Those of a Nextcloud source are only
-// listed for its owner.
-func (repository *Repository) listObjects(ctx context.Context, session identity.Session, sourceID string,
-	limit int) ([]Object, error) {
-	if !uuidPattern.MatchString(sourceID) || limit < 1 || limit > 500 {
-		return nil, ErrInvalidInput
-	}
-	objects := make([]Object, 0)
-	err := pgx.BeginTxFunc(ctx, repository.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) error {
-		if err := repository.validateSession(ctx, transaction, session); err != nil {
-			return err
-		}
-		rows, err := transaction.Query(ctx, `
-			SELECT file.source_object_id::text, COALESCE(file.source_grant_id::text, ''), file.source_binding_id::text, file.library_id::text,
-				file.external_id, file.identity_kind, file.path, file.name,
-				COALESCE(file.media_type, ''), COALESCE(file.etag, ''), file.content_length, file.modified_at,
-				COALESCE(file.permissions, ''), file.state, file.first_seen_at, file.updated_at,
-				(
-					SELECT jsonb_strip_nulls(jsonb_build_object(
-						'id', import.materialization_id, 'source_object_id', import.source_object_id,
-						'asset_id', import.asset_id, 'library_id', import.library_id,
-						'job_id', import.materialization_job_id, 'state', import.state,
-						'blob_id', import.cache_blob_id, 'revision_id', import.revision_id,
-						'inspection_job_id', import.inspection_job_id, 'inspection_state', inspection.state,
-						'failure_code', import.failure_code, 'created_at', import.created_at,
-						'updated_at', import.updated_at, 'completed_at', import.completed_at
-					))
-					FROM carlina.source_materializations AS import
-					LEFT JOIN carlina.jobs AS inspection ON inspection.job_id = import.inspection_job_id
-					WHERE import.source_object_id = file.source_object_id AND import.source_version = file.version
-				)
-			FROM carlina.source_objects AS file
-			JOIN carlina.source_bindings AS source ON source.source_binding_id = file.source_binding_id
-			JOIN carlina.library_memberships AS member ON member.library_id = source.library_id AND member.user_id = $2::uuid
-			WHERE source.source_binding_id = $1::uuid AND member.state = 'active'
-			  AND (source.kind = 'local_readonly' OR source.created_by = member.user_id) AND `+readableSource+`
-			  AND file.state = 'active' AND file.mutation_state = 'active' AND `+selectedFile+`
-			ORDER BY file.path, file.source_object_id
-			LIMIT $3`, sourceID, session.User.ID, limit)
-		if err != nil {
-			return err
-		}
-		objects, err = pgx.CollectRows(rows, scanObject)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list source objects: %w", err)
-	}
-	return objects, nil
-}
-
-func scanObject(row pgx.CollectableRow) (Object, error) {
-	var object Object
-	err := row.Scan(&object.ID, &object.GrantID, &object.SourceBindingID, &object.LibraryID, &object.ExternalID,
-		&object.IdentityKind, &object.Path, &object.Name, &object.MediaType,
-		&object.ETag, &object.ContentLength, &object.ModifiedAt, &object.Permissions,
-		&object.State, &object.FirstSeenAt, &object.UpdatedAt, &object.Materialization)
-	return object, err
-}
-
 type originalTarget struct {
 	ObjectID        string
 	ConnectorID     string

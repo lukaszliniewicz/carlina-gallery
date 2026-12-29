@@ -3,9 +3,7 @@ package api
 import (
 	"context"
 	"errors"
-	"mime"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
@@ -295,130 +293,6 @@ func registerSourceRoutes(mux *http.ServeMux, dependencies Dependencies) {
 		writeJSON(writer, http.StatusOK, map[string]any{"failed": failed})
 	})
 
-	mux.HandleFunc("GET /api/v1/sources/{sourceID}/objects", func(writer http.ResponseWriter, request *http.Request) {
-		noStore(writer)
-		if !requireSourceService(writer, request, dependencies) {
-			return
-		}
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok {
-			return
-		}
-		limit := 100
-		if raw := strings.TrimSpace(request.URL.Query().Get("limit")); raw != "" {
-			parsed, err := strconv.Atoi(raw)
-			if err != nil || parsed < 1 || parsed > 500 {
-				writeError(writer, request, http.StatusBadRequest, "invalid_source_limit", "limit must be between 1 and 500")
-				return
-			}
-			limit = parsed
-		}
-		objects, err := dependencies.Sources.ListObjects(request.Context(), session,
-			request.PathValue("sourceID"), limit)
-		if err != nil {
-			writeSourceError(writer, request, dependencies, "list source objects", err)
-			return
-		}
-		writeJSON(writer, http.StatusOK, map[string]any{"objects": objects})
-	})
-
-	mux.HandleFunc("POST /api/v1/sources/{sourceID}/objects/{objectID}/materializations", func(writer http.ResponseWriter,
-		request *http.Request) {
-		noStore(writer)
-		if !requireSourceService(writer, request, dependencies) {
-			return
-		}
-		session, ok := requireSession(writer, request, dependencies)
-		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
-			return
-		}
-		result, err := dependencies.Sources.RequestMaterialization(request.Context(), session,
-			request.PathValue("sourceID"), request.PathValue("objectID"))
-		if err != nil {
-			writeSourceError(writer, request, dependencies, "request source materialization", err)
-			return
-		}
-		status := http.StatusOK
-		if result.Created || result.Requeued {
-			status = http.StatusAccepted
-		}
-		writeJSON(writer, status, result)
-	})
-
-	mux.HandleFunc("GET /api/v1/sources/{sourceID}/objects/{objectID}/original", func(writer http.ResponseWriter,
-		request *http.Request) {
-		serveSourceOriginal(writer, request, dependencies)
-	})
-	mux.HandleFunc("HEAD /api/v1/sources/{sourceID}/objects/{objectID}/original", func(writer http.ResponseWriter,
-		request *http.Request) {
-		serveSourceOriginal(writer, request, dependencies)
-	})
-}
-
-func serveSourceOriginal(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) {
-	noStore(writer)
-	writer.Header().Set("Accept-Ranges", "bytes")
-	writer.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	if !requireSourceService(writer, request, dependencies) {
-		return
-	}
-	session, ok := requireSession(writer, request, dependencies)
-	if !ok {
-		return
-	}
-	original, err := dependencies.Sources.OpenOriginal(request.Context(), session,
-		request.PathValue("sourceID"), request.PathValue("objectID"), source.OriginalRequest{
-			Method: request.Method, Range: request.Header.Get("Range"), IfRange: request.Header.Get("If-Range"),
-		})
-	if err != nil {
-		writeSourceOriginalError(writer, request, dependencies, err)
-		return
-	}
-	invalidResponse := original.Body == nil || original.ContentLength < 0 || original.TotalLength < 1 ||
-		original.ContentLength > original.TotalLength ||
-		(original.StatusCode != http.StatusOK && original.StatusCode != http.StatusPartialContent) ||
-		(original.StatusCode == http.StatusOK && (original.ContentRange != "" || original.ContentLength != original.TotalLength)) ||
-		(original.StatusCode == http.StatusPartialContent && original.ContentRange == "")
-	if invalidResponse {
-		if original.Body != nil {
-			_ = original.Body.Close()
-		}
-		dependencies.Logger.Error("invalid source original response", "request_id", requestID(request),
-			"object_id", original.ObjectID)
-		writeError(writer, request, http.StatusBadGateway, "source_original_invalid", "the upstream source returned an invalid original response")
-		return
-	}
-	defer func() {
-		if err := original.Body.Close(); err != nil {
-			dependencies.Logger.Warn("close source original", "request_id", requestID(request),
-				"object_id", original.ObjectID, "error", err)
-		}
-	}()
-	mediaType := safeSourceOriginalMediaType(original.Name, original.MediaType)
-	writer.Header().Set("Content-Type", mediaType)
-	writer.Header().Set("Content-Length", strconv.FormatInt(original.ContentLength, 10))
-	writer.Header().Set("ETag", original.ETag)
-	if original.ModifiedAt != nil {
-		writer.Header().Set("Last-Modified", original.ModifiedAt.UTC().Format(http.TimeFormat))
-	}
-	if original.ContentRange != "" {
-		writer.Header().Set("Content-Range", original.ContentRange)
-	}
-	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": original.Name})
-	if disposition == "" {
-		disposition = "attachment"
-	}
-	writer.Header().Set("Content-Disposition", disposition)
-	writer.WriteHeader(original.StatusCode)
-	if request.Method == http.MethodHead {
-		return
-	}
-	written, copyErr := sendBody(writer, original.Body, original.ContentLength)
-	if copyErr != nil {
-		dependencies.Logger.Warn("stream source original", "request_id", requestID(request),
-			"object_id", original.ObjectID, "expected_bytes", original.ContentLength,
-			"written_bytes", written, "error", copyErr)
-	}
 }
 
 // sourceRequestHandler asks for something that a worker does. The list of the
@@ -448,39 +322,6 @@ func safeSourceOriginalMediaType(filename, value string) string {
 		return "application/octet-stream"
 	}
 	return descriptor.ResponseMIME
-}
-
-func writeSourceOriginalError(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, err error) {
-	var rangeError source.RangeError
-	switch {
-	case errors.As(err, &rangeError):
-		if rangeError.Size >= 0 {
-			writer.Header().Set("Content-Range", "bytes */"+strconv.FormatInt(rangeError.Size, 10))
-		}
-		writeError(writer, request, http.StatusRequestedRangeNotSatisfiable,
-			"source_range_unsatisfiable", "the requested byte range is not available")
-	case errors.Is(err, source.ErrInvalidInput):
-		writeError(writer, request, http.StatusBadRequest, "invalid_source_input", "the source original request is invalid")
-	case errors.Is(err, source.ErrTooLarge):
-		writeError(writer, request, http.StatusRequestEntityTooLarge, "source_original_too_large",
-			"the original exceeds the configured delivery limit")
-	case errors.Is(err, source.ErrChanged), errors.Is(err, source.ErrConflict):
-		writeError(writer, request, http.StatusConflict, "source_original_changed",
-			"the source changed after discovery; run discovery again")
-	case errors.Is(err, source.ErrForbidden), errors.Is(err, source.ErrNotFound):
-		writeError(writer, request, http.StatusNotFound, "source_original_not_found", "the source original is not available")
-	case errors.Is(err, context.DeadlineExceeded):
-		writeError(writer, request, http.StatusGatewayTimeout, "source_original_timeout",
-			"the source original did not respond before the delivery deadline")
-	case errors.Is(err, source.ErrRemote):
-		dependencies.Logger.Warn("read source original", "request_id", requestID(request), "error", err)
-		writeError(writer, request, http.StatusBadGateway, "source_original_remote_failed",
-			"the upstream source could not deliver the original")
-	default:
-		dependencies.Logger.Error("read source original", "request_id", requestID(request), "error", err)
-		writeError(writer, request, http.StatusInternalServerError, "source_original_failed",
-			"the source original could not be delivered")
-	}
 }
 
 func requireSourceService(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) bool {

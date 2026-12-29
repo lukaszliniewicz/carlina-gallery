@@ -64,36 +64,30 @@ const (
 	StateCancelled   = "cancelled"
 )
 
-// Destination is the intentionally small, browser-safe destination chooser
-// projection. It excludes source roots, connector accounts, store keys, and
-// all upload transport details.
+// Destination is a place where the person can put photos.
 type Destination struct {
-	ID             string `json:"id"`
-	Kind           string `json:"kind"`
-	Label          string `json:"label"`
-	LibraryID      string `json:"library_id"`
-	CanSelectChild bool   `json:"can_select_child"`
-	CanCreateChild bool   `json:"can_create_child"`
-	// Folder is the chosen folder of a source, and empty where the gallery keeps
-	// the files itself. The fields above are for the old pages.
 	Library string `json:"library"`
-	Folder  string `json:"folder,omitempty"`
-	Name    string `json:"name,omitempty"`
+	// Folder is the chosen folder of a source, and empty where the gallery keeps
+	// the files itself.
+	Folder string `json:"folder,omitempty"`
+	Name   string `json:"name,omitempty"`
+
+	libraryName string
 }
 
 // CreateRequest carries only immutable browser metadata. RelativeChild is
 // interpreted by the selected server-side destination authority; the browser
 // never supplies a storage root, provider URL, connector, or credential.
 type CreateRequest struct {
-	DestinationID  string `json:"destination_id"`
-	RelativeChild  string `json:"relative_child,omitempty"`
-	Filename       string `json:"filename"`
-	DeclaredMedia  string `json:"declared_media_type"`
-	IdempotencyKey string `json:"idempotency_key"`
-	RequestID      string `json:"request_id,omitempty"`
-	ContentLength  int64  `json:"-"`
+	DestinationID  string
+	RelativeChild  string
+	Filename       string
+	DeclaredMedia  string
+	IdempotencyKey string
+	RequestID      string
+	ContentLength  int64
 	// MaximumBytes is the largest file that was allowed when the upload began.
-	MaximumBytes int64 `json:"-"`
+	MaximumBytes int64
 }
 
 // CreateManagedRequest is retained for the explicit managed-original

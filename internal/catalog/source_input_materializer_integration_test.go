@@ -280,7 +280,7 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 		t.Fatal(err)
 	}
 	authorization, allowed, err := browser.AuthorizeSourceOriginal(ctx, fixture.UserID,
-		fixture.SourceAssetID, result.RevisionID, ByteRange{})
+		fixture.SourceAssetID, ByteRange{})
 	if err != nil || !allowed || authorization.RevisionID != result.RevisionID ||
 		authorization.SourceID != fixture.SourceGrantID || authorization.ObjectID != fixture.SourceObjectID ||
 		authorization.ETag == "" || authorization.Delivery.SHA256 != result.SHA256 ||
@@ -295,7 +295,7 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 		fixture.SourceObjectID, fixture.SourceGrantID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := browser.AuthorizeSourceOriginal(ctx, fixture.UserID, fixture.SourceAssetID, result.RevisionID, ByteRange{}); !errors.Is(err, ErrNotFound) {
+	if _, _, err := browser.AuthorizeSourceOriginal(ctx, fixture.UserID, fixture.SourceAssetID, ByteRange{}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("AuthorizeSourceOriginal(excluded object after reclaim) error = %v, want ErrNotFound", err)
 	}
 	if _, err := pool.Exec(ctx, `
@@ -312,7 +312,7 @@ func TestSourceInputMaterializerPublishesLogicalSourceAndReclaimsExactInputPostg
 		WHERE source_grant_id=$1::uuid`, fixture.SourceGrantID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := browser.AuthorizeSourceOriginal(ctx, fixture.UserID, fixture.SourceAssetID, result.RevisionID, ByteRange{}); !errors.Is(err, ErrNotFound) {
+	if _, _, err := browser.AuthorizeSourceOriginal(ctx, fixture.UserID, fixture.SourceAssetID, ByteRange{}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("AuthorizeSourceOriginal(revoked grant after reclaim) error = %v, want ErrNotFound", err)
 	}
 }

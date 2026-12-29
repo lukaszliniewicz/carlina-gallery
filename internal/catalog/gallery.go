@@ -43,7 +43,6 @@ type GalleryService interface {
 	RequestPreviews(ctx context.Context, userID string, assetIDs []string, large bool, priority int16) ([]PreviewedPhoto, error)
 	OpenPreview(ctx context.Context, userID, previewID string) (Delivery, error)
 	OpenOriginal(context.Context, string, string, ByteRange) (Delivery, error)
-	OpenOriginalRevision(context.Context, string, string, string, ByteRange) (Delivery, error)
 	PrepareDeepZoom(context.Context, string, string) (DeepZoomInfo, error)
 	ReclaimDeepZoomCache(context.Context, string, string) (DeepZoomReclaimResult, error)
 	DeepZoomInfo(context.Context, string, string) (DeepZoomInfo, error)
@@ -92,33 +91,13 @@ func (catalog *BrowserCatalog) OpenOriginal(ctx context.Context, userID, assetID
 		SELECT store.backend_key, current_revision_blob.object_key,
 			current_revision_blob.sha256, current_revision_blob.byte_length,
 			current_revision_blob.media_type, revision.source_filename
-	`+currentOriginalAuthorizationSQL(false), assetID, userID)
-}
-
-// OpenOriginalRevision reads the original only when expectedRevisionID still
-// names the asset's current ready revision. It lets a browser bind a download
-// action to the metadata it has just confirmed rather than silently crossing a
-// revision change between that confirmation and the byte request.
-func (catalog *BrowserCatalog) OpenOriginalRevision(ctx context.Context, userID, assetID, expectedRevisionID string, requested ByteRange) (Delivery, error) {
-	if !uuidPattern.MatchString(userID) || !uuidPattern.MatchString(assetID) || !uuidPattern.MatchString(expectedRevisionID) {
-		return Delivery{}, ErrNotFound
-	}
-	return catalog.openAuthorized(ctx, requested, true, `
-		SELECT store.backend_key, current_revision_blob.object_key,
-			current_revision_blob.sha256, current_revision_blob.byte_length,
-			current_revision_blob.media_type, revision.source_filename
-	`+currentOriginalAuthorizationSQL(true), assetID, userID, expectedRevisionID)
+	`+currentOriginalAuthorizationSQL, assetID, userID)
 }
 
 // currentOriginalAuthorizationSQL contains the shared current-revision,
 // membership, and source-authority check for original metadata and byte
 // delivery. One statement sees one state of the database, so it needs no locks.
-func currentOriginalAuthorizationSQL(revisionBound bool) string {
-	revisionConstraint := ""
-	if revisionBound {
-		revisionConstraint = "\n\t\t  AND revision.revision_id = $3::uuid"
-	}
-	return `
+const currentOriginalAuthorizationSQL = `
 		FROM carlina.assets AS asset
 		JOIN carlina.asset_revisions AS revision
 		  ON revision.revision_id = asset.current_revision_id
@@ -138,8 +117,7 @@ func currentOriginalAuthorizationSQL(revisionBound bool) string {
 		  AND revision.state = 'ready' AND current_revision_blob.state = 'available'
 		  AND current_revision_blob.purpose IN ('original', 'cache', 'source')
 		  AND store.state IN ('active', 'read_only')
-		  AND ` + access.CurrentAssetSourceVisibilitySQL + revisionConstraint
-}
+		  AND ` + access.CurrentAssetSourceVisibilitySQL
 
 func (catalog *BrowserCatalog) openAuthorized(ctx context.Context, requested ByteRange, original bool,
 	query string, arguments ...any,

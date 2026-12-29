@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -11,7 +10,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"testing/iotest"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
@@ -24,7 +22,6 @@ func TestSourceRoutesEnforceSessionCSRFAndReturnInventory(t *testing.T) {
 	identityService := authenticatedStub(identity.SystemRoleUser)
 	service := &stubSourceService{
 		grants:       []source.Grant{{ID: authTestUUID(9), RootPath: "/Photos", State: "active"}},
-		objects:      []source.Object{{ID: authTestUUID(10), Path: "/Photos/carlina.jxl", MediaType: "image/jxl"}},
 		createResult: source.CreateGrantResult{Created: true, Grant: source.Grant{ID: authTestUUID(9), RootPath: "/Photos"}},
 	}
 	handler := sourceTestHandler(identityService, service)
@@ -72,13 +69,6 @@ func TestSourceRoutesEnforceSessionCSRFAndReturnInventory(t *testing.T) {
 	handler.ServeHTTP(failed, authenticatedRequest(http.MethodGet, "/api/v1/sources/"+authTestUUID(9)+"/failed", "", false))
 	if failed.Code != http.StatusOK || !strings.Contains(failed.Body.String(), `"path":"trip/a.jpg","reason":"broken"`) {
 		t.Fatalf("failed photos status=%d body=%s", failed.Code, failed.Body.String())
-	}
-
-	objects := httptest.NewRecorder()
-	handler.ServeHTTP(objects, authenticatedRequest(http.MethodGet,
-		"/api/v1/sources/"+authTestUUID(9)+"/objects?limit=25", "", false))
-	if objects.Code != http.StatusOK || service.objectLimit != 25 || !strings.Contains(objects.Body.String(), "carlina.jxl") {
-		t.Fatalf("objects status=%d limit=%d body=%s", objects.Code, service.objectLimit, objects.Body.String())
 	}
 }
 
@@ -301,118 +291,6 @@ func TestSourceRoutesClassifyBusyAndRemoteErrors(t *testing.T) {
 	}
 }
 
-func TestSourceOriginalRouteStreamsAuthorizedRangesAndHead(t *testing.T) {
-	t.Parallel()
-	service := &stubSourceService{originalBody: []byte{0xff, 0x0a, 1, 2, 3, 4, 5, 6}}
-	handler := sourceTestHandler(authenticatedStub(identity.SystemRoleUser), service)
-	path := "/api/v1/sources/" + authTestUUID(9) + "/objects/" + authTestUUID(10) + "/original"
-
-	unauthenticated := httptest.NewRecorder()
-	handler.ServeHTTP(unauthenticated, httptest.NewRequest(http.MethodGet, path, nil))
-	if unauthenticated.Code != http.StatusUnauthorized || service.originalCalls != 0 {
-		t.Fatalf("unauthenticated status=%d calls=%d", unauthenticated.Code, service.originalCalls)
-	}
-
-	request := authenticatedRequest(http.MethodGet, path, "", false)
-	request.Header.Set("Range", "bytes=2-4")
-	request.Header.Set("If-Range", `"source-v1"`)
-	partial := httptest.NewRecorder()
-	handler.ServeHTTP(partial, request)
-	if partial.Code != http.StatusPartialContent || !bytes.Equal(partial.Body.Bytes(), service.originalBody[2:5]) ||
-		partial.Header().Get("Content-Range") != "bytes 2-4/8" || partial.Header().Get("Content-Length") != "3" ||
-		partial.Header().Get("ETag") != `"source-v1"` || !strings.HasPrefix(partial.Header().Get("Content-Disposition"), "attachment") ||
-		service.originalRequest.Range != "bytes=2-4" || service.originalRequest.IfRange != `"source-v1"` {
-		t.Fatalf("partial status=%d headers=%v body=%v request=%+v", partial.Code, partial.Header(), partial.Body.Bytes(), service.originalRequest)
-	}
-
-	head := httptest.NewRecorder()
-	handler.ServeHTTP(head, authenticatedRequest(http.MethodHead, path, "", false))
-	if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") != "8" ||
-		service.originalRequest.Method != http.MethodHead {
-		t.Fatalf("HEAD status=%d headers=%v body=%v request=%+v", head.Code, head.Header(), head.Body.Bytes(), service.originalRequest)
-	}
-}
-
-// The file changed while it was sent. The browser has to notice that the download
-// is not complete.
-func TestSourceOriginalThatEndsEarlyIsCutOff(t *testing.T) {
-	t.Parallel()
-	service := &stubSourceService{originalBody: []byte("original"), originalEndsEarly: true}
-	server := httptest.NewServer(sourceTestHandler(authenticatedStub(identity.SystemRoleUser), service))
-	defer server.Close()
-	path := "/api/v1/sources/" + authTestUUID(9) + "/objects/" + authTestUUID(10) + "/original"
-	request, err := http.NewRequest(http.MethodGet, server.URL+path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header = authenticatedRequest(http.MethodGet, path, "", false).Header
-	response, err := server.Client().Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if content, err := io.ReadAll(response.Body); !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("status %d, %q, %v, want an incomplete download", response.StatusCode, content, err)
-	}
-}
-
-func TestSourceOriginalRouteClassifiesRangeAndChangedState(t *testing.T) {
-	t.Parallel()
-	path := "/api/v1/sources/" + authTestUUID(9) + "/objects/" + authTestUUID(10) + "/original"
-	for _, test := range []struct {
-		name       string
-		err        error
-		wantStatus int
-		wantCode   string
-		wantRange  string
-	}{
-		{name: "range", err: source.RangeError{Size: 123}, wantStatus: http.StatusRequestedRangeNotSatisfiable,
-			wantCode: "source_range_unsatisfiable", wantRange: "bytes */123"},
-		{name: "changed", err: source.ErrChanged, wantStatus: http.StatusConflict, wantCode: "source_original_changed"},
-		{name: "hidden", err: source.ErrNotFound, wantStatus: http.StatusNotFound, wantCode: "source_original_not_found"},
-		{name: "too large", err: source.ErrTooLarge, wantStatus: http.StatusRequestEntityTooLarge, wantCode: "source_original_too_large"},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			service := &stubSourceService{originalErr: test.err}
-			response := httptest.NewRecorder()
-			sourceTestHandler(authenticatedStub(identity.SystemRoleUser), service).ServeHTTP(response,
-				authenticatedRequest(http.MethodGet, path, "", false))
-			if response.Code != test.wantStatus || !strings.Contains(response.Body.String(), test.wantCode) ||
-				response.Header().Get("Content-Range") != test.wantRange {
-				t.Fatalf("status=%d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
-			}
-		})
-	}
-}
-
-func TestSourceMaterializationRouteRequiresCSRFAndReturnsState(t *testing.T) {
-	t.Parallel()
-	service := &stubSourceService{
-		materializationResult: source.MaterializationResult{
-			Created: true,
-			Materialization: source.Materialization{
-				ID: authTestUUID(12), SourceObjectID: authTestUUID(10), State: "requested",
-			},
-		},
-	}
-	handler := sourceTestHandler(authenticatedStub(identity.SystemRoleUser), service)
-	path := "/api/v1/sources/" + authTestUUID(9) + "/objects/" + authTestUUID(10) + "/materializations"
-
-	withoutCSRF := httptest.NewRecorder()
-	handler.ServeHTTP(withoutCSRF, authenticatedRequest(http.MethodPost, path, "", false))
-	if withoutCSRF.Code != http.StatusForbidden || service.materializationCalls != 0 {
-		t.Fatalf("without CSRF status=%d calls=%d", withoutCSRF.Code, service.materializationCalls)
-	}
-	created := httptest.NewRecorder()
-	handler.ServeHTTP(created, authenticatedRequest(http.MethodPost, path, "", true))
-	if created.Code != http.StatusAccepted || service.materializationCalls != 1 ||
-		!strings.Contains(created.Body.String(), `"state":"requested"`) {
-		t.Fatalf("create status=%d calls=%d body=%s", created.Code, service.materializationCalls, created.Body.String())
-	}
-}
-
 func TestSourceSelectionRoutesRequireSessionCSRFAndPlumbArguments(t *testing.T) {
 	t.Parallel()
 	sourceID := authTestUUID(21)
@@ -585,8 +463,10 @@ func TestSafeSourceOriginalMediaTypeUsesCanonicalResponseTypes(t *testing.T) {
 func fmtError(target error) error { return errors.Join(errors.New("remote failed"), target) }
 
 type stubSourceService struct {
+	// Methods that a test does not need.
+	source.Service
+
 	grants                     []source.Grant
-	objects                    []source.Object
 	createResult               source.CreateGrantResult
 	localCreateResult          source.CreateBindingResult
 	configuredRoots            []source.LocalRoot
@@ -604,15 +484,7 @@ type stubSourceService struct {
 	revokeCalls                int
 	scanCalls                  int
 	retryCalls                 int
-	objectLimit                int
 	scanErr                    error
-	originalBody               []byte
-	originalEndsEarly          bool
-	originalErr                error
-	originalRequest            source.OriginalRequest
-	originalCalls              int
-	materializationResult      source.MaterializationResult
-	materializationCalls       int
 	selectionState             source.SelectionState
 	selectionErr               error
 	getSelectionCalls          int
@@ -746,42 +618,6 @@ func (service *stubSourceService) ListFailed(context.Context, identity.Session, 
 func (service *stubSourceService) LookNow(context.Context, identity.Session, string) error {
 	service.scanCalls++
 	return service.scanErr
-}
-
-func (service *stubSourceService) ListObjects(_ context.Context, _ identity.Session, _ string, limit int) ([]source.Object, error) {
-	service.objectLimit = limit
-	return service.objects, nil
-}
-
-func (service *stubSourceService) OpenOriginal(_ context.Context, _ identity.Session, _, _ string,
-	request source.OriginalRequest) (source.Original, error) {
-	service.originalCalls++
-	service.originalRequest = request
-	if service.originalErr != nil {
-		return source.Original{}, service.originalErr
-	}
-	content := service.originalBody
-	status := http.StatusOK
-	contentRange := ""
-	if request.Range == "bytes=2-4" {
-		content = service.originalBody[2:5]
-		status = http.StatusPartialContent
-		contentRange = "bytes 2-4/8"
-	}
-	body := io.Reader(bytes.NewReader(content))
-	if service.originalEndsEarly {
-		body = io.MultiReader(bytes.NewReader(content[:len(content)-1]), iotest.ErrReader(source.ErrChanged))
-	}
-	return source.Original{
-		ObjectID: authTestUUID(10), Name: "carlina łąka.jxl", MediaType: "image/jxl", StatusCode: status,
-		ContentLength: int64(len(content)), TotalLength: int64(len(service.originalBody)), ContentRange: contentRange,
-		ETag: `"source-v1"`, Body: io.NopCloser(body),
-	}, nil
-}
-
-func (service *stubSourceService) RequestMaterialization(context.Context, identity.Session, string, string) (source.MaterializationResult, error) {
-	service.materializationCalls++
-	return service.materializationResult, nil
 }
 
 func sourceTestHandler(identityService identity.Service, sourceService source.Service) http.Handler {

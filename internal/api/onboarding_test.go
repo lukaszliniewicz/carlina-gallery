@@ -172,139 +172,13 @@ func TestInitialLibraryOnboardingRouteReportsMissingServiceAsUnavailable(t *test
 	}
 }
 
-func TestInitialOnboardingStatusRouteReturnsOnlyClosedProgressFlags(t *testing.T) {
-	t.Parallel()
-	service := &stubOnboardingService{status: identity.InitialOnboardingStatus{AIActive: true}}
-	handler := onboardingTestHandler(authenticatedStub(identity.SystemRoleAdmin), service)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/v1/onboarding/status", "", false))
-	if response.Code != http.StatusOK || service.statusCalls != 1 || service.session.ID != authTestUUID(1) {
-		t.Fatalf("status=%d calls=%d session=%+v body=%s", response.Code, service.statusCalls, service.session, response.Body.String())
-	}
-	if response.Header().Get("Cache-Control") != "no-store" || !strings.Contains(response.Body.String(), `"ai_active":true`) ||
-		!strings.Contains(response.Body.String(), `"ai_skipped":false`) || strings.Contains(response.Body.String(), "revision") ||
-		strings.Contains(response.Body.String(), "credential") {
-		t.Fatalf("headers=%q body=%s", response.Header().Get("Cache-Control"), response.Body.String())
-	}
-}
-
-func TestInitialOnboardingStatusRouteRequiresCurrentAdministrator(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name       string
-		identity   *stubIdentityService
-		wantStatus int
-	}{
-		{name: "expired", identity: &stubIdentityService{resolveErr: identity.ErrUnauthenticated}, wantStatus: http.StatusUnauthorized},
-		{name: "non-admin", identity: authenticatedStub(identity.SystemRoleUser), wantStatus: http.StatusForbidden},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			service := &stubOnboardingService{}
-			response := httptest.NewRecorder()
-			onboardingTestHandler(test.identity, service).ServeHTTP(response,
-				authenticatedRequest(http.MethodGet, "/api/v1/onboarding/status", "", false))
-			if response.Code != test.wantStatus || service.statusCalls != 0 {
-				t.Fatalf("status=%d calls=%d body=%s", response.Code, service.statusCalls, response.Body.String())
-			}
-		})
-	}
-}
-
-func TestInitialOnboardingAISkipRouteIsExactAndCSRFProtected(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name        string
-		identity    *stubIdentityService
-		body        string
-		csrf        bool
-		contentType string
-		wantStatus  int
-	}{
-		{name: "accepted", identity: authenticatedStub(identity.SystemRoleAdmin), body: `{}`, csrf: true, wantStatus: http.StatusOK},
-		{name: "rejected missing csrf", identity: authenticatedStub(identity.SystemRoleAdmin), body: `{}`, wantStatus: http.StatusForbidden},
-		{name: "rejected non-admin", identity: authenticatedStub(identity.SystemRoleUser), body: `{}`, csrf: true, wantStatus: http.StatusForbidden},
-		{name: "rejected null", identity: authenticatedStub(identity.SystemRoleAdmin), body: `null`, csrf: true, wantStatus: http.StatusBadRequest},
-		{name: "rejected field", identity: authenticatedStub(identity.SystemRoleAdmin), body: `{"skipped":true}`, csrf: true, wantStatus: http.StatusBadRequest},
-		{name: "rejected trailing", identity: authenticatedStub(identity.SystemRoleAdmin), body: `{} trailing`, csrf: true, wantStatus: http.StatusBadRequest},
-		{name: "rejected media type", identity: authenticatedStub(identity.SystemRoleAdmin), body: `{}`, csrf: true, contentType: "text/plain", wantStatus: http.StatusUnsupportedMediaType},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			service := &stubOnboardingService{status: identity.InitialOnboardingStatus{AISkipped: true}}
-			request := authenticatedRequest(http.MethodPost, "/api/v1/onboarding/ai/skip", test.body, test.csrf)
-			if test.contentType != "" {
-				request.Header.Set("Content-Type", test.contentType)
-			}
-			response := httptest.NewRecorder()
-			onboardingTestHandler(test.identity, service).ServeHTTP(response, request)
-			if response.Code != test.wantStatus {
-				t.Fatalf("status=%d want=%d body=%s", response.Code, test.wantStatus, response.Body.String())
-			}
-			if (test.wantStatus == http.StatusOK) != (service.skipCalls == 1) {
-				t.Fatalf("skip calls=%d for status=%d", service.skipCalls, response.Code)
-			}
-			if test.wantStatus == http.StatusOK && (!strings.Contains(response.Body.String(), `"ai_skipped":true`) || service.requestID == "") {
-				t.Fatalf("body=%s requestID=%q", response.Body.String(), service.requestID)
-			}
-		})
-	}
-}
-
-func TestInitialOnboardingProgressRoutesMapDomainFailuresAndMissingService(t *testing.T) {
-	t.Parallel()
-	for _, route := range []struct {
-		name   string
-		method string
-		path   string
-		body   string
-		csrf   bool
-	}{
-		{name: "status", method: http.MethodGet, path: "/api/v1/onboarding/status"},
-		{name: "skip", method: http.MethodPost, path: "/api/v1/onboarding/ai/skip", body: `{}`, csrf: true},
-	} {
-		route := route
-		t.Run(route.name, func(t *testing.T) {
-			for _, test := range []struct {
-				name       string
-				err        error
-				wantStatus int
-			}{
-				{name: "unauthenticated", err: identity.ErrUnauthenticated, wantStatus: http.StatusUnauthorized},
-				{name: "forbidden", err: identity.ErrForbidden, wantStatus: http.StatusForbidden},
-				{name: "conflict", err: identity.ErrConflict, wantStatus: http.StatusConflict},
-				{name: "unavailable", err: identity.ErrOnboardingUnavailable, wantStatus: http.StatusServiceUnavailable},
-			} {
-				test := test
-				t.Run(test.name, func(t *testing.T) {
-					response := httptest.NewRecorder()
-					onboardingTestHandler(authenticatedStub(identity.SystemRoleAdmin), &stubOnboardingService{err: test.err}).ServeHTTP(response,
-						authenticatedRequest(route.method, route.path, route.body, route.csrf))
-					if response.Code != test.wantStatus || response.Header().Get("Cache-Control") != "no-store" {
-						t.Fatalf("status=%d cache=%q body=%s", response.Code, response.Header().Get("Cache-Control"), response.Body.String())
-					}
-				})
-			}
-			response := httptest.NewRecorder()
-			onboardingTestHandler(authenticatedStub(identity.SystemRoleAdmin), nil).ServeHTTP(response,
-				authenticatedRequest(route.method, route.path, route.body, route.csrf))
-			if response.Code != http.StatusServiceUnavailable {
-				t.Fatalf("missing service status=%d body=%s", response.Code, response.Body.String())
-			}
-		})
-	}
-}
-
 type stubOnboardingService struct {
-	result      identity.OnboardingLibraryResult
-	status      identity.InitialOnboardingStatus
-	err         error
-	calls       int
-	statusCalls int
-	skipCalls   int
-	session     identity.Session
-	input       identity.CreateInitialLibraryInput
-	requestID   string
+	result    identity.OnboardingLibraryResult
+	err       error
+	calls     int
+	session   identity.Session
+	input     identity.CreateInitialLibraryInput
+	requestID string
 }
 
 func (service *stubOnboardingService) CreateInitialLibrary(_ context.Context, session identity.Session,
@@ -315,19 +189,6 @@ func (service *stubOnboardingService) CreateInitialLibrary(_ context.Context, se
 	service.input = input
 	service.requestID = requestID
 	return service.result, service.err
-}
-
-func (service *stubOnboardingService) InitialOnboardingStatus(_ context.Context, session identity.Session) (identity.InitialOnboardingStatus, error) {
-	service.statusCalls++
-	service.session = session
-	return service.status, service.err
-}
-
-func (service *stubOnboardingService) SkipInitialLibraryAI(_ context.Context, session identity.Session, requestID string) (identity.InitialOnboardingStatus, error) {
-	service.skipCalls++
-	service.session = session
-	service.requestID = requestID
-	return service.status, service.err
 }
 
 func onboardingTestHandler(identityService identity.Service, onboarding identity.OnboardingService) http.Handler {
