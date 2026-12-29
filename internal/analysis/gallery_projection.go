@@ -139,6 +139,19 @@ func buildGalleryProjection(heads []galleryComponentHead, review Review) (galler
 // loadGalleryProjection puts together what an AI service said about this version
 // of the file and what people changed for the photo.
 func loadGalleryProjection(ctx context.Context, tx pgx.Tx, library string, target ReviewTarget) (galleryProjection, Review, error) {
+	heads, e := loadGalleryHeads(ctx, tx, library, target)
+	if e != nil {
+		return galleryProjection{}, Review{}, e
+	}
+	review, e := readReview(ctx, tx, target)
+	if e != nil {
+		return galleryProjection{}, Review{}, e
+	}
+	projection, e := buildGalleryProjection(heads, review)
+	return projection, review, e
+}
+
+func loadGalleryHeads(ctx context.Context, tx pgx.Tx, library string, target ReviewTarget) ([]galleryComponentHead, error) {
 	rows, e := tx.Query(ctx, `SELECT h.component,h.generation,c.result,r.manifest,r.run_id::text,r.definition->>'model',CASE WHEN d.run_id IS NULL THEN 'passive' ELSE 'direct' END,s.created_at,r.taxonomy_version_id::text,g.picture
  FROM carlina.analysis_asset_component_heads h
  JOIN carlina.analysis_component_results c ON c.item_id=h.item_id AND c.component=h.component
@@ -148,7 +161,7 @@ func loadGalleryProjection(ctx context.Context, tx pgx.Tx, library string, targe
  LEFT JOIN carlina.analysis_direct_bindings d ON d.run_id=r.run_id
  WHERE h.asset_id=$1::uuid AND h.revision_id=$2::uuid AND h.library_id=$3::uuid ORDER BY h.component`, target.AssetID, target.RevisionID, library)
 	if e != nil {
-		return galleryProjection{}, Review{}, safeDB(e)
+		return nil, safeDB(e)
 	}
 	heads := []galleryComponentHead{}
 	for rows.Next() {
@@ -156,25 +169,17 @@ func loadGalleryProjection(ctx context.Context, tx pgx.Tx, library string, targe
 		var result, manifest []byte
 		if e = rows.Scan(&h.Component, &h.Generation, &result, &manifest, &h.Origin.RunID, &h.Origin.Model, &h.Origin.Executor, &h.Origin.PublishedAt, &h.Origin.TaxonomyVersionID, &h.Origin.Picture); e != nil {
 			rows.Close()
-			return galleryProjection{}, Review{}, safeDB(e)
+			return nil, safeDB(e)
 		}
 		if DecodeStrict(result, &h.Result) != nil || DecodeStrict(manifest, &h.Manifest) != nil {
 			rows.Close()
-			return galleryProjection{}, Review{}, ErrConflict
+			return nil, ErrConflict
 		}
 		heads = append(heads, h)
 	}
 	e = rows.Err()
 	rows.Close()
-	if e != nil {
-		return galleryProjection{}, Review{}, safeDB(e)
-	}
-	review, e := readReview(ctx, tx, target)
-	if e != nil {
-		return galleryProjection{}, Review{}, e
-	}
-	projection, e := buildGalleryProjection(heads, review)
-	return projection, review, e
+	return heads, safeDB(e)
 }
 
 // refreshGalleryProjection runs only inside the producer's transaction after
@@ -217,22 +222,23 @@ func (r *Repository) AssetAnalysis(ctx context.Context, actor HumanActor, target
 	if e != nil {
 		return out, e
 	}
-	var components, provenance []byte
-	var current bool
-	e = tx.QueryRow(ctx, `SELECT generation,components,provenance,carlina.analysis_projection_current(p) FROM carlina.asset_analysis_projections p WHERE asset_id=$1::uuid AND revision_id=$2::uuid AND library_id=$3::uuid`, target.AssetID, target.RevisionID, library).Scan(&out.Generation, &components, &provenance, &current)
+	e = tx.QueryRow(ctx, `SELECT generation FROM carlina.asset_analysis_projections WHERE asset_id=$1::uuid AND revision_id=$2::uuid AND library_id=$3::uuid`, target.AssetID, target.RevisionID, library).Scan(&out.Generation)
 	if e != nil && !errors.Is(e, pgx.ErrNoRows) {
 		return out, safeDB(e)
 	}
-	if !current {
-		// The file has changed since the last change by an AI service or a person.
-		projection, _, e := loadGalleryProjection(ctx, tx, library, target)
-		if e != nil {
-			return out, e
-		}
-		out.Components, out.Provenance = projection.Components, projection.Provenance
-	} else if int64(len(components)) > MaxRequestBytes || len(provenance) > 16384 || DecodeStrict(components, &out.Components) != nil || DecodeStrict(provenance, &out.Provenance) != nil || len(out.Components) > 4 || len(out.Provenance) > 4 {
-		return out, ErrConflict
+	heads, e := loadGalleryHeads(ctx, tx, library, target)
+	if e != nil {
+		return out, e
 	}
+	projection, e := buildGalleryProjection(heads, Review{})
+	if e != nil {
+		return out, e
+	}
+	out.Provenance = projection.Provenance
+	if e = addQueueResults(ctx, tx, target, projection.Components, out.Provenance); e != nil {
+		return out, e
+	}
+	out.Components = ApplyReview(Manifest{}, projection.Components, out.Review, nil)
 	e = tx.QueryRow(ctx, `SELECT role IN ('owner','manager','contributor') FROM carlina.library_memberships WHERE user_id=$1::uuid AND library_id=$2::uuid AND state='active'`, actor.UserID, library).Scan(&out.CanReview)
 	if e != nil {
 		return out, safeDB(e)

@@ -365,6 +365,20 @@ func (search *search) at(ctx context.Context, condition string, values ...any) (
 		search.argument(libraries), search.argument(places))), nil
 }
 
+// What a model has seen in a photo, and the text of that without what people have
+// corrected. Their own words are in the review.
+const (
+	seenSQL = `photo_descriptions AS seen
+		LEFT JOIN carlina.analysis_review_states AS state ON state.asset_id = seen.asset_id
+		LEFT JOIN carlina.analysis_review_revisions AS entry ON entry.review_revision_id = state.head_id`
+	correctedSQL = `CASE
+		WHEN jsonb_typeof(entry.snapshot -> CASE seen.detail WHEN 'landmarks' THEN 'landmark_override' ELSE seen.detail || '_override' END) <> 'null' THEN ''
+		WHEN seen.detail = 'landmarks' THEN (
+			SELECT string_agg(name, ' ') FROM string_to_table(seen.text, E'\n') AS name
+			WHERE (lower(entry.snapshot ->> 'blocked_landmark_names')::jsonb ? lower(name)) IS NOT TRUE)
+		ELSE seen.text END`
+)
+
 // words looks into the name of the file, into descriptions, and into the names of
 // tags, places, countries, folders, albums and cameras. Months, seasons and years
 // have to be written out. The names of people are left out, because somebody may
@@ -413,8 +427,8 @@ func (search *search) words(ctx context.Context, text string) (string, error) {
 		}
 		parts[index] = "(" + strings.Join([]string{
 			nameKey + " LIKE " + pattern,
-			exists("asset_analysis_projections AS seen", "seen.asset_id = photo.asset_id AND seen.revision_id = photo.revision_id AND lower(seen.search_text) LIKE "+pattern+
-				" AND carlina.analysis_projection_current(seen)"),
+			exists(seenSQL, "seen.asset_id = photo.asset_id AND seen.revision_id = photo.revision_id AND seen.shown"+
+				" AND carlina.searchable(seen.text) LIKE "+pattern+" AND carlina.searchable("+correctedSQL+") LIKE "+pattern),
 			exists("analysis_review_states AS review", "review.asset_id = photo.asset_id AND lower(review.search_text) LIKE "+pattern),
 			search.tagged(tags, ""), at, search.takenWith(models, makers),
 			"photo.folder_id = ANY(" + search.argument(keys["folder"]) + "::uuid[])",

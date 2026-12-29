@@ -175,9 +175,9 @@ func refreshMovedTags(ctx context.Context, tx pgx.Tx, libraryID string) error {
 	rows, err := tx.Query(ctx, `
 		SELECT asset.asset_id::text
 		FROM carlina.assets AS asset
-		JOIN carlina.asset_analysis_projections AS seen
-		  ON seen.asset_id = asset.asset_id AND seen.revision_id = asset.current_revision_id
-		WHERE asset.library_id = $1::uuid AND cardinality(seen.model_tag_node_ids) > 0`, libraryID)
+		JOIN carlina.photo_descriptions AS seen
+		  ON seen.asset_id = asset.asset_id AND seen.revision_id = asset.current_revision_id AND seen.detail = 'tags' AND seen.shown
+		WHERE asset.library_id = $1::uuid AND cardinality(seen.tag_ids) > 0`, libraryID)
 	if err != nil {
 		return fmt.Errorf("find photos of moved tags: %w", err)
 	}

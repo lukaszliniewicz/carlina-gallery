@@ -193,8 +193,8 @@ func (f *fixture) differentPhotos() (ids []string, tag map[string]string) {
 		tag[label] = f.query(`SELECT node_id::text FROM carlina.active_tags WHERE label = $1`, label)
 	}
 	testsupport.Exec(f, f.pool, `
-		INSERT INTO carlina.asset_analysis_projections (asset_id, revision_id, library_id, generation, component_generations, review_generation, components, model_tag_node_ids, provenance, search_text)
-		SELECT asset_id, current_revision_id, library_id, 1, '{}', 0, '{}', ARRAY(SELECT node_id FROM carlina.active_tags WHERE label IN ('Sea', 'Dog') ORDER BY node_id), '{}', ''
+		INSERT INTO carlina.photo_descriptions (asset_id, revision_id, detail, shown, model, tag_ids)
+		SELECT asset_id, current_revision_id, 'tags', TRUE, 'example', ARRAY(SELECT node_id FROM carlina.active_tags WHERE label IN ('Sea', 'Dog'))
 		FROM carlina.assets WHERE asset_id = ANY($1::uuid[])`, []string{ids[1], ids[3]})
 	testsupport.Exec(f, f.pool, `
 		INSERT INTO carlina.photo_tags (asset_id, tag_id, origin) SELECT asset_id, tag_id, origin FROM carlina.photo_tags_now
