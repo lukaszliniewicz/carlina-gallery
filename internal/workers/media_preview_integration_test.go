@@ -569,6 +569,39 @@ func TestNewPhotoWaitsOutAnOutage(t *testing.T) {
 	}
 }
 
+// The worker of a new photo is gone, and another one has so much to do that it does not
+// begin again for hours.
+func TestAPhotoIsTakenOverWhileOthersAreRead(t *testing.T) {
+	f := newPreviewFixture(t)
+	abandoned := f.upload(t)
+	if _, found, err := f.queue.ClaimKind(t.Context(), "media", mediaInspectionJobKind, "gone"); err != nil || !found {
+		t.Fatalf("claimed %t, %v", found, err)
+	}
+	f.upload(t)
+	f.worker.recoverEvery = 0
+	readable := f.worker.inspector
+	f.worker.inspector = inspectorFunc(func(ctx context.Context, source media.InspectionSource) (media.Inspection, error) {
+		if _, err := f.pool.Exec(ctx, `UPDATE carlina.jobs SET lease_expires_at = now() - interval '1 second' WHERE state = 'running' AND lease_owner = 'gone'`); err != nil {
+			return media.Inspection{}, err
+		}
+		return readable.Inspect(ctx, source)
+	})
+	if summary, err := f.worker.RunOnce(t.Context(), 100); err != nil || summary.Succeeded == 0 {
+		t.Fatalf("worker = %+v, %v", summary, err)
+	}
+	var state string
+	if err := f.pool.QueryRow(t.Context(), `
+		SELECT state FROM carlina.jobs WHERE kind = 'media.inspect' AND payload ->> 'revision_id' = $1`, abandoned.RevisionID).Scan(&state); err != nil || state == "running" {
+		t.Errorf("the job of the photo is %s, %v", state, err)
+	}
+}
+
+type inspectorFunc func(context.Context, media.InspectionSource) (media.Inspection, error)
+
+func (inspect inspectorFunc) Inspect(ctx context.Context, source media.InspectionSource) (media.Inspection, error) {
+	return inspect(ctx, source)
+}
+
 func TestStoppedWorkersDoNotUseUpTheAttemptsOfANewPhoto(t *testing.T) {
 	f := newPreviewFixture(t)
 	f.upload(t)
