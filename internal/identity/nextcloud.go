@@ -1068,6 +1068,20 @@ func (repository *Repository) LoadRetiredNextcloudCredentials(ctx context.Contex
 	return credentials, nil
 }
 
+// HasRetiredNextcloudCredentials says whether Nextcloud still knows old passwords of an
+// account, also those that wait for the next attempt to delete them.
+func (repository *Repository) HasRetiredNextcloudCredentials(ctx context.Context, connectorID string) (left bool, err error) {
+	if !uuidPattern.MatchString(connectorID) {
+		return false, ErrInvalidInput
+	}
+	if err := repository.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT FROM carlina.connector_credentials
+			WHERE connector_account_id = $1::uuid AND secret_kind = 'app_password' AND state = 'superseded')`, connectorID).Scan(&left); err != nil {
+		return false, fmt.Errorf("look for old Nextcloud passwords: %w", err)
+	}
+	return left, nil
+}
+
 // nextDeletionSQL is when to ask a server again to delete an app password, after
 // a number of attempts that failed.
 const nextDeletionSQL = `clock_timestamp() + (ARRAY['1 minute', '5 minutes', '15 minutes', '1 hour', '6 hours', '1 day']::interval[])[LEAST(%s, 6)]`
