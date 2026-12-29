@@ -22,7 +22,7 @@ const sources = [
 
 async function show(current: Record<string, unknown>, routes: Record<string, unknown> = {}) {
   const server = fakeServer({ [`GET ${path}`]: { enabled: true, paused: false, models: [local], ...current }, 'GET /api/v1/sources': { sources }, ...routes });
-  render(LibrarySearchSettings, { auth: session(), membership: library, describing: [], onasking: () => {} });
+  render(LibrarySearchSettings, { auth: session(), membership: library, describing: [], onasking: () => {}, onallowed: async () => {} });
   await waitFor(() => expect(server.calls(`GET ${path}`)).toHaveLength(1));
   return { server, user: userEvent.setup() };
 }
@@ -77,6 +77,15 @@ describe('search settings of a library', () => {
     await waitFor(() => expect(within(form).getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true));
     expect(server.calls(`PUT ${path}/models/${google.space_id}`)[0].body).toEqual({ uploaded: true, source_ids: [uuid(11)] });
     expect(uploaded.checked).toBe(true);
+  });
+
+  it('saves one consent after the other', async () => {
+    const other = { ...google, space_id: uuid(3), provider: 'other', name: 'Another model' };
+    const { user, server } = await show({ models: [google, other] }, { [`PUT ${path}/models/${google.space_id}`]: () => new Promise(() => {}) });
+    const [first, second] = await screen.findAllByRole<HTMLFieldSetElement>('group', { name: /Which photos may/ });
+    await user.click(within(first).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect([first.disabled, second.disabled]).toEqual([true, true]));
+    expect(server.calls(`PUT ${path}/models/${google.space_id}`)).toHaveLength(1);
   });
 
   it('asks about the next model while the present one still answers', async () => {

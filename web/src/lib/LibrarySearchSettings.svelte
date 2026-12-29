@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import type { AuthenticatedSession, Membership } from './auth';
   import { LiveSetting } from './live-setting.svelte';
-  import type { Approval } from './settings/approvals';
+  import type { Approval, Outsider } from './settings/approvals';
   import Approvals from './settings/Approvals.svelte';
   import { t } from './text';
 
@@ -23,13 +23,15 @@
   /** The first model answers searches. A second one is going to replace it. */
   type Status = { enabled: boolean; paused: boolean; models: Model[] };
 
-  let { auth, membership, describing, onasking }: {
+  let { auth, membership, describing, onasking, onallowed }: {
     auth: AuthenticatedSession;
     membership: Membership;
-    /** The keys of providers that also describe photos. The consent is for both. */
-    describing: string[];
+    /** Providers that also describe photos. The consent is for both, but only one of the two can be out of date. */
+    describing: Outsider[];
     /** Hears about which providers this part asks. */
     onasking: (providers: string[]) => void;
+    /** A consent has changed. This part waits until `describing` has it. */
+    onallowed: () => Promise<void> | undefined;
   } = $props();
 
   let enabled = $state(false);
@@ -52,6 +54,12 @@
       body,
       texts: { search_settings_forbidden: t.searchSettings.forbidden, search_model_changed: t.searchSettings.modelChanged }
     });
+
+  async function allow({ space_id }: Model, allowed: unknown) {
+    const saved = await change('PUT', `/models/${space_id}`, t.searchSettings.problem, allowed);
+    if (saved) await onallowed();
+    return saved;
+  }
 </script>
 
 <article class="settings-card settings-form" aria-labelledby={`${id}-title`}>
@@ -104,11 +112,13 @@
     </fieldset>
 
     {#each outside as entry (entry.space_id)}
+      {@const both = describing.find(({ provider }) => provider === entry.provider)}
       <Approvals
         title={entry === model ? t.searchSettings.which(entry.name) : t.searchSettings.whichNext(entry.name)}
-        help={describing.includes(entry.provider) ? t.searchSettings.whichHelpBoth : t.searchSettings.whichHelp}
-        approvals={entry.approvals}
-        onsave={(allowed) => change('PUT', `/models/${entry.space_id}`, t.searchSettings.problem, allowed)}
+        help={both ? t.searchSettings.whichHelpBoth : t.searchSettings.whichHelp}
+        approvals={both?.approvals ?? entry.approvals}
+        busy={setting.busy}
+        onsave={(allowed) => allow(entry, allowed)}
       />
     {/each}
   {/if}

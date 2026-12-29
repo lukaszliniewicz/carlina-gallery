@@ -67,6 +67,38 @@ describe('what a library lets providers have', () => {
     expect(screen.getAllByRole('group', { name: 'Which photos may Google Cloud have?' })).toHaveLength(1);
   });
 
+  it('lets somebody confirm what is only out of date for descriptions', async () => {
+    const [uploaded] = allowed(google).approvals;
+    const path = `PUT ${search}/models/${uuid(2)}`;
+    const model = { space_id: uuid(2), provider: 'google', name: 'Google Cloud', external: true, works: true, ready: 0, waiting: 0, failed: 0, approvals: [uploaded] };
+    const { server, user } = show([{ ...google, approvals: [{ ...uploaded, allowed: false, outdated: true }] }], true, {
+      [`GET ${search}`]: { enabled: true, paused: false, models: [model] }, [path]: { enabled: true, paused: false, models: [model] }
+    });
+    expect(await screen.findByText(/Confirm it again/)).toBeTruthy();
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+    expect(save.disabled).toBe(false);
+    server.on(`GET ${consents}`, { providers: [{ ...google, approvals: [uploaded] }] });
+    await user.click(save);
+    await waitFor(() => expect(screen.queryByText(/Confirm it again/)).toBeNull());
+    expect(server.calls(path)[0].body).toEqual({ uploaded: true, source_ids: [] });
+    expect(save.disabled).toBe(true);
+  });
+
+  it('keeps what was saved when an older answer comes late', async () => {
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    // With search, the page asks twice.
+    const answers = [promise, { providers: [google, rented] }];
+    const { user, server } = show([], true, { [`GET ${consents}`]: () => answers.shift(), [`PUT ${consents}/rented`]: { providers: [google, allowed(rented)] } });
+    const form = within(await screen.findByRole('group', { name: 'Which photos may Rented model have?' }));
+    await user.click(form.getByRole('checkbox', { name: 'Uploaded photos' }));
+    await user.click(form.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(form.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true));
+    expect(server.calls(`GET ${consents}`)).toHaveLength(2);
+    resolve({ providers: [google, rented] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(form.getByRole<HTMLInputElement>('checkbox', { name: 'Uploaded photos' }).checked).toBe(true);
+  });
+
   it('lets the owner choose another name', async () => {
     const address = `PUT /api/v1/libraries/${library.library_id}/name`;
     const server = fakeServer({
