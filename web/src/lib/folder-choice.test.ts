@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { choiceFrom, choose, comesIn, everything, isMixed, isSame, rulesFrom, takesAway, type Choice } from './folder-choice';
+import { choiceFrom, choose, comesIn, everything, hasName, isMixed, isSame, leaveOut, rulesFrom, takesAway, type Choice } from './folder-choice';
 import type { SourceSelectionRule } from './sources';
 
 const rule = (action: 'include' | 'exclude', pattern: string): SourceSelectionRule => ({ action, matcher: 'prefix', pattern });
-const nothing: Choice = { all: false, folders: new Map() };
+const nothing: Choice = { ...everything, all: false };
+const regex = (pattern: string, action: 'include' | 'exclude' = 'exclude'): SourceSelectionRule => ({ action, matcher: 'regex', pattern });
 
 describe('the choice of folders', () => {
   it('goes by the nearest folder that is named', () => {
@@ -32,7 +33,6 @@ describe('the choice of folders', () => {
   it('writes rules in which the last one that fits decides', () => {
     const choice = choose(choose(choose(nothing, '/Family/Private', false), '/Family', true), '/Family/Private', false);
     expect(rulesFrom(choice)).toEqual({
-      name: 'Folders',
       default_action: 'exclude',
       case_mode: 'sensitive',
       rules: [rule('include', '/Family'), rule('exclude', '/Family/Private')]
@@ -45,7 +45,7 @@ describe('the choice of folders', () => {
     expect(rulesFrom(read('exclude', rule('exclude', '/a/b'), rule('include', '/a'))).rules).toEqual([rule('include', '/a')]);
     expect(rulesFrom(read('exclude', rule('include', '/a'), rule('exclude', '/a/b'))).rules).toEqual([rule('include', '/a'), rule('exclude', '/a/b')]);
     expect(rulesFrom(read('exclude', rule('include', '/'), rule('exclude', '/a')))).toMatchObject({ default_action: 'include', rules: [rule('exclude', '/a')] });
-    expect(isSame(read('include', rule('include', '/a')), everything)).toBe(true);
+    expect(isSame({ default_action: 'include', case_mode: 'sensitive', rules: [rule('include', '/a')] }, rulesFrom(everything))).toBe(true);
   });
 
   it('knows whether photos leave', () => {
@@ -57,7 +57,28 @@ describe('the choice of folders', () => {
     expect(takesAway(everything, choose(nothing, '/a', true))).toBe(true);
   });
 
+  it('leaves out what has a name, wherever it is', () => {
+    const choice = leaveOut(leaveOut(choose(everything, '/Work', false), ' Camera (1) '), '*_cover.jpg');
+    expect(choice.names).toEqual(['Camera (1)', '*_cover.jpg']);
+    expect(leaveOut(choice, 'camera (1)')).toBe(choice);
+    expect(leaveOut(choice, ' ')).toBe(choice);
+    const { rules } = rulesFrom(choice);
+    expect(rules).toEqual([rule('exclude', '/Work'), regex('(?i).*/Camera \\(1\\)(/.*)?'), regex('(?i).*/[^/]*_cover\\.jpg(/.*)?')]);
+    expect(choiceFrom({ default_action: 'include', case_mode: 'sensitive', rules })).toEqual(choice);
+
+    expect(hasName(choice, '/2024/CAMERA (1)')).toBe(true);
+    expect(hasName(choice, '/Camera (1)/2024')).toBe(true);
+    expect(hasName(choice, '/Camera (12)')).toBe(false);
+    expect(hasName(choice, '/2024/my_cover.jpg')).toBe(true);
+    expect(takesAway(choose(everything, '/Work', false), choice)).toBe(true);
+    expect(takesAway(choice, choose(everything, '/Work', false))).toBe(false);
+    // A tick on another folder does not change them.
+    expect(choose(choice, '', true).names).toEqual(choice.names);
+  });
+
   it('leaves rules alone that say more than ticks can', () => {
+    const others = [[regex('.*\\.png')], [regex('(?i).*/a(/.*)?', 'include')], [regex('(?i).*/a+(/.*)?')], [regex('(?i).*/a(/.*)?'), rule('include', '/a')]];
+    for (const rules of others) expect(choiceFrom({ default_action: 'include', case_mode: 'sensitive', rules })).toBeNull();
     expect(choiceFrom({ default_action: 'include', case_mode: 'sensitive', rules: [{ action: 'exclude', matcher: 'glob', pattern: '**/*.tmp' }] })).toBeNull();
     expect(choiceFrom({ default_action: 'include', case_mode: 'folded', rules: [rule('exclude', '/work')] })).toBeNull();
     expect(choiceFrom({ default_action: 'include', case_mode: 'folded', rules: [] })).toEqual(everything);

@@ -2,7 +2,7 @@
 <script lang="ts">
   import { SvelteMap } from 'svelte/reactivity';
   import { APIError } from './auth';
-  import { choose, comesIn, isMixed, type Choice } from './folder-choice';
+  import { choose, comesIn, hasName, isMixed, type Choice } from './folder-choice';
   import { listFolders, type FolderList, type FolderOrigin } from './sources';
   import { t } from './text';
   import Icon from './ui/Icon.svelte';
@@ -14,7 +14,7 @@
     name: string;
     csrfToken: string;
     choice: Choice;
-    /** Folders that are out here cannot be ticked. */
+    /** Folders that are out here cannot be ticked. Those that stay out by their name cannot either. */
     within?: Choice;
     disabled?: boolean;
   } = $props();
@@ -48,7 +48,7 @@
 
 {#snippet folder(path: string, label: string)}
   {@const rule = inRules(path)}
-  {@const possible = !within || comesIn(within, rule) || isMixed(within, rule)}
+  {@const possible = !hasName(choice, rule) && (!within || (!hasName(within, rule) && (comesIn(within, rule) || isMixed(within, rule))))}
   {@const inside = opened.get(path)}
   <div class="folder">
     {#if path === root}<span class="top"></span>{:else}

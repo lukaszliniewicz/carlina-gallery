@@ -206,14 +206,10 @@ export type SourceSelectionEvaluation = {
   hidden: number;
   reactivated: number;
   evaluated: number;
-  truncated: boolean;
 };
 
-export type SourceSelectionInventorySample = {
-  source_object_id?: string;
-  decision: SourceSelectionDecision;
-  previous_action?: SourceSelectionAction;
-};
+/** A file for which other rules would decide differently. `photo` is there if it has been imported. */
+export type SourceSelectionExample = { photo?: string; path: string };
 
 export type SourceSelectionPreviewInput =
   | { definition: SourceSelectionDefinition; policy_id?: never; samples: string[] }
@@ -224,9 +220,9 @@ export type SourceSelectionPreview = {
   definition: SourceSelectionDefinition;
   digest: string;
   caller_decisions: SourceSelectionDecision[];
-  inventory_samples: SourceSelectionInventorySample[];
   evaluation: SourceSelectionEvaluation;
-  inventory_total?: number;
+  leaving: SourceSelectionExample[];
+  coming: SourceSelectionExample[];
 };
 
 export type SourceSelectionActivationResult = {

@@ -536,19 +536,58 @@ export const pl: Text = {
     more: 'Pokaż więcej folderów',
     tooMany: 'Jest w nim zbyt wiele folderów, aby je wymienić.',
     unreachable: 'Foldery są w tej chwili nieosiągalne.',
-    byHand: 'Jakiś program ustawił tu dokładniejsze reguły, niż da się zaznaczyć, na przykład dla nazw plików. Obowiązują, dopóki sam wybór folderów ich nie zastąpi.',
-    instead: 'Wybierz zamiast tego foldery',
+    byHand: 'Reguły w części „Zaawansowane” mówią więcej, niż da się pokazać zaznaczeniem folderów.',
+    instead: 'Zacznij od nowa z zaznaczaniem',
+    names: {
+      label: 'Pomiń według nazwy',
+      help: 'Foldery i pliki o tej nazwie nie trafią do galerii, gdziekolwiek leżą. * oznacza cokolwiek, na przykład *_cover.jpg',
+      add: 'Pomiń',
+      remove: (name) => `Nie pomijaj już: ${name}`,
+      slash: 'Wpisz samą nazwę, bez ukośnika.',
+      addFirst: 'Najpierw naciśnij „Pomiń” albo wyczyść to pole.'
+    },
     leaveTitle: 'Usunąć zdjęcia z galerii?',
     leave: (photos) =>
-      `Z galerii znikną, u wszystkich: ${photos === null ? 'zdjęcia z niezaznaczonych folderów' : count(photos)}. Pliki pozostaną bez zmian. Gdy znów wybierzesz ten folder, zdjęcia wrócą ze swoimi tagami i albumami.`,
+      `Z galerii znikną, u wszystkich: ${count(photos)}. Pliki pozostaną bez zmian. Gdy znów je dopuścisz, wrócą ze swoimi tagami i albumami.`,
+    examples: 'Niektóre z tych zdjęć',
     takeOut: 'Usuń z galerii',
     working: 'Galeria przegląda zdjęcia. Dopóki nie skończy, wszystko pozostaje bez zmian.',
     stop: 'Przerwij',
     stopped: 'Niczego nie zmieniono.',
     failed: 'Ostatnia zmiana się nie powiodła, więc wszystko jest tak jak było. Zapisz ją ponownie.',
     saved: 'Foldery są zapisane.',
-    tooManyFolders: 'To zbyt wiele pojedynczych folderów. Zaznacz zamiast nich folder nadrzędny.',
+    tooManyFolders: 'To zbyt wiele pojedynczych folderów i reguł. Zaznacz zamiast nich folder nadrzędny.',
     changedElsewhere: 'Ktoś inny właśnie zmienił foldery. Tak wyglądają teraz.'
+  },
+
+  rules: {
+    title: 'Zaawansowane',
+    help: 'Każdy plik przechodzi przez te reguły od góry do dołu, a decyduje ostatnia, która do niego pasuje. Ścieżka zaczyna się poniżej wybranego folderu, na przykład /2024/Hel/plaza.jpg',
+    folded: 'Te reguły nie rozróżniają wielkich i małych liter.',
+    others: 'Pliki, do których nie pasuje żadna reguła',
+    list: 'Reguły',
+    fresh: 'Nowa reguła',
+    what: 'Co się dzieje',
+    actions: { include: 'Trafiają do galerii', exclude: 'Są pomijane' },
+    kind: 'Rodzaj reguły',
+    kinds: { prefix: 'Folder z całą zawartością', exact: 'Jeden plik', glob: 'Wzorzec', regex: 'Wyrażenie regularne' },
+    patterns: { prefix: 'Folder', exact: 'Plik', glob: 'Wzorzec', regex: 'Wyrażenie regularne' },
+    name: 'Nazwa',
+    hints: {
+      prefix: 'Na przykład /Praca',
+      exact: 'Na przykład /Praca/plan.jpg',
+      glob: '* oznacza cokolwiek w obrębie nazwy, a ** dowolną liczbę folderów. Na przykład /**/Zrzuty/*.png',
+      regex: 'Musi pasować do całej ścieżki. (?i) na początku zrównuje wielkie i małe litery. Na przykład (?i).*/img_\\d+\\.png'
+    },
+    add: 'Dodaj regułę',
+    up: (rule) => `Przesuń regułę ${rule} w górę`,
+    down: (rule) => `Przesuń regułę ${rule} w dół`,
+    remove: (rule) => `Usuń regułę ${rule}`,
+    tryPath: 'Sprawdź ścieżkę',
+    tryIt: 'Sprawdź',
+    answer: (included, rule) =>
+      `Ten plik ${included ? 'trafi do galerii' : 'zostanie pominięty'}${rule ? `, bo tak mówi reguła ${rule}.` : '. Nie pasuje do niego żadna reguła.'}`,
+    invalid: (reason) => `Galeria nie rozumie jednej z reguł: ${reason}`
   },
 
   places: {

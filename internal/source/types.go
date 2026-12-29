@@ -106,8 +106,6 @@ type CreateBindingResult struct {
 
 const (
 	maximumPreviewSelectionSamples = 256
-	maximumPreviewSelectionObjects = 10000
-	maximumPreviewSelectionPaths   = 256
 )
 
 // SelectionPolicyRule is one immutable persisted rule. Ordinal is its
@@ -169,33 +167,22 @@ type PreviewSelectionInput struct {
 	Samples    []string             `json:"samples,omitempty"`
 }
 
-// SelectionPreviewPath is one bounded inventory sample. Path is always the
-// canonical root-relative output, never an upstream absolute DAV path.
-type SelectionPreviewPath struct {
-	SourceObjectID string            `json:"source_object_id,omitempty"`
-	Decision       SelectionDecision `json:"decision"`
-	PreviousAction SelectionAction   `json:"previous_action,omitempty"`
-}
-
-// SelectionEvaluation gives aggregate policy effects over the current source
-// inventory. Truncated means more than MaxPreviewObjects were present.
+// SelectionEvaluation counts what rules do with the files of a source.
 type SelectionEvaluation struct {
-	Included    int  `json:"included"`
-	Excluded    int  `json:"excluded"`
-	Changed     int  `json:"changed"`
-	Hidden      int  `json:"hidden"`
-	Reactivated int  `json:"reactivated"`
-	Evaluated   int  `json:"evaluated"`
-	Truncated   bool `json:"truncated"`
+	Included    int `json:"included"`
+	Excluded    int `json:"excluded"`
+	Changed     int `json:"changed"`
+	Hidden      int `json:"hidden"`
+	Reactivated int `json:"reactivated"`
+	Evaluated   int `json:"evaluated"`
 }
 
 type PreviewSelectionResult struct {
-	PolicyID         string                 `json:"policy_id,omitempty"`
-	Definition       SelectionDefinition    `json:"definition"`
-	Digest           string                 `json:"digest"`
-	CallerDecisions  []SelectionDecision    `json:"caller_decisions"`
-	InventorySamples []SelectionPreviewPath `json:"inventory_samples"`
-	Evaluation       SelectionEvaluation    `json:"evaluation"`
+	PolicyID        string              `json:"policy_id,omitempty"`
+	Definition      SelectionDefinition `json:"definition"`
+	Digest          string              `json:"digest"`
+	CallerDecisions []SelectionDecision `json:"caller_decisions"`
+	SelectionEffect
 }
 
 type SelectionActivationResult struct {

@@ -358,3 +358,28 @@ func mustCompileSelection(t *testing.T, definition SelectionDefinition) *Compile
 }
 
 func pointer(value int) *int { return &value }
+
+// The page writes a rule like these for a name that somebody leaves out.
+func TestNamesThatStayOut(t *testing.T) {
+	t.Parallel()
+	compiled := mustCompileSelection(t, SelectionDefinition{
+		Name: "Folders", DefaultAction: SelectionInclude, CaseMode: SelectionCaseSensitive,
+		Rules: []SelectionRule{
+			{Action: SelectionExclude, Matcher: SelectionMatchRegex, Pattern: `(?i).*/Żółty Camera \(1\)(/.*)?`},
+			{Action: SelectionExclude, Matcher: SelectionMatchRegex, Pattern: `(?i).*/[^/]*_cover\.jpg(/.*)?`},
+		},
+	})
+	for path, included := range map[string]bool{
+		"/Żółty Camera (1)/a.jpg":            false,
+		"/2024/Hel/żÓŁTY camera (1)/b/c.jpg": false,
+		"/2024/Żółty Camera (12)/a.jpg":      true,
+		"/2024/Żółty Camera (1).jpg":         true,
+		"/Album_Cover.JPG":                   false,
+		"/2024/_cover.jpg":                   false,
+		"/2024/my_cover.jpg.png":             true,
+	} {
+		if decision, err := compiled.Decide(path); err != nil || decision.Included != included {
+			t.Errorf("%s comes in: %t, %v", path, decision.Included, err)
+		}
+	}
+}

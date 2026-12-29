@@ -928,8 +928,7 @@ func (repository *Repository) previewSelection(ctx context.Context, session iden
 		}
 	}
 	result := PreviewSelectionResult{PolicyID: policy.ID, Definition: selectionDefinition(policy), Digest: compiled.Digest(),
-		CallerDecisions:  make([]SelectionDecision, 0, len(input.Samples)),
-		InventorySamples: make([]SelectionPreviewPath, 0, maximumPreviewSelectionPaths)}
+		CallerDecisions: make([]SelectionDecision, 0, len(input.Samples))}
 	for _, sample := range input.Samples {
 		decision, decisionErr := compiled.Decide(sample)
 		if decisionErr != nil {
@@ -937,75 +936,17 @@ func (repository *Repository) previewSelection(ctx context.Context, session iden
 		}
 		result.CallerDecisions = append(result.CallerDecisions, decision)
 	}
-	if err := repository.previewSelectionInventory(ctx, transaction, authorization, compiled, &result); err != nil {
+	result.SelectionEffect, err = effectOf(ctx, transaction, authorization, func(path string, inGallery bool) (bool, bool, error) {
+		decision, err := compiled.Decide(path)
+		return inGallery, decision.Included, err
+	})
+	if err != nil {
 		return PreviewSelectionResult{}, err
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return PreviewSelectionResult{}, fmt.Errorf("commit source selection preview: %w", err)
 	}
 	return result, nil
-}
-
-func (repository *Repository) previewSelectionInventory(ctx context.Context, transaction pgx.Tx,
-	authorization selectionAuthorization, compiled *CompiledSelection, result *PreviewSelectionResult,
-) error {
-	rows, err := transaction.Query(ctx, `
-		SELECT object.source_object_id::text, object.path,
-			COALESCE(previous.action, 'exclude')
-		FROM carlina.source_objects AS object
-		LEFT JOIN carlina.source_selection_decisions AS previous
-		  ON previous.source_object_id = object.source_object_id
-		 AND previous.policy_id = $2::uuid
-		WHERE object.source_binding_id = $1::uuid AND object.state = 'active' AND object.mutation_state = 'active'
-		ORDER BY object.path, object.source_object_id
-		LIMIT $3
-	`, authorization.SourceBindingID, authorization.ActivePolicyID, maximumPreviewSelectionObjects+1)
-	if err != nil {
-		return fmt.Errorf("list source selection preview inventory: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var objectID, absolutePath string
-		var previousAction SelectionAction
-		if err := rows.Scan(&objectID, &absolutePath, &previousAction); err != nil {
-			return fmt.Errorf("scan source selection preview object: %w", err)
-		}
-		if result.Evaluation.Evaluated == maximumPreviewSelectionObjects {
-			result.Evaluation.Truncated = true
-			break
-		}
-		path, err := selectionRelativePath(authorization, absolutePath)
-		if err != nil {
-			return err
-		}
-		decision, err := compiled.Decide(path)
-		if err != nil {
-			return err
-		}
-		result.Evaluation.Evaluated++
-		if decision.Included {
-			result.Evaluation.Included++
-		} else {
-			result.Evaluation.Excluded++
-		}
-		if previousAction != decision.Action {
-			result.Evaluation.Changed++
-			if previousAction == SelectionInclude {
-				result.Evaluation.Hidden++
-			} else {
-				result.Evaluation.Reactivated++
-			}
-		}
-		if len(result.InventorySamples) < maximumPreviewSelectionPaths {
-			result.InventorySamples = append(result.InventorySamples, SelectionPreviewPath{
-				SourceObjectID: objectID, Decision: decision, PreviousAction: previousAction,
-			})
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate source selection preview inventory: %w", err)
-	}
-	return nil
 }
 
 func (repository *Repository) activateSelectionPolicy(ctx context.Context, session identity.Session,

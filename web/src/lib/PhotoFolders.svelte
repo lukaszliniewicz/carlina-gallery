@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { APIError, listConnectors, type AuthenticatedSession, type ConnectorAccount } from './auth';
-  import { everything, isSame, mostFolders, rulesFrom, type Choice } from './folder-choice';
+  import { choiceFrom, definitionOf, everything, isSame, mostRules, ruleProblem, rulesFrom, type Rules } from './folder-choice';
   import FolderPicker from './FolderPicker.svelte';
-  import FolderTree from './FolderTree.svelte';
+  import LeaveOut from './LeaveOut.svelte';
   import PhotoFolder from './PhotoFolder.svelte';
   import { createSource, listConfiguredLocalRoots, listSources, sourcePermissions, type LocalSourceRoot, type SourceBinding } from './sources';
   import { t } from './text';
@@ -31,7 +31,7 @@
   /** Where the list of folders begins after somebody has looked into the chosen one. */
   let begin = $state('');
   /** What of the chosen folder comes in, once somebody wants to leave something out. */
-  let choice = $state.raw<Choice>();
+  let rules = $state.raw<Rules>();
   let form = $state<HTMLFormElement>();
 
   const id = $props.id();
@@ -49,6 +49,7 @@
   const mayAdd = $derived(auth.memberships.some(({ role }) => role !== 'viewer'));
 
   const place = $derived(path === '/' ? (origins.find(({ key }) => key === chosen)?.name ?? '') : path.slice(path.lastIndexOf('/') + 1));
+  const choice = $derived(rules && choiceFrom(rules));
   const empty = $derived(!!choice && !choice.all && ![...choice.folders.values()].some(Boolean));
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -97,13 +98,13 @@
 
   function startAgain(from = '') {
     begin = from;
-    choice = undefined;
+    rules = undefined;
     saveProblem = '';
   }
 
   async function leaveOut(wanted: boolean) {
     startAgain(path);
-    if (wanted) choice = everything;
+    if (wanted) rules = rulesFrom(everything);
     await tick();
     form?.querySelector<HTMLElement>(wanted ? '.tree input' : '.everything button')?.focus();
   }
@@ -111,11 +112,11 @@
   async function add(event: SubmitEvent) {
     event.preventDefault();
     if (saving || !path || !chosenLibrary || empty) return;
-    if (choice && choice.folders.size > mostFolders) {
+    if (rules && rules.rules.length > mostRules) {
       saveProblem = t.folderChoice.tooManyFolders;
       return;
     }
-    const selection = choice && !isSame(choice, everything) ? rulesFrom(choice) : undefined;
+    const selection = rules && !isSame(rules, rulesFrom(everything)) ? definitionOf(rules) : undefined;
     saving = true;
     saveProblem = '';
     try {
@@ -133,7 +134,7 @@
       if (onfirst) onfirst();
       else void refresh();
     } catch (error) {
-      saveProblem = (error instanceof APIError && t.sources.problems[error.code]) || t.sources.addProblem;
+      saveProblem = ruleProblem(error) ?? ((error instanceof APIError && t.sources.problems[error.code]) || t.sources.addProblem);
     } finally {
       saving = false;
     }
@@ -165,10 +166,10 @@
             </select>
           </div>
         {/if}
-        {#if choice}
+        {#if rules}
           <div class="folders">
             <p class="hint">{t.folderChoice.help.gallery}</p>
-            <FolderTree origin={where} root={path} name={place} csrfToken={auth.csrf_token} bind:choice={() => choice ?? everything, (next) => { choice = next; }} />
+            <LeaveOut origin={where} root={path} name={place} csrfToken={auth.csrf_token} bind:rules={() => rules!, (next) => { rules = next; }} disabled={saving} />
             <button class="text-action" type="button" onclick={() => leaveOut(false)}>{t.sources.another}</button>
           </div>
         {:else}
@@ -186,7 +187,7 @@
           </div>
         {/if}
         <div class="actions">
-          <button class="primary-action" type="submit" disabled={!path || !chosenLibrary || empty}>{choice ? t.sources.addTicked : path && path !== '/' ? t.sources.addThis(place) : t.sources.addAll}</button>
+          <button class="primary-action" type="submit" disabled={!path || !chosenLibrary || empty}>{rules ? t.sources.addTicked : path && path !== '/' ? t.sources.addThis(place) : t.sources.addAll}</button>
           <button class="quiet-action" type="button" onclick={() => { adding = false; startAgain(); }}>{t.common.cancel}</button>
         </div>
       </fieldset>

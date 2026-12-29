@@ -360,7 +360,7 @@ func (coordinator *Coordinator) PreviewProcessingSelection(ctx context.Context, 
 	if err != nil {
 		return ProcessingSelectionPreview{}, err
 	}
-	result := ProcessingSelectionPreview{PolicyID: policyID, Definition: compiled.Definition(), Digest: compiled.Digest(), CallerDecisions: make([]ProcessingSelectionDecision, 0, len(input.Samples)), InventorySamples: make([]ProcessingSelectionPreviewPath, 0)}
+	result := ProcessingSelectionPreview{PolicyID: policyID, Definition: compiled.Definition(), Digest: compiled.Digest(), CallerDecisions: make([]ProcessingSelectionDecision, 0, len(input.Samples))}
 	for _, path := range input.Samples {
 		generalDecision, err := general.Decide(path)
 		if err != nil {
@@ -383,75 +383,19 @@ func (coordinator *Coordinator) PreviewProcessingSelection(ctx context.Context, 
 			return ProcessingSelectionPreview{}, err
 		}
 	}
-	if err := previewProcessingInventory(ctx, tx, authorization, compiled, previous, &result); err != nil {
+	result.SelectionEffect, err = effectOf(ctx, tx, authorization, func(path string, inGallery bool) (bool, bool, error) {
+		decision, err := compiled.Decide(path)
+		if err != nil || previous == nil {
+			return inGallery, inGallery && decision.Included, err
+		}
+		before, err := previous.Decide(path)
+		return inGallery && before.Included, inGallery && decision.Included, err
+	})
+	if err != nil {
 		return ProcessingSelectionPreview{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return ProcessingSelectionPreview{}, fmt.Errorf("commit processing preview: %w", err)
 	}
 	return result, nil
-}
-
-func previewProcessingInventory(ctx context.Context, tx pgx.Tx, authorization selectionAuthorization, compiled, previous *CompiledSelection, result *ProcessingSelectionPreview) error {
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM carlina.source_objects WHERE source_binding_id=$1::uuid AND state='active' AND mutation_state='active'`, authorization.SourceBindingID).Scan(&result.InventoryTotal); err != nil {
-		return fmt.Errorf("count processing preview inventory: %w", err)
-	}
-	rows, err := tx.Query(ctx, `SELECT object.source_object_id::text,object.path,COALESCE(decision.action='include',FALSE)
-		FROM carlina.source_objects object LEFT JOIN carlina.source_selection_decisions decision
-		ON decision.source_object_id=object.source_object_id AND decision.source_binding_id=object.source_binding_id AND decision.policy_id=$2::uuid
-		WHERE object.source_binding_id=$1::uuid AND object.state='active' AND object.mutation_state='active'
-		ORDER BY object.path,object.source_object_id LIMIT $3`, authorization.SourceBindingID, authorization.ActivePolicyID, maximumPreviewSelectionObjects)
-	if err != nil {
-		return fmt.Errorf("list processing preview inventory: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var objectID, absolute string
-		var general bool
-		if err := rows.Scan(&objectID, &absolute, &general); err != nil {
-			return fmt.Errorf("scan processing preview inventory: %w", err)
-		}
-		path, err := selectionRelativePath(authorization, absolute)
-		if err != nil {
-			return ErrConflict
-		}
-		decision, err := processingDecision(compiled, path, general)
-		if err != nil {
-			return ErrConflict
-		}
-		wasIncluded := general
-		if previous != nil {
-			prior, err := previous.Decide(path)
-			if err != nil {
-				return ErrConflict
-			}
-			wasIncluded = general && prior.Included
-		}
-		previousAction := SelectionExclude
-		if wasIncluded {
-			previousAction = SelectionInclude
-		}
-		result.Evaluation.Evaluated++
-		if decision.Included {
-			result.Evaluation.Included++
-		} else {
-			result.Evaluation.Excluded++
-		}
-		if wasIncluded != decision.Included {
-			result.Evaluation.Changed++
-			if wasIncluded {
-				result.Evaluation.Hidden++
-			} else {
-				result.Evaluation.Reactivated++
-			}
-		}
-		if len(result.InventorySamples) < maximumPreviewSelectionPaths {
-			result.InventorySamples = append(result.InventorySamples, ProcessingSelectionPreviewPath{SourceObjectID: objectID, Decision: decision, PreviousAction: previousAction})
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate processing preview inventory: %w", err)
-	}
-	result.Evaluation.Truncated = int64(result.Evaluation.Evaluated) < result.InventoryTotal
-	return nil
 }

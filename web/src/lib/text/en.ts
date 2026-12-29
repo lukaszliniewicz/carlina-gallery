@@ -544,19 +544,59 @@ export const en = {
     more: 'Show more folders',
     tooMany: 'There are too many folders in it for a list.',
     unreachable: 'The folders cannot be reached at the moment.',
-    byHand: 'A program has set finer rules here than ticks can show, for example for names of files. They stay until you choose folders yourself.',
-    instead: 'Choose folders instead',
+    byHand: 'The rules under “Advanced” say more than ticks can show.',
+    instead: 'Start again with ticks',
+    names: {
+      label: 'Leave out by name',
+      help: 'Folders and files with this name stay out, wherever they are. * stands for anything, as in *_cover.jpg',
+      add: 'Leave out',
+      remove: (name: string) => `Let ${name} in again`,
+      slash: 'Type only a name, without a slash.',
+      addFirst: 'Press “Leave out” first, or empty this field.'
+    },
     leaveTitle: 'Take photos out of the gallery?',
-    leave: (photos: number | null) =>
-      `${photos === null ? 'The photos in folders without a tick' : count(photos)} will leave the gallery, for everybody. The files stay as they are. If you choose the folder again, the photos come back with their tags and albums.`,
+    leave: (photos: number) =>
+      `${count(photos)} will leave the gallery, for everybody. The files stay as they are. If you let them in again, they come back with their tags and albums.`,
+    examples: 'Some of these photos',
     takeOut: 'Take them out',
     working: 'The gallery is going through the photos. Until it is done, everything stays as it was.',
     stop: 'Stop',
     stopped: 'Nothing was changed.',
     failed: 'The last change did not go through, so everything is as it was. Save it again.',
     saved: 'The folders are saved.',
-    tooManyFolders: 'These are too many single folders. Tick a folder above them instead.',
+    tooManyFolders: 'These are too many single folders and rules. Tick a folder above them instead.',
     changedElsewhere: 'Somebody else has just changed the folders. This is how they are now.'
+  },
+
+  /** What comes in, rule by rule, for those who want to say it exactly. */
+  rules: {
+    title: 'Advanced',
+    help: 'Every file goes through these rules from top to bottom, and the last one that fits decides. A path begins below the chosen folder, such as /2024/Hel/beach.jpg',
+    folded: 'Capital and small letters count as the same in these rules.',
+    others: 'Files that no rule fits',
+    list: 'Rules',
+    fresh: 'New rule',
+    what: 'What happens',
+    actions: { include: 'Come in', exclude: 'Stay out' },
+    kind: 'Kind of rule',
+    kinds: { prefix: 'A folder with everything in it', exact: 'One file', glob: 'Pattern', regex: 'Regular expression' },
+    patterns: { prefix: 'Folder', exact: 'File', glob: 'Pattern', regex: 'Regular expression' },
+    name: 'Name',
+    hints: {
+      prefix: 'For example /Work',
+      exact: 'For example /Work/plan.jpg',
+      glob: '* is anything within a name, and ** any number of folders. For example /**/Screenshots/*.png',
+      regex: 'It has to fit the whole path. (?i) at the beginning takes capital and small letters alike. For example (?i).*/img_\\d+\\.png'
+    },
+    add: 'Add the rule',
+    up: (rule: number) => `Move rule ${rule} up`,
+    down: (rule: number) => `Move rule ${rule} down`,
+    remove: (rule: number) => `Remove rule ${rule}`,
+    tryPath: 'Try a path',
+    tryIt: 'Try',
+    answer: (included: boolean, rule?: number) =>
+      `This file ${included ? 'comes in' : 'stays out'}${rule ? `, because of rule ${rule}.` : '. No rule fits it.'}`,
+    invalid: (reason: string) => `The gallery does not understand one of the rules: ${reason}`
   },
 
   places: {

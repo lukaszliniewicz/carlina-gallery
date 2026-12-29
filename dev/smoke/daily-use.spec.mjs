@@ -413,6 +413,21 @@ test('add a folder of the server, leave a part of it out, and let it in again', 
   await page.goto('/favourites?words=cake');
   await expect(tiles(page)).toHaveCount(1);
 
+  await openChoice();
+  await folder.getByRole('textbox', { name: 'Leave out by name' }).fill('PARTY');
+  await button(page, 'Leave out').click();
+  await folder.getByText('Advanced').click();
+  await folder.getByRole('textbox', { name: 'Try a path' }).fill('/Work/Party/cake.png');
+  await button(page, 'Try').click();
+  await expect(folder.getByText('This file stays out, because of rule 3.')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('rules.png'), fullPage: true });
+  await fits(page);
+  await button(page, 'Save').click();
+  await expect(page.getByRole('dialog').getByRole('listitem').filter({ hasText: 'Work/Party/cake.png' })).toBeVisible();
+  await button(page, 'Take them out').click();
+  await expect(page.getByText('The folders are saved.')).toBeVisible();
+  await found(names.without);
+
   await remove();
   await found([]);
 });
