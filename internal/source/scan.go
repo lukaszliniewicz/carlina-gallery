@@ -196,14 +196,15 @@ func (coordinator *Coordinator) RunScans(ctx context.Context, poll time.Duration
 	}
 }
 
-// choices gives the rules of each source. They change when somebody chooses other folders.
+// choices gives the rules of each source. They change when somebody chooses other
+// folders, and also when it is the same choice again after another one.
 func (coordinator *Coordinator) choices(ctx context.Context) (map[string]string, error) {
 	rows, _ := coordinator.repository.pool.Query(ctx, `
-		SELECT source_binding_id::text, COALESCE(active_policy_id::text, '') FROM carlina.source_bindings WHERE state = 'active'`)
+		SELECT source_binding_id::text, concat(active_policy_id, ' ', selection_generation) FROM carlina.source_bindings WHERE state = 'active'`)
 	choices := make(map[string]string)
-	var sourceID, policyID string
-	if _, err := pgx.ForEachRow(rows, []any{&sourceID, &policyID}, func() error {
-		choices[sourceID] = policyID
+	var sourceID, choice string
+	if _, err := pgx.ForEachRow(rows, []any{&sourceID, &choice}, func() error {
+		choices[sourceID] = choice
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read which folders are chosen: %w", err)
