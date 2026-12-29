@@ -115,7 +115,9 @@ export class APIError extends Error {
   constructor(
     message: string,
     public readonly status: number,
-    public readonly code: string
+    public readonly code: string,
+    /** Whatever else the server says about it */
+    public readonly details: Record<string, unknown> = {}
   ) {
     super(message);
     this.name = 'APIError';
@@ -335,17 +337,17 @@ export async function request(fetcher: Fetcher, input: RequestInfo | URL, init: 
   if (!response.ok) {
     let code = 'request_failed';
     let message = `Request failed (${response.status})`;
+    let details: Record<string, unknown> = {};
     try {
-      const payload = (await response.json()) as {
-        error?: { code?: unknown; message?: unknown };
-      };
+      const payload = (await response.json()) as { error?: Record<string, unknown> };
+      details = payload.error ?? {};
       if (typeof payload.error?.code === 'string') code = payload.error.code;
       if (typeof payload.error?.message === 'string') message = payload.error.message;
     } catch {
       // Keep the bounded generic error for a non-JSON proxy response.
     }
     if (response.status === 401) refused();
-    throw new APIError(message, response.status, code);
+    throw new APIError(message, response.status, code, details);
   }
   return response;
 }

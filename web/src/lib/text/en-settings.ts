@@ -212,6 +212,18 @@ export const settingsTexts = {
     which: (model: string) => `Which photos may ${model} have?`,
     whichNext: (model: string) => `The gallery is changing to ${model}. Which photos may it have?`,
     whichHelp: 'It does not belong to the gallery. It gets a smaller copy of each photo, and the text of every search.',
+    whichHelpBoth: 'It does not belong to the gallery. It gets a smaller copy of each photo, and the text of every search. It may also describe the photos if somebody asks for that.',
+    forbidden: 'You cannot decide this. Your role in the library, or the folder, may have changed. Reload the page.',
+    modelChanged: 'The gallery uses another model by now. Reload the page.',
+    loadProblem: 'The search settings could not be loaded. Reload the page to try again.',
+    problem: 'The choice could not be saved. Try again.'
+  },
+
+  /** Which photos a provider outside the gallery may have */
+  approvals: {
+    title: (library: string) => `Descriptions in ${library}`,
+    which: (provider: string) => `Which photos may ${provider} have?`,
+    help: 'It does not belong to the gallery. It gets a smaller copy of the photos that somebody wants it to describe.',
     uploaded: 'Uploaded photos',
     otherFolder: 'A folder of somebody else',
     serverFolder: 'Folder on the server',
@@ -220,8 +232,95 @@ export const settingsTexts = {
     managerDecides: 'Only an owner or manager of the library can decide this.',
     outdated: 'Something has changed since you allowed it. Confirm it again.',
     forbidden: 'You cannot decide this. Your role in the library, or the folder, may have changed. Reload the page.',
-    modelChanged: 'The gallery uses another model by now. Reload the page.',
-    loadProblem: 'The search settings could not be loaded. Reload the page to try again.',
+    gone: 'This provider is no longer connected. Reload the page.',
+    loadProblem: 'What providers may have could not be loaded. Reload the page to try again.',
     problem: 'The choice could not be saved. Try again.'
+  },
+
+  /** AI providers */
+  ai: {
+    help: 'With a model you can search for what photos show, and have them described and tagged. The gallery works without one.',
+    loadProblem: 'The AI providers could not be loaded. Reload the page to try again.',
+    states: { ready: 'Ready', checking: 'Being checked', unavailable: 'Not available' },
+    forSearch: (model: string) => `${model}, for search`,
+    forDescriptions: (model: string) => `${model}, for descriptions`,
+    describesToo: 'It can also describe photos.',
+    check: 'Check again',
+    checking: 'Checking…',
+    checkProblem: 'The provider could not be checked. Try again.',
+    works: (provider: string) => `${provider} works.`,
+    change: 'Change',
+    changeProblem: 'The change could not be saved. Try again.',
+    testing: 'Testing the connection…',
+    remove: 'Remove',
+    removeQuestion: (provider: string) => `Remove ${provider}?`,
+    removeHelp: 'You can connect it again later.',
+    removeSearchHelp: 'Nobody can search by meaning until you connect it again or choose another model.',
+    removeProblem: 'The provider could not be removed. Try again.',
+    removed: (provider: string) => `${provider} has been removed.`,
+
+    another: 'Connect another provider',
+    connectTitle: 'Connect a provider',
+    connect: 'Connect',
+    connectProblem: 'The provider could not be connected. Try again.',
+    connected: (provider: string) => `${provider} is connected. It has only seen test pictures so far: you choose which photos it gets.`,
+    choices: {
+      local: ['Search service on your own computer', 'The search service that belongs to the gallery. Photos stay at home, and it needs no graphics card.'],
+      describing: ['A model that describes photos', 'Any model that sees pictures and has an OpenAI-compatible interface: at home with Ollama, llama.cpp, LM Studio or vLLM, or from a service on the internet.'],
+      google: ['Google Cloud', 'Gemini through Vertex AI, for search, descriptions and tags. Google charges for it and receives the photos that you let it have.'],
+      search: ['Another model for search', 'Any model that turns pictures into vectors, behind llama.cpp or another server with an OpenAI-compatible interface.']
+    } as Record<'local' | 'describing' | 'google' | 'search', [string, string]>,
+    name: 'Name',
+    address: 'Address',
+    addressHelp: 'With its path, which is most often /v1.',
+    model: 'Name of the model',
+    itHas: (models: string) => `It has ${models}.`,
+    interface: 'Interface',
+    key: 'Key, if it needs one',
+    newKey: 'New key',
+    keepKey: 'Leave empty to keep the present one',
+    keyFile: 'Key file of a service account',
+    keyFileHelp: 'A JSON file from the Google Cloud console. It is stored encrypted and never shown again.',
+    more: 'More settings',
+    atOnce: 'Photos at once',
+    atOnceHelp: 'One is right for most computers at home. A rented service can take more, up to 16.',
+    wait: 'Longest wait for an answer, in seconds',
+    waitHelp: 'A computer without a graphics card can need many minutes for a photo.',
+    extra: 'Extra fields in every request, as JSON',
+    extraHelp: 'Some models think for a long time first, which seldom makes a description better. For many of them, this switches it off:',
+    extraProblem: 'The extra fields have to be a JSON object, in curly brackets.',
+
+    problems: {
+      invalid_provider: 'Something about this is not right. The address has to start with https:// or http://, without anything after a question mark.',
+      provider_already_connected: 'This model is already connected.',
+      provider_unreachable: 'Nothing answers at this address. Check the spelling, and whether the service is running.',
+      provider_wrong_address: 'Something answers at this address, but it is not the model. Often the path is missing, such as /v1.',
+      provider_certificate: 'The service has no valid certificate for this address.',
+      provider_insecure_address: 'This address leads to the internet without encryption. Use one that starts with https://',
+      provider_rejected_key: 'The provider does not accept this key.',
+      provider_model_not_found: 'The provider has no model with this name.',
+      provider_no_images: 'This model answers, but it cannot see pictures.',
+      provider_unusable_answers: 'This model answers, but not in a form that the gallery can use. A larger model may do better, or one that does not think first.',
+      provider_model_changed: 'A different model answers under this name now. If you entered the model yourself, save the provider again to use it. Otherwise put the former model back.',
+      provider_changed: 'Somebody else has just changed this provider. Reload the page to see how it is now.',
+      provider_not_found: 'This provider is no longer connected. Reload the page.',
+      provider_failed: 'The provider answered with an error. Try again later.',
+      credential_required: 'Enter the key again. It is only ever sent to the address it was saved for.'
+    } as Record<string, string>,
+
+    searchTitle: 'Which model should search use?',
+    former: 'The former model',
+    inUse: (model: string) => `${model}, in use now`,
+    changing: (model: string, { ready, waiting, failed }: { ready: number; waiting: number; failed: number }) =>
+      `${model} is looking at the photos: ${number(ready)} done, ${number(waiting)} to go${failed ? `, ${number(failed)} failed` : ''}.`,
+    until: (model: string) => `Until it knows them all, ${model} answers searches.`,
+    toAllow: (libraries: number) =>
+      `${libraries === 1 ? 'One library has' : `${number(libraries)} libraries have`} not allowed it to have photos yet. Until that is done, or search is switched off there, the model does not change.`,
+    changeModel: 'Change the model',
+    stay: (model: string) => `Stay with ${model}`,
+    searchProblem: 'The model could not be changed. Try again.',
+
+    toSearch: 'Switch search on for a library',
+    toDescriptions: 'Have photos described'
   }
 };

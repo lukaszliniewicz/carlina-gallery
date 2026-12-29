@@ -90,10 +90,6 @@ export async function photosOfMonth(question: Question, month: string, signal?: 
   return question.oldestFirst ? photos.reverse() : photos;
 }
 
-/** A page of the photos of one library, the newest first. */
-export const newestOf = (library: string, after = '', signal?: AbortSignal) =>
-  ask<{ photos: Photo[]; next: string | null }>(address('/api/v1/photos', { selection: { library } }, { limit: '100', ...(after ? { after } : {}) }), { signal });
-
 /** What the gallery knows about one photo. Parts that are not known are left out. */
 export type Details = {
   photo: Photo;

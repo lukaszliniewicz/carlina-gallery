@@ -1,13 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { AuthenticatedSession, Membership } from './auth';
+  import type { Approval } from './settings/approvals';
+  import Approvals from './settings/Approvals.svelte';
   import { settingsProblem, settingsRequest } from './settings-api';
   import { t } from './text';
 
-  /** The uploaded photos of a library have an empty `source_id`. */
-  type Approval = { source_id: string; allowed: boolean; outdated: boolean; yours: boolean };
   type Model = {
     space_id: string;
+    /** The key of the provider */
+    provider: string;
     name: string;
     external: boolean;
     works: boolean;
@@ -18,24 +20,25 @@
   };
   /** The first model answers searches. A second one is going to replace it. */
   type Status = { enabled: boolean; paused: boolean; models: Model[] };
-  type Source = { source_binding_id: string; kind: string; root_label?: string; connector_display_name?: string; root_path?: string };
 
-  let { auth, membership }: {
+  let { auth, membership, describing, onasking }: {
     auth: AuthenticatedSession;
     membership: Membership;
+    /** The keys of providers that also describe photos. The consent is for both. */
+    describing: string[];
+    /** Hears about which providers this part asks. */
+    onasking: (providers: string[]) => void;
   } = $props();
 
   let status = $state<Status | null>(null);
   let enabled = $state(false);
-  let names = $state<Record<string, string>>({});
-  /** What somebody has ticked and not saved yet, by model. */
-  let choices = $state<Record<string, string[]>>({});
   let busy = $state(false);
   let problem = $state('');
 
   const id = $props.id();
   const path = $derived(`/api/v1/libraries/${membership.library_id}/search`);
   const model = $derived(status?.models[0]);
+  const outside = $derived(status?.enabled && !status.paused ? status.models.filter((entry) => entry.external) : []);
   const refreshAfter = 10_000;
   // An answer that was already under way when something changed is out of date.
   let changes = 0;
@@ -56,25 +59,16 @@
       if (!left) timer = setTimeout(refresh, refreshAfter);
     }
     void refresh();
-    // The rest of the page works without the names.
-    settingsRequest<{ sources: Source[] }>('/api/v1/sources').then(({ sources }) => {
-      names = Object.fromEntries(sources.map((source) => [source.source_binding_id, nameOf(source)]));
-    }, () => {});
     return () => {
       left = true;
       clearTimeout(timer);
     };
   });
 
-  function nameOf(source: Source) {
-    if (source.kind === 'local_readonly') return source.root_label || t.searchSettings.serverFolder;
-    const folder = source.root_path?.split('/').filter(Boolean).at(-1);
-    return t.searchSettings.accountFolder(source.connector_display_name || 'Nextcloud', folder);
-  }
-
   function show(current: Status) {
     status = current;
     enabled = current.enabled;
+    onasking(outside.map(({ provider }) => provider));
   }
 
   async function change(change: string, method: 'PUT' | 'POST', failure: string, body?: unknown) {
@@ -95,28 +89,6 @@
       changes += 1;
       busy = false;
     }
-  }
-
-  const ticked = (entry: Model) =>
-    choices[entry.space_id] ?? entry.approvals.filter((one) => one.yours && (one.allowed || one.outdated)).map((one) => one.source_id);
-
-  /** Whether saving would change something, or confirm what is out of date. */
-  const unsaved = (entry: Model) =>
-    entry.approvals.some((one) => one.yours && one.allowed !== ticked(entry).includes(one.source_id));
-
-  function tick(entry: Model, sourceID: string, on: boolean) {
-    const others = ticked(entry).filter((one) => one !== sourceID);
-    choices[entry.space_id] = on ? [...others, sourceID] : others;
-  }
-
-  async function allow(event: SubmitEvent, entry: Model) {
-    event.preventDefault();
-    const chosen = ticked(entry);
-    const saved = await change(`/models/${entry.space_id}`, 'PUT', t.searchSettings.problem, {
-      uploaded: chosen.includes(''),
-      source_ids: chosen.filter((one) => one !== '')
-    });
-    if (saved) delete choices[entry.space_id];
   }
 </script>
 
@@ -165,33 +137,14 @@
       {/if}
     </fieldset>
 
-    {#if status?.enabled && !status.paused}
-      {#each status.models.filter((entry) => entry.external) as entry (entry.space_id)}
-        <form onsubmit={(event) => allow(event, entry)}>
-          <fieldset disabled={busy}>
-            <legend>
-              {entry === model ? t.searchSettings.which(entry.name) : t.searchSettings.whichNext(entry.name)}
-            </legend>
-            <p>{t.searchSettings.whichHelp}</p>
-            {#each entry.approvals as approval (approval.source_id)}
-              <label class="choice">
-                <input
-                  type="checkbox" disabled={!approval.yours}
-                  checked={approval.yours ? ticked(entry).includes(approval.source_id) : approval.allowed}
-                  onchange={(event) => tick(entry, approval.source_id, event.currentTarget.checked)}
-                />
-                <span>
-                  <strong>{approval.source_id ? (names[approval.source_id] ?? t.searchSettings.otherFolder) : t.searchSettings.uploaded}</strong>
-                  {#if !approval.yours}<small>{approval.source_id ? t.searchSettings.ownerDecides : t.searchSettings.managerDecides}</small>
-                  {:else if approval.outdated}<small>{t.searchSettings.outdated}</small>{/if}
-                </span>
-              </label>
-            {/each}
-            <div class="actions"><button class="primary-action" type="submit" disabled={!unsaved(entry)}>{t.common.save}</button></div>
-          </fieldset>
-        </form>
-      {/each}
-    {/if}
+    {#each outside as entry (entry.space_id)}
+      <Approvals
+        title={entry === model ? t.searchSettings.which(entry.name) : t.searchSettings.whichNext(entry.name)}
+        help={describing.includes(entry.provider) ? t.searchSettings.whichHelpBoth : t.searchSettings.whichHelp}
+        approvals={entry.approvals}
+        onsave={(allowed) => change(`/models/${entry.space_id}`, 'PUT', t.searchSettings.problem, allowed)}
+      />
+    {/each}
   {/if}
   {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
 </article>

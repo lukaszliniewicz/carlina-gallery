@@ -6,9 +6,9 @@ import { fakeServer, status } from '../test/fake-server';
 import { library, session, uuid } from '../test/fixtures';
 
 const path = `/api/v1/libraries/${library.library_id}/search`;
-const local = { space_id: uuid(1), name: 'Local search service', external: false, works: true, ready: 1200, waiting: 1, failed: 0, approvals: [] };
+const local = { space_id: uuid(1), provider: 'local', name: 'Local search service', external: false, works: true, ready: 1200, waiting: 1, failed: 0, approvals: [] };
 const google = {
-  space_id: uuid(2), name: 'Google Cloud', external: true, works: true, ready: 0, waiting: 0, failed: 0,
+  space_id: uuid(2), provider: 'google', name: 'Google Cloud', external: true, works: true, ready: 0, waiting: 0, failed: 0,
   approvals: [
     { source_id: '', allowed: false, outdated: false, yours: true },
     { source_id: uuid(11), allowed: false, outdated: true, yours: true },
@@ -22,7 +22,7 @@ const sources = [
 
 async function show(current: Record<string, unknown>, routes: Record<string, unknown> = {}) {
   const server = fakeServer({ [`GET ${path}`]: { enabled: true, paused: false, models: [local], ...current }, 'GET /api/v1/sources': { sources }, ...routes });
-  render(LibrarySearchSettings, { auth: session(), membership: library });
+  render(LibrarySearchSettings, { auth: session(), membership: library, describing: [], onasking: () => {} });
   await waitFor(() => expect(server.calls(`GET ${path}`)).toHaveLength(1));
   return { server, user: userEvent.setup() };
 }
