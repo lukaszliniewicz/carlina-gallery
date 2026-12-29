@@ -7,6 +7,7 @@ import { monthOfPhotos, summary } from '../../test/photos';
 import type { PublicConfig } from '../auth';
 import { session } from '../session.svelte';
 import Photos from './Photos.svelte';
+import { questionIn } from './question';
 
 const nothing = { months: [], undated: { photos: 0, width: 0 } };
 
@@ -54,6 +55,14 @@ describe('page with photos', () => {
     expect(screen.getByRole('toolbar').textContent).toContain(`${day.length} photo`);
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('toolbar')).toBeNull();
+  });
+
+  it('says what search by meaning does not know yet', async () => {
+    const photos = monthOfPhotos('2024-07', 3);
+    fakeServer({ 'GET /api/v1/photos': { photos, next: null, unprepared: 1204 }, 'POST /api/v1/previews/requests': { photos: [] } });
+    render(Photos, { question: questionIn('?meaning=boats'), within: '?meaning=boats', search: true });
+    expect(await screen.findByText(/^1,204 photos are not ready for this kind of search yet/)).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: /^Photo/ })).toHaveLength(3);
   });
 
   it('leads from an empty gallery to the folders', async () => {

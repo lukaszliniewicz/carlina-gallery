@@ -127,6 +127,7 @@
   {/if}
   {@render above?.()}
   {#if list.problem}<p class="form-message error problem" role="alert">{list.problem === 'meaning' ? t.photos.noMeaning : t.photos.problem}</p>{/if}
+  {#if list.unprepared}<p class="help">{t.photos.unprepared(list.unprepared)}</p>{/if}
   {#if empty}
     <div class="none">
       <h2>{conditions.length ? t.search.none : arrivals?.some ? t.arrivals.first : none}</h2>

@@ -67,6 +67,9 @@ type Page struct {
 	// Next and Previous are the places to go on from, or null at the ends.
 	Next     *string `json:"next"`
 	Previous *string `json:"previous"`
+	// Unprepared is how many more photos the order "meaning" could have, if the model
+	// knew them already. Only the first page says so.
+	Unprepared int `json:"unprepared,omitempty"`
 	// Missing names what the selection asks for and is gone.
 	Missing []map[string]string `json:"missing,omitempty"`
 }
@@ -192,6 +195,11 @@ func (repository *Repository) Page(ctx context.Context, userID string, query Que
 		if query.Sort == "meaning" {
 			if err := search.inOrder(); err != nil {
 				return err
+			}
+			if place == nil {
+				if page.Unprepared, err = search.unprepared(ctx); err != nil {
+					return err
+				}
 			}
 		}
 		page.Missing = search.missing

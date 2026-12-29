@@ -196,9 +196,7 @@ func (search *search) vectorOf(ctx context.Context, photoID, space string, libra
 
 // nearest finds the photos of a ranking, the nearest first.
 func (search *search) nearest(ctx context.Context, ranking *ranking, space string, libraries []string, vector string) error {
-	alone := *search
-	alone.arguments = slices.Clone(search.arguments)
-	around := "(" + strings.Join(append([]string{search.visible}, ranking.around...), ") AND (") + ")"
+	alone, around := search.around(ranking)
 	rows, _ := alone.queryWithSome(ctx, `
 		SELECT photo.asset_id::text, vector.embedding <=> `+alone.argument(vector)+`::halfvec AS distance
 		FROM carlina.listed_photos AS photo
@@ -224,6 +222,38 @@ func (search *search) nearest(ctx context.Context, ranking *ranking, space strin
 		return errNotPrepared
 	}
 	return nil
+}
+
+// around returns the conditions that a photo of a ranking has to meet, and a search for
+// statements of their own.
+func (search *search) around(ranking *ranking) (alone *search, conditions string) {
+	copied := *search
+	copied.arguments = slices.Clone(search.arguments)
+	return &copied, "(" + strings.Join(append([]string{search.visible}, ranking.around...), ") AND (") + ")"
+}
+
+// unprepared counts the photos that could be in the only ranking, but which the model has
+// not had yet. Those that it cannot read or may not have are not among them, because they
+// have a row that says so. The index alone tells whether there is a row.
+func (search *search) unprepared(ctx context.Context) (int, error) {
+	if len(search.rankings) != 1 {
+		return 0, nil
+	}
+	space, libraries, err := search.byMeaning(ctx)
+	if err != nil {
+		return 0, err
+	}
+	alone, around := search.around(&search.rankings[0])
+	rows, _ := alone.queryWithSome(ctx, `
+		SELECT count(*) FROM carlina.listed_photos AS photo
+		WHERE `+around+` AND `+alone.of(func(origin origin) bool { return slices.Contains(libraries, origin.LibraryID) })+`
+		  AND NOT EXISTS (
+			SELECT FROM carlina.photo_vectors AS vector WHERE vector.revision_id = photo.revision_id AND vector.space_id = `+alone.argument(space)+`::uuid)`)
+	count, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[int])
+	if err != nil {
+		return 0, fmt.Errorf("count photos that a search model does not know: %w", err)
+	}
+	return count, nil
 }
 
 var argumentNumber = regexp.MustCompile(`\$\d+`)
