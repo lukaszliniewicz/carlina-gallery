@@ -6,3 +6,6 @@ export const page = {
     return new URL(window.location.href);
   }
 };
+
+/** Whether the server has a newer version than the page. */
+export const updated = { current: false };

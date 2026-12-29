@@ -2,8 +2,10 @@
   import '@fontsource-variable/atkinson-hyperlegible-next';
   import '@fontsource-variable/familjen-grotesk';
   import '../app.css';
+  import { beforeNavigate } from '$app/navigation';
   import { page } from '$app/state';
   import { onMount } from 'svelte';
+  import { newest } from '#lib/newest.ts';
   import { session } from '#lib/session.svelte.ts';
   import { t } from '#lib/text/index.ts';
   import FirstLibrary from '#lib/welcome/FirstLibrary.svelte';
@@ -17,6 +19,7 @@
   const settings = $derived(session.current?.user.system_role === 'admin' && page.url.pathname.startsWith('/settings'));
 
   onMount(() => void session.open());
+  beforeNavigate((navigation) => newest(navigation));
 
   $effect(() => {
     if (session.phase !== 'unreachable' && session.phase !== 'closed') return;
