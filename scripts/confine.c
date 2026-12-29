@@ -6,7 +6,8 @@
  *
  * PROGRAM can read the libraries and programs of the system, every PATH, and every
  * FOLDER, in which it can also write. It gets no connection to anything, and cannot
- * touch other programs. It has to let others go first when the processors are busy.
+ * touch other programs. It cannot change whom a file belongs to, who may open it, or how
+ * old it is. It has to let others go first when the processors are busy.
  * PROGRAM is an absolute path. Exit status 125 says that it was not started.
  *
  * Landlock, which limits the files, is missing in some kernels. The rest then works
@@ -32,6 +33,17 @@
 #define PROCESSOR AUDIT_ARCH_AARCH64
 #else
 #error "Add the AUDIT_ARCH of this processor."
+#endif
+
+/* These are newer than the headers of some systems. They are the same everywhere. */
+#ifndef SYS_fchmodat2
+#define SYS_fchmodat2 452
+#endif
+#ifndef SYS_setxattrat
+#define SYS_setxattrat 463
+#endif
+#ifndef SYS_removexattrat
+#define SYS_removexattrat 466
 #endif
 
 #define NOT_STARTED 125
@@ -121,7 +133,9 @@ limit_files(int version, char **arguments, int *next)
 }
 
 /* Takes away connections and everything that reaches into other programs. The database
- * listens on a socket in a folder, about which Landlock says nothing. */
+ * listens on a socket in a folder, about which Landlock says nothing. Nor does it say
+ * anything about changing a file by its name without opening it, and before version 3
+ * that includes making it empty. Files that are open are only those that it allows. */
 static int
 limit_calls(void)
 {
@@ -129,14 +143,21 @@ limit_calls(void)
 		SYS_socket, SYS_socketpair, SYS_io_uring_setup,
 		SYS_ptrace, SYS_process_vm_readv, SYS_process_vm_writev, SYS_pidfd_open, SYS_pidfd_getfd, SYS_pidfd_send_signal,
 		SYS_kill, SYS_tkill, SYS_rt_sigqueueinfo, SYS_rt_tgsigqueueinfo,
+		SYS_setpriority, SYS_ioprio_set,
 		SYS_unshare, SYS_setns, SYS_bpf, SYS_perf_event_open, SYS_userfaultfd, SYS_keyctl, SYS_add_key, SYS_request_key,
+		SYS_truncate, SYS_fchmodat, SYS_fchmodat2, SYS_fchownat, SYS_utimensat,
+		SYS_setxattr, SYS_lsetxattr, SYS_setxattrat, SYS_removexattr, SYS_lremovexattr, SYS_removexattrat,
+#if defined(__x86_64__)
+		SYS_chmod, SYS_chown, SYS_lchown, SYS_utime, SYS_utimes, SYS_futimesat,
+#endif
 	};
-	struct sock_filter filter[2 * LENGTH(refused) + 16];
+	struct sock_filter filter[2 * LENGTH(refused) + 24];
 	struct sock_fprog program = { .filter = filter };
 	size_t n = 0;
 
 #define ADD(...) filter[n++] = (struct sock_filter) __VA_ARGS__
-	const struct sock_filter no = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM), end = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
+	const struct sock_filter yes = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW), no = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+		end = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
 
 	ADD(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)));
 	ADD(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PROCESSOR, 1, 0));
@@ -152,11 +173,17 @@ limit_calls(void)
 		filter[n++] = no;
 	}
 	/* A program may end itself, as abort() does. It keeps the number that this one has. */
-	ADD(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_tgkill, 0, 3));
+	ADD(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_tgkill, 0, 4));
 	ADD(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
-	ADD(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (__u32) getpid(), 1, 0));
+	ADD(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (__u32) getpid(), 0, 1));
+	filter[n++] = yes;
 	filter[n++] = no;
-	ADD(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+	/* It may ask for its own limits. The C library calls it 0 then. */
+	ADD(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_prlimit64, 0, 3));
+	ADD(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
+	ADD(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0));
+	filter[n++] = no;
+	filter[n++] = yes;
 #undef ADD
 	program.len = (unsigned short) n;
 	return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0 ? 0 : failed("seccomp");
