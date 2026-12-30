@@ -163,7 +163,9 @@ again. There are two ways:
    choose **Read it from the disk**. This is for an administrator who manages the library. Only
    the person whose Nextcloud account the folder comes from can choose the second way.
 3. Choose the folder. The gallery compares up to a thousand files and asks for the way before it
-   does anything. For the second way, photos from this folder must not be in the trash.
+   does anything. If more than one in a hundred is missing or different, it takes the folder for
+   another one and changes nothing. So a folder with many encrypted files has to stay as it is.
+   For the second way, photos from this folder must not be in the trash.
 
 The second way takes about a minute for 100,000 photos. Afterwards the gallery goes through the
 folder once and only looks at first. If you let it change files again, it tells Nextcloud of each
