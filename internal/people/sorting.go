@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,15 +20,27 @@ const batch = 10
 // database, which would prepare for thousands otherwise and read all people.
 const maximumCandidates = 100
 
+// untouchedSQL matches somebody about whom nobody has said anything, but for confirmed
+// faces.
+func untouchedSQL(person string) string {
+	return strings.ReplaceAll(`(
+	person.name = '' AND NOT person.hidden AND person.cover_id IS NULL
+	AND NOT EXISTS (SELECT FROM carlina.faces_taken_away AS taken WHERE taken.person_id = person.person_id)
+	AND NOT EXISTS (SELECT FROM carlina.people_joined AS joined WHERE joined.person_id = person.person_id AND NOT joined.by_gallery)
+	AND NOT EXISTS (SELECT FROM carlina.people_pairs AS pair WHERE pair.different AND person.person_id IN (pair.one, pair.other)))`, "person.", person+".")
+}
+
 // aloneSQL matches a group of one face about which nobody has said anything. Only
 // such faces move by themselves. The query around it calls the group person.
-const aloneSQL = `(
-	person.name = '' AND NOT person.hidden AND person.cover_id IS NULL
+var aloneSQL = `(` + untouchedSQL("person") + `
 	AND (SELECT count(*) = 1 AND NOT bool_or(member.confirmed) FROM (
-		SELECT confirmed FROM carlina.person_faces WHERE person_id = person.person_id LIMIT 2) AS member)
-	AND NOT EXISTS (SELECT FROM carlina.faces_taken_away AS taken WHERE taken.person_id = person.person_id)
-	AND NOT EXISTS (SELECT FROM carlina.people_joined AS joined WHERE joined.person_id = person.person_id)
-	AND NOT EXISTS (SELECT FROM carlina.people_pairs AS pair WHERE pair.different AND person.person_id IN (pair.one, pair.other)))`
+		SELECT confirmed FROM carlina.person_faces WHERE person_id = person.person_id LIMIT 2) AS member))`
+
+// standsSQL says whether a face is large and clear enough to stand for somebody. One
+// that somebody has marked by hand has no score.
+func standsSQL(face string) string {
+	return fmt.Sprintf(`(%[1]s.pixels >= %[2]d AND (%[1]s.by_hand OR %[1]s.score >= %[3]g))`, face, exemplarPixels, exemplarScore)
+}
 
 // exemplarsSQL says how many exemplars of a model somebody has, and whether these are
 // the faces that somebody has confirmed.
@@ -40,8 +53,8 @@ func exemplarsSQL(person, model string) string {
 // vectors of some may still be missing, as those of a new version of a photo are at first.
 func decidedSQL(person string) string {
 	return fmt.Sprintf(`(SELECT count(*) = %[1]d FROM (
-		SELECT FROM carlina.person_faces AS sure JOIN carlina.faces AS large USING (face_id)
-		WHERE sure.person_id = %[2]s AND sure.confirmed AND large.pixels >= %[3]d LIMIT %[1]d) AS confirmed)`, several, person, exemplarPixels)
+		SELECT FROM carlina.person_faces AS sure JOIN carlina.faces AS clear USING (face_id)
+		WHERE sure.person_id = %[2]s AND sure.confirmed AND %[3]s LIMIT %[1]d) AS confirmed)`, several, person, standsSQL("clear"))
 }
 
 // chosenSQL chooses the exemplars of the people $1 for the model $2. As soon as
@@ -54,13 +67,13 @@ var chosenSQL = fmt.Sprintf(`
 		FROM (
 			SELECT member.*, count(*) FILTER (WHERE member.confirmed) OVER (PARTITION BY member.person_id) >= %d AS decided
 			FROM carlina.person_faces AS member JOIN carlina.faces AS face USING (face_id)
-			WHERE member.person_id = ANY($1::uuid[]) AND face.pixels >= %d
+			WHERE member.person_id = ANY($1::uuid[]) AND %s
 			  AND EXISTS (SELECT FROM carlina.face_vectors AS vector WHERE vector.face_id = member.face_id AND vector.model = $2)
 		) AS member LEFT JOIN carlina.listed_photos AS photo USING (asset_id)
 		WHERE confirmed OR NOT decided
 	) AS member JOIN carlina.face_vectors AS vector ON vector.face_id = member.face_id AND vector.model = $2
 	WHERE member.place * %[3]d / member.number > (member.place - 1) * %[3]d / member.number`,
-	several, exemplarPixels, maximumExemplars)
+	several, standsSQL("face"), maximumExemplars)
 
 // sorter gives the faces of a library to people.
 type sorter struct {
@@ -259,7 +272,7 @@ func (sorter sorter) settle(ctx context.Context, alone string) error {
 		others[0].Faces++
 		err = sorter.join(ctx, alone, taker.ID, taker.closeness())
 	} else if members, groupErr := sorter.group(ctx, alone, single); groupErr != nil || len(members) == 0 {
-		return errors.Join(groupErr, sorter.question(ctx, others))
+		return errors.Join(groupErr, sorter.compare(ctx, others, single))
 	} else {
 		others = append([]candidate{{ID: members[0], Faces: len(members)}}, others...)
 	}
@@ -269,7 +282,7 @@ func (sorter sorter) settle(ctx context.Context, alone string) error {
 	if err != nil {
 		return err
 	}
-	return sorter.question(ctx, others)
+	return sorter.compare(ctx, others, single)
 }
 
 // candidates are the closest of all whose exemplars are like the only face of a
@@ -313,6 +326,8 @@ func (sorter sorter) join(ctx context.Context, alone, person string, likeness fl
 		{`UPDATE carlina.exemplars SET person_id = $2::uuid WHERE person_id = $1::uuid
 			AND (SELECT present.number < $3 AND NOT present.decided FROM ` + exemplarsSQL("$2::uuid", "$4") + ` AS present)
 			AND NOT ` + decidedSQL("$2::uuid"), []any{alone, person, maximumExemplars, sorter.model}},
+		// The gallery may have joined others with it when it had more faces.
+		{`UPDATE carlina.people_joined SET person_id = $2::uuid WHERE person_id = $1::uuid`, []any{alone, person}},
 		{`DELETE FROM carlina.people WHERE person_id = $1::uuid`, []any{alone}},
 	} {
 		if _, err := sorter.Exec(ctx, change.sql, change.arguments...); err != nil {
@@ -402,45 +417,170 @@ func (sorter sorter) follow(ctx context.Context, person string, single []candida
 	return sorter.await(ctx, like)
 }
 
-// question asks whether two of the closest people are the same one, unless there is
-// an answer already or a photo with both. Each face of one of them is compared with
-// those of the other that it is most like. The better one of the two directions
-// counts, because one may have photos of a few weeks and the other of thirty years.
-func (sorter sorter) question(ctx context.Context, closest []candidate) error {
-	var people []string
-	for _, candidate := range closest {
-		if !candidate.Hidden && (candidate.Named || candidate.Faces >= several) && len(people) < several {
-			people = append(people, candidate.ID)
+// likely is two people who may be the same one.
+type likely struct {
+	One, Other string
+	Likeness   float64
+	// OneMoves and OtherMoves say that nobody has said anything about them or their faces.
+	OneMoves, OtherMoves bool
+	OneNamed, OtherNamed bool
+	// So many faces stand for them.
+	OneExemplars, OtherExemplars int
+}
+
+// union makes a group part of somebody else.
+type union struct {
+	Goes, Stays string
+	Likeness    float64
+	Named       bool // whoever stays
+}
+
+// doubtful says whether the group is nearly as much like somebody else with a name.
+func (union union) doubtful(limits limits, pairs []likely) bool {
+	return union.Named && slices.ContainsFunc(pairs, func(rival likely) bool {
+		return rival.Likeness > union.Likeness-limits.ahead &&
+			(rival.One == union.Goes && rival.Other != union.Stays && rival.OtherNamed || rival.Other == union.Goes && rival.One != union.Stays && rival.OneNamed)
+	})
+}
+
+// moves returns who becomes part of whom, if one of the pairs is certainly one person. The
+// most alike are first. A group with a decision of somebody never goes, and a doubtful one
+// stays a question.
+func moves(limits limits, pairs []likely) (clear union, found bool) {
+	for _, pair := range pairs {
+		if pair.Likeness < limits.same {
+			break
+		}
+		if !pair.OneMoves && !pair.OtherMoves || min(pair.OneExemplars, pair.OtherExemplars) < several {
+			continue
+		}
+		clear := union{pair.One, pair.Other, pair.Likeness, pair.OtherNamed}
+		if !pair.OneMoves || pair.OtherMoves && pair.OneExemplars > pair.OtherExemplars {
+			clear = union{pair.Other, pair.One, pair.Likeness, pair.OneNamed}
+		}
+		if !clear.doubtful(limits, pairs) {
+			return clear, true
 		}
 	}
-	if len(people) < 2 {
-		return nil
+	return union{}, false
+}
+
+// compare looks whether some of the closest people are the same one. If that is certain,
+// they become one, and otherwise it is a question for somebody. single are faces that are
+// alone and may be theirs.
+func (sorter sorter) compare(ctx context.Context, closest, single []candidate) error {
+	var people, furtherNamed []string
+	for _, candidate := range closest {
+		if !candidate.Hidden && (candidate.Named || candidate.Faces >= several) {
+			if len(people) < several {
+				people = append(people, candidate.ID)
+			} else if candidate.Named {
+				furtherNamed = append(furtherNamed, candidate.ID)
+			}
+		}
 	}
-	if _, err := sorter.Exec(ctx, `
-		INSERT INTO carlina.people_pairs (one, other, likeness)
-		SELECT one.person_id, other.person_id, alike.likeness
+	for len(people) > 1 {
+		pairs, err := sorter.likely(ctx, people)
+		if err != nil {
+			return err
+		}
+		clear, found := moves(sorter.limits, pairs)
+		if found && clear.Named && len(furtherNamed) > 0 {
+			// The face is less like these, but the group may be as much like them.
+			rivals, err := sorter.likely(ctx, append([]string{clear.Goes}, furtherNamed...))
+			if err != nil {
+				return err
+			}
+			found = !clear.doubtful(sorter.limits, rivals)
+		}
+		if !found {
+			return sorter.question(ctx, pairs)
+		}
+		if err := sorter.unite(ctx, clear.Goes, clear.Stays); err != nil {
+			return err
+		}
+		if err := sorter.follow(ctx, clear.Stays, single); err != nil {
+			return err
+		}
+		people = slices.DeleteFunc(people, func(person string) bool { return person == clear.Goes })
+	}
+	return nil
+}
+
+// likely returns those of the people who may be the same one, the most alike first. There
+// is no photo with both, and nobody has said that they are different. Each face of one of
+// them is compared with those of the other that it is most like. The better one of the two
+// directions counts, because one may have photos of a few weeks and the other of thirty
+// years.
+func (sorter sorter) likely(ctx context.Context, people []string) ([]likely, error) {
+	moves := func(person string) string {
+		return untouchedSQL(person) + ` AND NOT EXISTS (SELECT FROM carlina.person_faces AS member WHERE member.person_id = ` + person + `.person_id AND member.confirmed)`
+	}
+	// Every exemplar is compared with many others, but read only once.
+	rows, _ := sorter.Query(ctx, `
+		WITH exemplar AS MATERIALIZED (
+			SELECT person_id, embedding FROM carlina.exemplars WHERE person_id = ANY($1::uuid[]) AND model = $4
+		)
+		SELECT one.person_id::text, other.person_id::text, alike.likeness, `+moves("one")+`, `+moves("other")+`, one.name <> '', other.name <> '',
+			(SELECT count(*) FROM exemplar WHERE person_id = one.person_id), (SELECT count(*) FROM exemplar WHERE person_id = other.person_id)
 		FROM carlina.people AS one JOIN carlina.people AS other ON one.person_id < other.person_id
 		CROSS JOIN LATERAL (
 			SELECT max(likeness) AS likeness FROM (
 				SELECT avg(best.likeness) AS likeness
-				FROM carlina.exemplars AS face CROSS JOIN LATERAL (
-					SELECT -(face.embedding <#> exemplar.embedding) AS likeness FROM carlina.exemplars AS exemplar
-					WHERE exemplar.person_id IN (one.person_id, other.person_id) AND exemplar.person_id <> face.person_id AND exemplar.model = $4
+				FROM exemplar AS face CROSS JOIN LATERAL (
+					SELECT -(face.embedding <#> exemplar.embedding) AS likeness FROM exemplar
+					WHERE exemplar.person_id IN (one.person_id, other.person_id) AND exemplar.person_id <> face.person_id
 					ORDER BY face.embedding <#> exemplar.embedding LIMIT $3
 				) AS best
-				WHERE face.person_id IN (one.person_id, other.person_id) AND face.model = $4 GROUP BY face.person_id
+				WHERE face.person_id IN (one.person_id, other.person_id) GROUP BY face.person_id
 			) AS direction
 		) AS alike
 		WHERE one.person_id = ANY($1::uuid[]) AND other.person_id = ANY($1::uuid[]) AND (one.name = '' OR other.name = '') AND alike.likeness >= $2
-		  AND NOT EXISTS (SELECT FROM carlina.people_pairs AS pair WHERE pair.one = one.person_id AND pair.other = other.person_id)
+		  AND NOT EXISTS (SELECT FROM carlina.people_pairs AS pair WHERE pair.one = one.person_id AND pair.other = other.person_id AND pair.different)
 		  AND NOT EXISTS (
 			SELECT FROM carlina.person_faces AS face JOIN carlina.person_faces AS beside USING (asset_id)
 			WHERE face.person_id = one.person_id AND beside.person_id = other.person_id)
 		  AND NOT EXISTS (
 			SELECT FROM carlina.faces_taken_away AS taken JOIN carlina.person_faces AS face USING (face_id)
-			WHERE (taken.person_id, face.person_id) IN ((one.person_id, other.person_id), (other.person_id, one.person_id)))`,
-		people, sorter.ask, several, sorter.model); err != nil {
-		return fmt.Errorf("ask about two people: %w", err)
+			WHERE (taken.person_id, face.person_id) IN ((one.person_id, other.person_id), (other.person_id, one.person_id)))
+		ORDER BY alike.likeness DESC, one.person_id, other.person_id`,
+		people, sorter.ask, several, sorter.model)
+	pairs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[likely])
+	if err != nil {
+		return nil, fmt.Errorf("compare people: %w", err)
+	}
+	return pairs, nil
+}
+
+// question asks whether two people are the same one, unless that is a question already.
+func (sorter sorter) question(ctx context.Context, pairs []likely) error {
+	for _, pair := range pairs {
+		if _, err := sorter.Exec(ctx, `
+			INSERT INTO carlina.people_pairs (one, other, likeness) VALUES ($1::uuid, $2::uuid, $3) ON CONFLICT (one, other) DO NOTHING`,
+			pair.One, pair.Other, pair.Likeness); err != nil {
+			return fmt.Errorf("ask about two people: %w", err)
+		}
 	}
 	return nil
+}
+
+// unite makes a group part of somebody else. Whoever has a page with its number still
+// gets there, because the gallery does this while people look at their groups.
+func (sorter sorter) unite(ctx context.Context, goes, stays string) error {
+	for _, change := range slices.Concat([]string{
+		`UPDATE carlina.person_faces SET person_id = $2::uuid WHERE person_id = $1::uuid`,
+		`UPDATE carlina.people_joined SET person_id = $2::uuid WHERE person_id = $1::uuid`,
+		`INSERT INTO carlina.people_joined (gone_id, person_id, by_gallery) VALUES ($1::uuid, $2::uuid, TRUE)`,
+	}, pairsFollow, []string{
+		`UPDATE carlina.people AS person SET waiting_since = COALESCE(person.waiting_since, gone.waiting_since)
+		FROM carlina.people AS gone WHERE person.person_id = $2::uuid AND gone.person_id = $1::uuid`,
+	}) {
+		if _, err := sorter.Exec(ctx, change, goes, stays); err != nil {
+			return fmt.Errorf("make two groups one: %w", err)
+		}
+	}
+	if _, err := sorter.Exec(ctx, `DELETE FROM carlina.people WHERE person_id = $1::uuid`, goes); err != nil {
+		return fmt.Errorf("make two groups one: %w", err)
+	}
+	return chooseExemplars(ctx, sorter, sorter.model, []string{stays})
 }

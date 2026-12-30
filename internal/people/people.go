@@ -115,10 +115,10 @@ func compare(ctx context.Context, transaction pgx.Tx, model, libraryID string, f
 			JOIN carlina.faces AS face USING (face_id)
 			JOIN carlina.face_vectors AS vector ON vector.face_id = member.face_id AND vector.model = $2
 			CROSS JOIN LATERAL `+exemplarsSQL("member.person_id", "$2")+` AS present
-			WHERE member.face_id = ANY($1::uuid[]) AND face.pixels >= $4 AND (member.confirmed OR NOT present.decided AND NOT `+decidedSQL("member.person_id")+`)
-		) AS member WHERE number <= $5
+			WHERE member.face_id = ANY($1::uuid[]) AND `+standsSQL("face")+` AND (member.confirmed OR NOT present.decided AND NOT `+decidedSQL("member.person_id")+`)
+		) AS member WHERE number <= $4
 		ON CONFLICT (face_id) DO UPDATE SET model = excluded.model, embedding = excluded.embedding`,
-		faceIDs, model, libraryID, exemplarPixels, maximumExemplars)
+		faceIDs, model, libraryID, maximumExemplars)
 	return exemplars.RowsAffected() > 0, err
 }
 

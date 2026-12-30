@@ -21,7 +21,7 @@ import (
 func (g *gallery) two(t *testing.T) (one, other string) {
 	t.Helper()
 	g.arrive(t, seen{name: "a1"}, seen{name: "a2", degrees: 5}, seen{name: "a3", degrees: 10}, seen{name: "a4", degrees: 15},
-		seen{name: "b1", degrees: 74}, seen{name: "b2", degrees: 76}, seen{name: "b3", degrees: 78})
+		seen{name: "b1", degrees: 76}, seen{name: "b2", degrees: 78}, seen{name: "b3", degrees: 80})
 	g.expect(t, "a1 a2 a3 a4 | b1 b2 b3")
 	return g.of(t, "a1"), g.of(t, "b1")
 }
@@ -314,7 +314,7 @@ func (g *gallery) everything(t *testing.T) string {
 func TestEveryStepCanBeTakenBack(t *testing.T) {
 	g := newGallery(t)
 	one, other := g.two(t)
-	both := g.photo(t, seen{name: "a5", degrees: 12}, seen{name: "b4", degrees: 60})
+	both := g.photo(t, seen{name: "a5", degrees: 6}, seen{name: "b4", degrees: 60})
 	single := g.photo(t, seen{name: "a6", degrees: 3})
 	g.sort(t)
 	question := g.ask(t, one, other)

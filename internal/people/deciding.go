@@ -220,6 +220,17 @@ func (step *step) leave(ctx context.Context, id string, faces []string) error {
 	return err
 }
 
+// pairsFollow gives the questions about $1, and the answers, to $2.
+var pairsFollow = []string{
+	`DELETE FROM carlina.people_pairs WHERE one IN ($1::uuid, $2::uuid) AND other IN ($1::uuid, $2::uuid)`,
+	`INSERT INTO carlina.people_pairs AS pair (one, other, likeness, different)
+	SELECT least(third.id, $2::uuid), greatest(third.id, $2::uuid), given.likeness, given.different
+	FROM carlina.people_pairs AS given CROSS JOIN LATERAL (SELECT CASE WHEN given.one = $1::uuid THEN given.other ELSE given.one END AS id) AS third
+	WHERE $1::uuid IN (given.one, given.other)
+	ON CONFLICT (one, other) DO UPDATE
+	SET likeness = greatest(pair.likeness, excluded.likeness), different = pair.different OR excluded.different`,
+}
+
 // join puts two people together. What somebody has said about either of them holds
 // for the one who stays.
 func (step *step) join(ctx context.Context, goes, stays string, faces Faces) error {
@@ -250,7 +261,7 @@ func (step *step) join(ctx context.Context, goes, stays string, faces Faces) err
 		DELETE FROM carlina.faces_taken_away WHERE person_id = $1::uuid AND face_id = ANY($2::uuid[])`, stays, faces.Are); err != nil {
 		return err
 	}
-	for _, change := range []string{
+	for _, change := range slices.Concat([]string{
 		`UPDATE carlina.people AS person SET name = gone.name FROM carlina.people AS gone
 		WHERE person.person_id = $2::uuid AND gone.person_id = $1::uuid AND person.name = ''`,
 		`UPDATE carlina.person_faces SET person_id = $2::uuid WHERE person_id = $1::uuid`,
@@ -260,14 +271,7 @@ func (step *step) join(ctx context.Context, goes, stays string, faces Faces) err
 		SELECT taken.face_id, $2::uuid FROM carlina.faces_taken_away AS taken JOIN carlina.person_faces AS face USING (face_id)
 		WHERE taken.person_id = $1::uuid AND NOT (face.person_id = $2::uuid AND face.confirmed)
 		ON CONFLICT DO NOTHING`,
-		`DELETE FROM carlina.people_pairs WHERE one IN ($1::uuid, $2::uuid) AND other IN ($1::uuid, $2::uuid)`,
-		`INSERT INTO carlina.people_pairs AS pair (one, other, likeness, different)
-		SELECT least(third.id, $2::uuid), greatest(third.id, $2::uuid), given.likeness, given.different
-		FROM carlina.people_pairs AS given CROSS JOIN LATERAL (SELECT CASE WHEN given.one = $1::uuid THEN given.other ELSE given.one END AS id) AS third
-		WHERE $1::uuid IN (given.one, given.other)
-		ON CONFLICT (one, other) DO UPDATE
-		SET likeness = greatest(pair.likeness, excluded.likeness), different = pair.different OR excluded.different`,
-	} {
+	}, pairsFollow) {
 		if _, err := step.Exec(ctx, change, goes, stays); err != nil {
 			return err
 		}
