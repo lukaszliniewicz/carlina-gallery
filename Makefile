@@ -99,6 +99,13 @@ linux-amd64: web-build
 clean:
 	rm -rf bin dist web/build web/.svelte-kit
 
+# The two images as people get them. This starts them:
+#   GALLERY_VERSION=dev docker compose up --detach
+.PHONY: images
+images:
+	docker build --tag ghcr.io/lukaszliniewicz/carlina-gallery:dev .
+	docker build --file docker/database.Dockerfile --tag ghcr.io/lukaszliniewicz/carlina-gallery-database:dev .
+
 # Disposable development environment.
 .PHONY: dev-up dev-status dev-stop dev-reset dev-seed dev-smoke dev-test dev-web
 dev-up:

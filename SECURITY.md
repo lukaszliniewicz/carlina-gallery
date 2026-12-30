@@ -9,7 +9,7 @@ report.
 
 It helps to include:
 
-- the commit you built from;
+- the version, which `docker compose exec gallery galleryd --version` shows;
 - how Carlina Gallery is reached: private network, own domain, or a development
   setup;
 - the steps to reproduce the problem, and what an attacker gains;
@@ -20,7 +20,7 @@ confirm that I have read the report, tell you whether I can reproduce it, and ag
 with you when to publish the details. I will credit you unless you prefer
 otherwise.
 
-There is no release yet, so fixes go into `main`.
+Fixes go into the next release, and I do not repair older ones.
 
 ## What counts
 

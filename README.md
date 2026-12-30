@@ -5,8 +5,9 @@ you already keep in Nextcloud or in a folder, without moving or changing them,
 and it can also store photos you upload to it. Camera RAW, HEIC, AVIF and JPEG XL
 files work next to JPEG, and you can search by what a photo shows.
 
-**It is still in development, so please don't trust it with your photos yet.**
-There is no release, and an update can require a new, empty database.
+**It is new, so please keep a backup of your photos,** as you should with any program that
+looks after them. The gallery changes your files only where you allow it, and deletes one
+for good only when you ask it to.
 
 ## What you can do with it
 
@@ -30,19 +31,18 @@ There is no release, and an update can require a new, empty database.
 
 ## What I am working on
 
-1. The first release.
-2. Bringing along tags, albums and captions from other programs: XMP files first, then Google
+1. Bringing along tags, albums and captions from other programs: XMP files first, then Google
    Photos and Lightroom.
-3. Videos.
+2. Videos.
 
 ## Try it
 
 With Docker on a Linux machine:
 
 ```sh
-git clone https://github.com/lukaszliniewicz/carlina-gallery.git
+curl -L https://github.com/lukaszliniewicz/carlina-gallery/releases/latest/download/carlina-gallery.tar.gz | tar xz
 cd carlina-gallery
-docker compose up --build --detach
+docker compose up --detach
 ```
 
 After a few minutes, open <http://localhost:8088> and create your account.

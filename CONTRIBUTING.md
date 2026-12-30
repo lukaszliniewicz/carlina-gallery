@@ -56,6 +56,9 @@ After a change to the web interface, run `make dev-web` and reload the page. Aft
 a change to Go code, run `make dev-up` again. `make dev-stop` stops everything, and
 `make dev-reset` deletes the development database and pictures and starts again.
 
+`make images` builds the gallery as people get it, and
+`GALLERY_VERSION=dev docker compose up --detach` starts it.
+
 ## Check a change
 
 ```sh
@@ -86,3 +89,10 @@ two, so only GitHub runs it for every change. A new list belongs there.
 
 [AGENTS.md](AGENTS.md) lists the rules that keep photos and private data safe. They
 apply to people as well.
+
+## A release
+
+A tag such as `v1.2.3` on `main` builds and publishes the images. It also prepares the
+release on GitHub as a draft, with the archive that people download. I write there what is new,
+and whether `compose.yaml` or the scripts have changed, and publish it as the latest one. The
+releases with the search model must never be the latest.

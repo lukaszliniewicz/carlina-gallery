@@ -5,16 +5,18 @@
 #
 #   GALLERY_PORT=8088
 #   GALLERY_ADDRESS=https://photos.example.com
+#   GALLERY_VERSION=1.0.0
 #
 # GALLERY_ADDRESS is the address in the browser. It is needed for https, behind
-# a proxy such as Caddy, nginx or Traefik.
+# a proxy such as Caddy, nginx or Traefik. Without GALLERY_VERSION you get the
+# newest version. The instructions are at
+# https://github.com/lukaszliniewicz/carlina-gallery/blob/main/docs/installation.md
 
 name: carlina-gallery
 
 services:
   gallery:
-    build: .
-    image: carlina-gallery
+    image: ghcr.io/lukaszliniewicz/carlina-gallery:${GALLERY_VERSION:-latest}
     ports:
       - ${GALLERY_PORT:-8088}:8088
     environment:
@@ -39,10 +41,7 @@ services:
   # The database has no network and no password. Only the gallery can reach it,
   # through the shared folder with its socket.
   database:
-    build:
-      context: .
-      dockerfile: docker/database.Dockerfile
-    image: carlina-gallery-database
+    image: ghcr.io/lukaszliniewicz/carlina-gallery-database:${GALLERY_VERSION:-latest}
     network_mode: none
     volumes:
       - database:/var/lib/postgresql
