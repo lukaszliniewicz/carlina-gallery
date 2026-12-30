@@ -161,10 +161,10 @@ function saying({ condition, label, missing }: NamedCondition): string | undefin
   if (name) return name;
   if (condition.favourite === 'mine') return t.pages.favourites;
   if (condition.person === null) return t.search.nameless;
-  const { place, added } = condition as { place?: unknown; added?: { from?: string } };
+  const { place, added } = condition as { place?: unknown; added?: { from?: string; before?: string } };
   if (place && typeof place === 'object') return t.search.area;
   // An album keeps the day from which it began to count.
-  if (added?.from && /^\d{4}-\d\d-\d\d$/.test(added.from)) return t.search.addedSince(dayTitle(added.from, true));
+  if (added?.from && !added.before && /^\d{4}-\d\d-\d\d$/.test(added.from)) return t.search.addedSince(dayTitle(added.from, true));
   const text = JSON.stringify(condition);
   const fitting = names.find((one) => JSON.stringify(named[one]) === text);
   return fitting ? t.search.named[fitting] : label;

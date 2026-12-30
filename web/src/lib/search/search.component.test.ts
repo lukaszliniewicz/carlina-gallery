@@ -151,6 +151,7 @@ describe('search', () => {
     expect(sentence([
       { condition: { place: { west: 18, south: 54, east: 19, north: 55 } } }, { condition: { taken: '2024' }, label: '2024' }, { condition: { added: { from: '2026-11-29' } } }
     ])).toBe('Part of the map, 2024, Added since 29 Nov 2026');
+    expect(sentence([{ condition: { added: { from: '2026-11-29', before: '2026-11-30' } } }])).toBe('');
   });
 
   it('asks for names that it does not know, and says when there is none', async () => {
