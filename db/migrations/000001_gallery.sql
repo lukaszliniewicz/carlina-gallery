@@ -7,7 +7,8 @@
 -- What the tables below use before they are all there.
 SET LOCAL check_function_bodies = FALSE;
 
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
+-- Without its place, it would go into the schema that is called like the user of the database.
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
 
 CREATE FUNCTION carlina.advance_source_attachment_generation() RETURNS trigger
     LANGUAGE plpgsql
