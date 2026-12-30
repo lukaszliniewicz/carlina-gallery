@@ -317,11 +317,13 @@ func (folder *localFolder) makeFolders(directory string) (int, error) {
 // fileInTrash is a file in the trash that somebody wants to delete for good. It stays
 // open between the look at what is in it and the deletion.
 type fileInTrash struct {
-	folder  *localFolder
-	parent  int
-	file    *localFile
-	digest  string
-	deleted bool
+	folder *localFolder
+	parent int
+	file   *localFile
+	digest string
+	// decided: the file is closed, so nobody can look again, and answer is what came of it.
+	decided bool
+	answer  error
 }
 
 // openInTrash reads what is at a place in the trash of the folder.
@@ -357,14 +359,19 @@ func (folder *localFolder) openInTrash(ctx context.Context, filePath string) (*f
 func (found *fileInTrash) SHA256() string { return found.digest }
 
 // Delete deletes the file that was read. ErrChanged means that there is another one by
-// now, or that somebody has written to it.
+// now, or that somebody has written to it. The second call has the answer of the first.
 func (found *fileInTrash) Delete() error {
-	if found.deleted {
-		return nil
-	}
 	if found.file == nil {
 		return ErrChanged
 	}
+	if !found.decided {
+		found.answer = found.delete()
+		found.decided = true
+	}
+	return found.answer
+}
+
+func (found *fileInTrash) delete() error {
 	filePath := found.file.entry.Path
 	read, err := statLocal(int(found.file.file.Fd()), "")
 	if err != nil {
@@ -386,7 +393,6 @@ func (found *fileInTrash) Delete() error {
 	if err := unix.Unlinkat(found.parent, path.Base(filePath), 0); err != nil && !errors.Is(err, unix.ENOENT) {
 		return err
 	}
-	found.deleted = true
 	// The file is gone, also if the disk has a problem with writing that down. Whoever
 	// tried again would find no file, so an error here would only say that it is there.
 	_ = syncFolder(found.parent)

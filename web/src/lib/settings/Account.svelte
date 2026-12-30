@@ -8,7 +8,8 @@
     auth: AuthenticatedSession;
     person: User;
     libraries: LibraryDirectory[];
-    onchanged: () => Promise<void>;
+    /** Says whether the lists are up to date. */
+    onchanged: () => Promise<boolean>;
   } = $props();
 
   type Question = { title: string; help: string; answer: string; act: () => Promise<unknown>; problem: string };
@@ -37,16 +38,19 @@
     if (busy) return;
     busy = true;
     problem = message = '';
+    let others = false;
     try {
       await act();
       question = undefined;
       if (done) message = done;
     } catch (error) {
       const code = error instanceof APIError ? error.code : '';
-      problem = code === 'identity_conflict' ? t.accounts.lastOwner : code === 'access_changed' ? t.accounts.accessChanged : failure;
+      others = code === 'access_changed';
+      if (!others) problem = code === 'identity_conflict' ? t.accounts.lastOwner : failure;
       refused += 1;
     } finally {
-      await onchanged();
+      const seen = await onchanged();
+      if (others) problem = seen ? t.accounts.accessChanged : t.accounts.accessChangedUnseen;
       busy = false;
     }
   }

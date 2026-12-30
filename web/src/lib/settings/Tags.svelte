@@ -15,6 +15,8 @@
   let parent = $state('');
   let below = $state('');
   let meaning = $state('');
+  /** The tag has its new name, but could not go to where it is shown yet. */
+  let stuck = $state(false);
   /** The tag that this one becomes a part of */
   let into = $state('');
   let busy = $state(false);
@@ -63,6 +65,7 @@
     name = tag.label;
     parent = place(tag);
     meaning = tag.description ?? '';
+    stuck = false;
     into = '';
     below = '';
     message = '';
@@ -105,12 +108,17 @@
   async function save(event: SubmitEvent, tag: Tag) {
     event.preventDefault();
     const steps: Step[] = [];
-    const renamed = name.trim() !== tag.label;
-    if (renamed) steps.push({ operation: 'rename', node_id: tag.id, label: name.trim() });
+    const wanted = name.trim();
+    const renamed = wanted !== tag.label;
     // With another name, it can really go to where it is shown.
-    if (parent !== place(tag) || (renamed && parent !== (tag.parent_id ?? ''))) steps.push({ operation: 'move', node_id: tag.id, parent_node_id: parent });
+    const follows = (renamed || stuck) && parent !== (tag.parent_id ?? '');
+    if (renamed) steps.push({ operation: 'rename', node_id: tag.id, label: wanted });
+    if (parent !== place(tag) || follows) steps.push({ operation: 'move', node_id: tag.id, parent_node_id: parent });
     if (meaning.trim() !== (tag.description ?? '')) steps.push({ operation: 'describe', node_id: tag.id, description: meaning.trim() });
-    if (await apply(steps) && changing === tag.id) changing = '';
+    const saved = await apply(steps);
+    if (changing !== tag.id) return;
+    if (saved) changing = '';
+    else stuck = follows && open?.label === wanted;
   }
 
   async function join(event: SubmitEvent, tag: Tag) {
@@ -154,7 +162,7 @@
                 <div class="actions">
                   <button
                     class="primary-action" type="submit"
-                    disabled={busy || (name.trim() === tag.label && parent === place(tag) && meaning.trim() === (tag.description ?? ''))}
+                    disabled={busy || (name.trim() === tag.label && parent === place(tag) && meaning.trim() === (tag.description ?? '') && !stuck)}
                   >{t.tags.save}</button>
                   <button
                     class="secondary-action" type="button" disabled={busy}

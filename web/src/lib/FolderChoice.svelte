@@ -120,7 +120,7 @@
     } catch (error) {
       if (error instanceof APIError && error.status === 409) {
         await load();
-        problem = t.folderChoice.changedElsewhere;
+        problem ||= t.folderChoice.changedElsewhere;
       } else problem = ruleProblem(error) ?? t.common.saveProblem;
     } finally {
       busy = false;

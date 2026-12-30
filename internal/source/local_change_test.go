@@ -357,8 +357,10 @@ func TestOnlyTheFileThatWasReadIsDeleted(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := ContentOf(t, root)
-			if err := file.Delete(); !errors.Is(err, ErrChanged) {
-				t.Errorf("delete = %v", err)
+			for range 2 { // The database can ask for a second try.
+				if err := file.Delete(); !errors.Is(err, ErrChanged) {
+					t.Errorf("delete = %v", err)
+				}
 			}
 			wantContent(t, root, "afterwards", before)
 		})
@@ -409,8 +411,10 @@ func TestAFileThatIsNotInTheTrash(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(root, trashFolder)); err != nil {
 		t.Fatal(err)
 	}
-	if err := file.Delete(); err != nil {
-		t.Errorf("delete a file that is gone = %v", err)
+	for range 2 {
+		if err := file.Delete(); err != nil {
+			t.Errorf("delete a file that is gone = %v", err)
+		}
 	}
 	if _, err := folder.openInTrash(t.Context(), "/"+trashFolder+"/b.jpg"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("open a file that is gone = %v", err)

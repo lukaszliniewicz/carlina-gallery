@@ -355,9 +355,10 @@ func (memory Memory) giveBack(ctx context.Context, transaction pgx.Tx, revisionI
 			return err
 		}
 		if old.Step != "" {
-			// What somebody has said about the old face can still be taken back.
+			// What somebody has said about the old face can still be taken back. A name stays as
+			// it is, whatever is in it.
 			if _, err := transaction.Exec(ctx, `
-				UPDATE carlina.people_steps SET before = replace(before::text, $2, $3)::jsonb
+				UPDATE carlina.people_steps SET before = regexp_replace(before::text, '(?<!\\|"name": )"' || $2 || '"', '"' || $3 || '"', 'g')::jsonb
 				WHERE library_id = $1::uuid AND before::text LIKE '%' || $2 || '%'`, memory.libraryID, old.FaceID, id); err != nil {
 				return err
 			}

@@ -221,7 +221,8 @@ func request(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
 
 // Lost asks for the cut-out of a face again whose file is gone. A mark is made like a new
 // one. Any other face loses its vectors, because the job that makes them again needs the
-// cut-out for that. Nothing happens while the search is off.
+// cut-out for that. Nothing happens while the search is off. As with a lost preview, the
+// gallery repairs this by itself: the file is gone for everybody, whoever has noticed it.
 func (repository *Repository) Lost(ctx context.Context, faceID string) error {
 	err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
 		chosen, err := lockSettings(ctx, transaction)

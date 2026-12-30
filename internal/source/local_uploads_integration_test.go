@@ -36,6 +36,8 @@ type uploading struct {
 	named, recorded func() error
 	// known comes when the gallery has the photo and before the upload knows it.
 	known func()
+	// removed comes when the part of an earlier request is gone.
+	removed func()
 }
 
 type noStore struct{}
@@ -87,6 +89,14 @@ func (g *uploading) RecordFolderUpload(ctx context.Context, session identity.Ses
 		g.known()
 	}
 	return result, err
+}
+
+func (g *uploading) RemovePart(ctx context.Context, sourceID, file, part string) error {
+	err := g.FolderUploads.RemovePart(ctx, sourceID, file, part)
+	if err == nil && g.removed != nil {
+		g.removed()
+	}
+	return err
 }
 
 func (g *uploading) request(folder, name, key, content string) upload.CreateRequest {
@@ -271,6 +281,54 @@ func TestAnUploadWaitsForTheEndOfTheInspection(t *testing.T) {
 	status, err := g.upload("/", "b.jpg", "b", "b")
 	if err := errors.Join(err, <-ended); err != nil || status.State != upload.StateFailed {
 		t.Errorf("the upload is %+v, %v", status, err)
+	}
+}
+
+// Somebody takes a right away while the browser sends a file again.
+func TestAnUploadGoesOnOnlyWithTheRight(t *testing.T) {
+	g := newUploading(t)
+	g.save(t, "a.jpg", "a", 0)
+	g.work(t)
+	g.written = func(string) error { return errors.New("the gallery stops") }
+	if _, err := g.upload("/", "b.jpg", "b", "b"); !errors.Is(err, upload.ErrFailed) {
+		t.Fatal(err)
+	}
+	g.written = nil
+	const token = `SELECT spool_token FROM carlina.upload_intents WHERE filename = 'b.jpg'`
+	before := g.text(token)
+	for name, change := range map[string][2]string{
+		"to change the folder": {`UPDATE carlina.source_bindings SET may_change = FALSE`, `UPDATE carlina.source_bindings SET may_change = TRUE`},
+		"to add photos": {`UPDATE carlina.library_memberships SET role = 'viewer' WHERE role = 'contributor'`,
+			`UPDATE carlina.library_memberships SET role = 'contributor' WHERE role = 'viewer'`},
+	} {
+		g.removed = func() { g.exec(t, change[0]) }
+		if _, err := g.upload("/", "b.jpg", "b", "b"); !errors.Is(err, upload.ErrForbidden) {
+			t.Errorf("without the right %s: %v", name, err)
+		}
+		if after := g.text(token); after != before {
+			t.Errorf("without the right %s, the request has taken the upload over", name)
+		}
+		g.exec(t, change[1])
+	}
+	g.removed = nil
+	g.mustUpload("/", "b.jpg", "b", "b")
+	g.wantFiles(map[string]string{"a.jpg": "a", "b.jpg": "b"})
+}
+
+// Somebody loses the library when their file is in its folder already. The gallery still
+// writes down what has become of it, but does not tell them.
+func TestAnUploadOfSomebodyWhoHasLeft(t *testing.T) {
+	g := newUploading(t)
+	g.save(t, "a.jpg", "a", 0)
+	g.work(t)
+	g.known = func() {
+		g.exec(t, `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = clock_timestamp() WHERE user_id = $1::uuid`, g.person.User.ID)
+	}
+	if status, err := g.upload("/", "b.jpg", "b", "b"); !errors.Is(err, upload.ErrNotFound) || status != (upload.Status{}) {
+		t.Errorf("the answer is %+v, %v", status, err)
+	}
+	if known := g.text(`SELECT (materialization_id IS NOT NULL)::text FROM carlina.upload_intents WHERE filename = 'b.jpg'`); known != "true" {
+		t.Error("the gallery does not know what has become of the file")
 	}
 }
 

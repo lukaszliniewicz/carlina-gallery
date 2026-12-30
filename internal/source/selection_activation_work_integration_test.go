@@ -588,7 +588,17 @@ func TestTakingBackTheRulesOfManyPhotos(t *testing.T) {
 	if entries, open, done := log(); entries != 1 || open != 1 || done {
 		t.Errorf("after somebody stops it, the log has %d entries, %d can be taken back, done %t", entries, open, done)
 	}
-	driveSelectionActivationWork(t, ctx, pool, coordinator, fixture.session, fixture.bindingID, activate(back, before.ActivePolicy.ID))
+
+	// Somebody has chosen the rules from before, and then takes the entry back as well.
+	chosen, same := activate(ctx, before.ActivePolicy.ID), activate(back, before.ActivePolicy.ID)
+	if chosen.Activation.ID != same.Activation.ID {
+		t.Errorf("the same rules are on their way twice")
+	}
+	another := changelog.TakingBack(ctx, "00000000-0000-4000-8000-000000000001", step)
+	if _, err := coordinator.ActivateSelectionPolicy(another, fixture.session, fixture.bindingID, before.ActivePolicy.ID, "test", nil); !errors.Is(err, ErrConflict) {
+		t.Errorf("another entry, while one is being taken back: %v", err)
+	}
+	driveSelectionActivationWork(t, ctx, pool, coordinator, fixture.session, fixture.bindingID, same)
 	if entries, open, done := log(); entries != 1 || open != 0 || !done {
 		t.Errorf("in the end, the log has %d entries, %d can be taken back, done %t", entries, open, done)
 	}

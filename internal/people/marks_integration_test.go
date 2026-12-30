@@ -10,6 +10,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
@@ -650,6 +651,49 @@ func TestTakingBackASecondFaceOfAPersonInAPhoto(t *testing.T) {
 }
 
 // Anna is in another photo too, so she stays visible.
+// A mark that comes back shows the person again, also if nothing else does any more.
+func TestAMarkComesBackWhenItsPhotoIsInSight(t *testing.T) {
+	g := newGallery(t)
+	g.facesOn(t, true)
+	g.photo(t, seen{name: "a"})
+	g.name(t, "Anna", "a")
+	photo := g.emptyPhoto(t)
+	remove := func(faceID string) string {
+		t.Helper()
+		undo, err := g.DeleteMark(t.Context(), g.by(t, g.UserID), faceID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return undo
+	}
+	hide := func(which string) {
+		t.Helper()
+		if _, err := g.pool.Exec(t.Context(), `UPDATE carlina.listed_photos SET origin_id = gen_random_uuid() WHERE `+which, photo.AssetID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	face, _, err := g.markName(t, g.UserID, photo.AssetID, "Anna", box(0.05, 0.2, 0.2, 0.2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	undo := remove(face.Face.ID)
+	hide(`asset_id <> $1::uuid`)
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), undo); err != nil {
+		t.Errorf("with the photo in sight: %v", err)
+	}
+	if _, err := photos.Repair(t.Context(), g.pool); err != nil {
+		t.Fatal(err)
+	}
+	undo = remove(face.Face.ID)
+	hide(`asset_id = $1::uuid`)
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), undo); !errors.Is(err, photolist.ErrNotFound) {
+		t.Errorf("with the photo out of sight: %v", err)
+	}
+	if _, err := photos.Repair(t.Context(), g.pool); err != nil { // Every test has to leave the list right.
+		t.Fatal(err)
+	}
+}
+
 func TestAFaceInAPhotoThatIsOutOfSightIsNotTakenBack(t *testing.T) {
 	g := newGallery(t)
 	g.facesOn(t, true)

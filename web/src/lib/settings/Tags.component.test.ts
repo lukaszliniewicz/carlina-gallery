@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { fakeServer, status } from '../../test/fake-server';
+import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
 import { library, session, uuid } from '../../test/fixtures';
 import Tags from './Tags.svelte';
 import type { Tag } from './taxonomy';
@@ -62,6 +62,32 @@ describe('the tags of a library', () => {
       { operation: 'rename', node_id: hidden, label: 'Old box kite', expected_generation: 7 },
       { operation: 'move', node_id: hidden, parent_node_id: kites, expected_generation: 8 }
     ]);
+  });
+
+  it('still moves a tag that has got its new name but could not move at once', async () => {
+    const hidden = uuid(5);
+    const named = (label: string) => [...joined, tag(hidden, label, { parent_id: kite, deprecated: true })];
+    const { user } = show(named('Box kite'), answer(joined));
+    await user.click(await screen.findByRole('button', { name: /^Box kite .+/ }));
+    const name = screen.getByRole('textbox', { name: 'Name' });
+    await user.clear(name);
+    await user.type(name, 'Old box kite');
+    let works = false;
+    const server = fakeServer({
+      [`GET ${address}`]: answer(named('Old box kite'), 8),
+      [`POST ${address}/commands`]: ({ body }: RecordedRequest) => {
+        if ((body as { operation: string }).operation === 'rename') return answer(named('Old box kite'), 8);
+        return works ? answer(joined, 9) : status(503);
+      }
+    });
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('alert');
+    works = true;
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('status');
+    const move = { operation: 'move', node_id: hidden, parent_node_id: kites, expected_generation: 8 };
+    expect(server.calls(`POST ${address}/commands`).map(({ body }) => body))
+      .toEqual([{ operation: 'rename', node_id: hidden, label: 'Old box kite', expected_generation: 7 }, move, move]);
   });
 
   it('says what to do when both have a tag of the same name below them', async () => {

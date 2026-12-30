@@ -100,6 +100,17 @@ func (repository *Repository) startSelectionActivationIfNeeded(ctx context.Conte
 		if existingPolicy != policy.ID || previous != authorization.ActivePolicyID || generation != authorization.SelectionGeneration || revision != authority {
 			return nil, ErrConflict
 		}
+		if entry := changelog.TakenBackIn(ctx); entry != "" {
+			// Somebody takes back what is on its way back anyway. The entry is done with it.
+			linked, err := tx.Exec(ctx, `UPDATE carlina.source_selection_activation_work SET takes_back=$2::uuid
+ WHERE work_id=$1::uuid AND COALESCE(takes_back,$2::uuid)=$2::uuid`, existingID, entry)
+			if err != nil {
+				return nil, fmt.Errorf("link an entry of the log to a choice of folders: %w", err)
+			}
+			if linked.RowsAffected() == 0 {
+				return nil, ErrConflict
+			}
+		}
 		return scanSelectionActivation(tx.QueryRow(ctx, `SELECT `+selectionActivationColumns+` FROM carlina.source_selection_activation_work WHERE work_id=$1::uuid`, existingID))
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {

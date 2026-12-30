@@ -4,7 +4,7 @@
   import { t } from '../text';
   import { createLibrary } from './accounts';
 
-  let { people, libraries, onchanged }: { people: User[]; libraries: LibraryDirectory[]; onchanged: () => Promise<void> } = $props();
+  let { people, libraries, onchanged }: { people: User[]; libraries: LibraryDirectory[]; onchanged: () => Promise<unknown> } = $props();
 
   const id = $props.id();
   const owners = $derived(people.filter(({ state }) => state === 'active'));

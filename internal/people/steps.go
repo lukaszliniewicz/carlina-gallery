@@ -436,8 +436,9 @@ func (step *step) maySeeAgain(ctx context.Context) error {
 	var hidden bool
 	if err := step.QueryRow(ctx, `
 		WITH back AS MATERIALIZED (
-			SELECT was.person AS person_id, face.asset_id
-			FROM jsonb_to_recordset($2::jsonb) AS was (id uuid, person uuid) JOIN carlina.person_faces AS face ON face.face_id = was.id
+			SELECT was.person AS person_id, COALESCE(face.asset_id, was.asset) AS asset_id
+			FROM jsonb_to_recordset($2::jsonb) AS was (id uuid, person uuid, asset uuid) LEFT JOIN carlina.person_faces AS face ON face.face_id = was.id
+			WHERE face.face_id IS NOT NULL OR was.id = ANY($5::uuid[]) -- A mark that was deleted comes back, too.
 		)
 		SELECT EXISTS (
 			SELECT FROM (SELECT unnest($1::uuid[]) AS id UNION SELECT person_id FROM back) AS person
@@ -450,7 +451,7 @@ func (step *step) maySeeAgain(ctx context.Context) error {
 		) OR EXISTS (
 			SELECT FROM unnest($4::uuid[]) AS marked (asset_id)
 			WHERE NOT EXISTS (SELECT FROM carlina.listed_photos AS photo WHERE photo.asset_id = marked.asset_id AND photo.origin_id = ANY($3::uuid[])))`,
-		step.people(), step.before.Faces, step.origins, step.assets()).Scan(&hidden); err != nil {
+		step.people(), step.before.Faces, step.origins, step.assets(), markedIDs(step.before.RemovedMarks)).Scan(&hidden); err != nil {
 		return err
 	}
 	if hidden {
