@@ -70,8 +70,10 @@ COPY --from=libjxl /out/usr/local/ /usr/local/
 COPY --from=libraw /out/usr/local/ /usr/local/
 ADD --checksum=sha256:7871fc98498d90879d866b7de46cb52209dc859de7662dd6f596e7b0ff95014b \
   https://github.com/libvips/libvips/releases/download/v${LIBVIPS}/vips-${LIBVIPS}.tar.xz libvips.tar.xz
+COPY scripts/libvips-raw-light.patch ./
 # Only the formats and features that the gallery uses.
 RUN tar --extract --no-same-owner --strip-components=1 --file libvips.tar.xz \
+    && patch --strip=1 --fuzz=0 --input libvips-raw-light.patch \
     && ldconfig \
     && meson setup build --prefix /usr/local --libdir lib --buildtype release \
       -Dauto_features=disabled -Dcplusplus=false -Ddeprecated=false -Dexamples=false \
