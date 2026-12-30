@@ -408,6 +408,7 @@ export const settingsTexts = {
       sface: (count: number) => `The built-in model still has to look at the faces in ${count === 1 ? 'one photo' : `${number(count)} photos`}. Until then, the stronger one is at work. The names that you have given stay.`
     },
     almost: 'The new model has looked at all faces and takes over in a few minutes.',
+    notAll: 'The new model could not look at all faces. If only very few are missing, it takes over in a few minutes. Otherwise, the one from before stays at work until you have tried again.',
     waiting: (count: number) => `${many('One photo is', 'photos are')(count)} still to be searched. You can go on using the gallery meanwhile.`,
     ready: 'All photos have been searched.',
     faces: (count: number) => `${many('One face', 'faces')(count)} found.`,

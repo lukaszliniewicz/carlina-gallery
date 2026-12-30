@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
@@ -71,6 +71,15 @@ describe('settings for faces', () => {
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText(/^The stronger model still has to look at the faces in 1,200 photos\./)).toBeTruthy();
     expect(server.calls(`PUT ${path}`)[0].body).toEqual({ enabled: true, model: 'buffalo_l', terms_accepted: true });
+  });
+
+  it('does not promise that a model takes over that could not look at all faces', async () => {
+    await show({ enabled: true, searched: 9, model: { ...stronger, state: 'learning' } });
+    expect(screen.getByText(/takes over in a few minutes\.$/)).toBeTruthy();
+    cleanup();
+    await show({ enabled: true, searched: 9, failed: 2, model: { ...stronger, state: 'learning' } });
+    expect(screen.getByText(/^The new model could not look at all faces\./)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 
   it('does not ask again about terms that were accepted before', async () => {

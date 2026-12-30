@@ -179,16 +179,40 @@ func (records *Records) Follow(ctx context.Context, topic string,
 	return err
 }
 
-// logChange keeps the whole record before and after, which takes the change back. That
-// of the AI services stays out of it.
+// byItself are the fields that the gallery changes by itself. They are not in the log,
+// because they would keep a change from being taken back.
+var byItself = map[string][]string{changelog.Faces: {"models", "leftover"}}
+
+// chosen returns a record without these fields.
+func chosen(topic string, record []byte) (json.RawMessage, error) {
+	if len(byItself[topic]) == 0 {
+		return record, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(record, &fields); err != nil {
+		return nil, fmt.Errorf("decode %s settings: %w", topic, err)
+	}
+	for _, name := range byItself[topic] {
+		delete(fields, name)
+	}
+	return json.Marshal(fields)
+}
+
+// logChange keeps the record before and after, which takes the change back. That of the AI
+// services stays out of it.
 func logChange(ctx context.Context, transaction pgx.Tx, actor Actor, topic string, before, after []byte) error {
-	if !slices.Contains([]string{changelog.Importing, changelog.Previews, changelog.Faces, changelog.Map, changelog.Nextcloud}, topic) ||
-		changelog.Same(before, after) {
+	if !slices.Contains([]string{changelog.Importing, changelog.Previews, changelog.Faces, changelog.Map, changelog.Nextcloud}, topic) {
 		return nil
 	}
-	return changelog.LogSetting(ctx, transaction, actor.UserID, actor.SessionID, changelog.SettingChange{
-		Of: topic, Name: topic, Before: json.RawMessage(before), After: json.RawMessage(after),
-	})
+	was, err := chosen(topic, before)
+	if err != nil {
+		return err
+	}
+	is, err := chosen(topic, after)
+	if err != nil || changelog.Same(was, is) {
+		return err
+	}
+	return changelog.LogSetting(ctx, transaction, actor.UserID, actor.SessionID, changelog.SettingChange{Of: topic, Name: topic, Before: was, After: is})
 }
 
 // PutBack replaces the record of a topic by an earlier one, if it is still as it was

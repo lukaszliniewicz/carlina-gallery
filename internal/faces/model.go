@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -126,25 +127,28 @@ func (service *Service) Run(ctx context.Context, logger *slog.Logger) {
 // follow does what is left to do after somebody has chosen a model.
 func (service *Service) follow(ctx context.Context) error {
 	var chosen record
-	ready, err := service.fetching.Fetch(ctx, func(ctx context.Context) (needed bool, err error) {
+	ready, missing := service.fetching.Fetch(ctx, func(ctx context.Context) (needed bool, err error) {
 		chosen, err = service.settings(ctx)
 		return chosen.needsFiles(), err
 	})
-	if err != nil {
-		return err
+	// The way back to SFace needs no files, although BuffaloL is still in use.
+	if missing != nil && chosen.model() == BuffaloL {
+		return missing
 	}
-	if chosen.Leftover && !chosen.needsFiles() {
+	remove := chosen.Leftover && !chosen.needsFiles()
+	if remove {
 		if err := service.Files.Remove(); err != nil {
 			return fmt.Errorf("remove the files of a model for faces: %w", err)
 		}
 	}
-	err = service.records.Follow(ctx, settingsTopic, func(ctx context.Context, transaction pgx.Tx, current []byte) (any, error) {
+	err := service.records.Follow(ctx, settingsTopic, func(ctx context.Context, transaction pgx.Tx, current []byte) (any, error) {
 		var now record
 		if err := json.Unmarshal(current, &now); err != nil {
 			return nil, fmt.Errorf("decode the settings of faces: %w", err)
 		}
 		before := now
-		if !now.needsFiles() {
+		// Somebody may have stopped the download only just now. The next look removes it.
+		if remove && !now.needsFiles() {
 			now.Leftover = false
 		}
 		if ready || now.model() != BuffaloL {
@@ -161,7 +165,7 @@ func (service *Service) follow(ctx context.Context) error {
 		return fmt.Errorf("change the model for faces: %w", err)
 	}
 	_, err = service.TopUp(ctx)
-	return err
+	return errors.Join(missing, err)
 }
 
 // learn has the chosen model look at all faces. The one from before stays in use until
@@ -210,7 +214,8 @@ func (repository *Repository) changeOver(ctx context.Context) error {
 		if err := json.Unmarshal(current, &chosen); err != nil {
 			return nil, fmt.Errorf("decode the settings of faces: %w", err)
 		}
-		if !chosen.Enabled || len(chosen.Models) < 2 {
+		// If somebody has just changed their mind, follow sees to the second one.
+		if !chosen.Enabled || len(chosen.Models) < 2 || chosen.Models[1] != chosen.model() {
 			return nil, nil
 		}
 		var ready bool

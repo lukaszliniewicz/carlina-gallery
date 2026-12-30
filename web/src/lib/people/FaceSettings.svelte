@@ -108,7 +108,7 @@
               <progress value={model.fetched_bytes} max={model.bytes} aria-label={t.ai.own.progress}></progress>
             {/if}
           {:else if model.state === 'learning'}
-            <p>{status.waiting ? t.faceSettings.learning[model.name](status.waiting) : t.faceSettings.almost}</p>
+            <p>{status.waiting ? t.faceSettings.learning[model.name](status.waiting) : status.failed ? t.faceSettings.notAll : t.faceSettings.almost}</p>
           {:else}
             <p>{status.waiting ? t.faceSettings.waiting(status.waiting) : t.faceSettings.ready}</p>
           {/if}

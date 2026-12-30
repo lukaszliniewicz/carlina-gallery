@@ -40,6 +40,10 @@ func (stub *stubFaces) Enabled(context.Context) (bool, error) { return stub.stat
 
 func (stub *stubFaces) Model(context.Context) (faces.Model, error) { return stub.model, nil }
 
+func (stub *stubFaces) Chosen(context.Context) (faces.Chosen, error) {
+	return faces.Chosen{Enabled: stub.status.Enabled, Model: stub.model.Name}, nil
+}
+
 func (stub *stubFaces) Choose(_ context.Context, actor settings.Actor, choice faces.Choice) error {
 	if choice.Enabled != nil {
 		stub.status.Enabled = *choice.Enabled

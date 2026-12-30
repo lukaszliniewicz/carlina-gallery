@@ -405,6 +405,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
       sface: (count) => `Wbudowany model ma jeszcze do obejrzenia twarze na zdjęciach: ${number(count)}. Do tego czasu pracuje mocniejszy. Nadane imiona pozostaną.`
     },
     almost: 'Nowy model obejrzał już wszystkie twarze i za kilka minut przejmie pracę.',
+    notAll: 'Nowy model nie zdołał obejrzeć wszystkich twarzy. Jeśli brakuje tylko kilku, za kilka minut przejmie pracę. W przeciwnym razie do ponownej próby pracuje poprzedni.',
     waiting: (count) => `Do przeszukania pozostało jeszcze: ${photos(count)}. W tym czasie można normalnie korzystać z galerii.`,
     ready: 'Wszystkie zdjęcia zostały przeszukane.',
     faces: (count) => `Znaleziono: ${faces(count)}.`,

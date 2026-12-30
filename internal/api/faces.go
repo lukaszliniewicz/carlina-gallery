@@ -14,6 +14,7 @@ type FaceSettings interface {
 	Enabled(context.Context) (bool, error)
 	Status(context.Context) (faces.Status, error)
 	Model(context.Context) (faces.Model, error)
+	Chosen(context.Context) (faces.Chosen, error)
 	// Unsearched is for everybody, about the photos that they see.
 	Unsearched(ctx context.Context, userID string) (photos int, err error)
 	Choose(context.Context, settings.Actor, faces.Choice) error

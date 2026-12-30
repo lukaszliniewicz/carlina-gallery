@@ -17,7 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -825,16 +825,28 @@ func (f *faceFixture) originalOf(t *testing.T, width, height int) testsupport.Or
 	return original
 }
 
-// modelServer has the file of the other model. It answers only once released is closed.
-func (f *faceFixture) modelServer(t *testing.T) (service *faces.Service, release func()) {
+// What the server with the file of the other model does.
+const (
+	notThere int32 = iota
+	stopsHalfway
+	sendsAll
+)
+
+// modelServer has the file of the other model.
+func (f *faceFixture) modelServer(t *testing.T) (service *faces.Service, does *atomic.Int32) {
 	t.Helper()
-	contents, released := []byte("numbers about faces"), make(chan struct{})
+	contents, does := []byte("numbers about faces"), new(atomic.Int32)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		select {
-		case <-released:
-			http.ServeContent(writer, request, "", time.Time{}, bytes.NewReader(contents))
-		default:
+		switch does.Load() {
+		case notThere:
 			http.NotFound(writer, request)
+		case stopsHalfway:
+			writer.Header().Set("Content-Length", strconv.Itoa(len(contents)))
+			_, _ = writer.Write(contents[:7])
+			_ = http.NewResponseController(writer).Flush()
+			<-request.Context().Done()
+		default:
+			http.ServeContent(writer, request, "", time.Time{}, bytes.NewReader(contents))
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -849,7 +861,20 @@ func (f *faceFixture) modelServer(t *testing.T) (service *faces.Service, release
 		service.Run(ctx, slog.New(slog.DiscardHandler))
 	}()
 	t.Cleanup(func() { stop(); <-done })
-	return service, sync.OnceFunc(func() { close(released) })
+	return service, does
+}
+
+// waitForBytes returns when that much of the file is there.
+func waitForBytes(t *testing.T, service *faces.Service, want int64) {
+	t.Helper()
+	var here int64
+	for range 1000 {
+		if _, here = service.Files.Sizes(); here == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%d bytes of the file are there, want %d", here, want)
 }
 
 func (f *faceFixture) choose(t *testing.T, service *faces.Service, model string) {
@@ -875,7 +900,7 @@ func (f *faceFixture) waitForModel(t *testing.T, service *faces.Service, name, s
 
 func TestAnotherModelLearnsWhileThePresentOneStaysInUse(t *testing.T) {
 	f := newFaceFixture(t)
-	service, release := f.modelServer(t)
+	service, server := f.modelServer(t)
 	f.switchOn(t, true)
 	f.unseenPhoto(t)
 	f.maintain(t)
@@ -894,7 +919,7 @@ func TestAnotherModelLearnsWhileThePresentOneStaysInUse(t *testing.T) {
 	}
 
 	// Now it is there, but does not work. Then it is not put to use.
-	release()
+	server.Store(sendsAll)
 	f.unable = media.BuffaloL
 	f.choose(t, service, faces.BuffaloL) // Somebody tries again.
 	f.waitForModel(t, service, faces.BuffaloL, faces.StateLearning, "")
@@ -919,6 +944,18 @@ func TestAnotherModelLearnsWhileThePresentOneStaysInUse(t *testing.T) {
 		t.Errorf("vectors = %v after half of the photos", got)
 	}
 	f.runAll(t)
+	// Whoever changes their mind right before it takes over keeps the present one.
+	present, other := faces.SFace, faces.BuffaloL
+	if err := f.faces.Choose(t.Context(), f.admin, faces.Choice{Model: &present}); err != nil {
+		t.Fatal(err)
+	}
+	f.maintain(t)
+	if got := f.vectors(t); got[media.SFace] != 4 {
+		t.Errorf("vectors = %v, although the other model is not wanted any more", got)
+	}
+	if err := f.faces.Choose(t.Context(), f.admin, faces.Choice{Model: &other}); err != nil {
+		t.Fatal(err)
+	}
 	f.maintain(t)
 	f.runAll(t)
 	f.waitForModel(t, service, faces.BuffaloL, faces.StateInUse, "")
@@ -957,8 +994,8 @@ func TestAnotherModelLearnsWhileThePresentOneStaysInUse(t *testing.T) {
 
 func TestTheWayBackToTheModelOfTheGallery(t *testing.T) {
 	f := newFaceFixture(t)
-	service, release := f.modelServer(t)
-	release()
+	service, server := f.modelServer(t)
+	server.Store(sendsAll)
 	// Nobody has named anybody yet, so nobody misses the first model.
 	f.switchOn(t, true)
 	f.unseenPhoto(t)
@@ -996,15 +1033,7 @@ func TestTheWayBackToTheModelOfTheGallery(t *testing.T) {
 	}
 	// The next look finds that the file has no use any more.
 	f.choose(t, service, faces.SFace)
-	for range 1000 {
-		if _, here := service.Files.Sizes(); here == 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if _, here := service.Files.Sizes(); here != 0 {
-		t.Errorf("%d bytes of the file are left", here)
-	}
+	waitForBytes(t, service, 0)
 
 	// Without any faces, the chosen model is the only one.
 	f.choose(t, service, faces.BuffaloL)
@@ -1014,6 +1043,51 @@ func TestTheWayBackToTheModelOfTheGallery(t *testing.T) {
 	}
 	f.waitForModel(t, service, faces.BuffaloL, faces.StateInUse, "")
 	f.expect(t, faces.Status{})
+}
+
+func TestTheWayBackNeedsNoFile(t *testing.T) {
+	f := newFaceFixture(t)
+	service, server := f.modelServer(t)
+	f.switchOn(t, true)
+	f.unseenPhoto(t)
+	f.maintain(t)
+	f.runAll(t)
+
+	// Whoever stops the download halfway does not keep half of it.
+	server.Store(stopsHalfway)
+	f.choose(t, service, faces.BuffaloL)
+	waitForBytes(t, service, 7)
+	f.choose(t, service, faces.SFace)
+	waitForBytes(t, service, 0)
+	f.waitForModel(t, service, faces.SFace, faces.StateInUse, "")
+
+	server.Store(sendsAll)
+	f.choose(t, service, faces.BuffaloL)
+	f.waitForModel(t, service, faces.BuffaloL, faces.StateInUse, "")
+	f.maintain(t)
+	f.runAll(t)
+	testsupport.Exec(t, f.pool, `UPDATE carlina.people SET name = 'Anna' WHERE person_id = (SELECT min(person_id::text)::uuid FROM carlina.people)`)
+
+	// The file is lost, and does not come again.
+	server.Store(notThere)
+	if err := service.Files.Remove(); err != nil {
+		t.Fatal(err)
+	}
+	f.choose(t, service, faces.SFace)
+	for range 1000 {
+		if f.number(t, `SELECT count(*) FROM carlina.settings WHERE topic = 'faces' AND value->'models' ? 'sface'`) == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for range 2 {
+		f.maintain(t)
+		f.runAll(t)
+	}
+	f.waitForModel(t, service, faces.SFace, faces.StateInUse, "")
+	if got := f.vectors(t); len(got) != 1 || got[media.SFace] != 2 {
+		t.Errorf("vectors = %v, want only those of the model of the gallery", got)
+	}
 }
 
 // After an update of the gallery, the model that comes with it may have another

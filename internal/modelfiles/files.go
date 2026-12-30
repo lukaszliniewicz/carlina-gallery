@@ -204,12 +204,12 @@ func (files *Files) fetch(ctx context.Context, file File) error {
 			return err
 		}
 	}
+	unpacked := int64(0)
+	if file.In != nil {
+		unpacked = file.Bytes
+	}
 	for here := sizeOf(part); here < file.fetched(); {
-		needed := file.fetched() - here
-		if file.In != nil {
-			needed += file.Bytes
-		}
-		if disk, err := computer.Look(files.Directory); err == nil && disk.FreeDiskBytes < needed+roomToSpare {
+		if !files.haveRoom(file.fetched() - here + unpacked) {
 			return NoRoom
 		}
 		err := files.download(ctx, file, part, here)
@@ -219,12 +219,22 @@ func (files *Files) fetch(ctx context.Context, file File) error {
 		}
 	}
 	if file.In != nil {
+		// All of it may have come before a restart.
+		if !files.haveRoom(unpacked) {
+			return NoRoom
+		}
 		return file.unpack(part, path)
 	}
 	if !file.is(part) {
 		return errors.Join(Damaged, os.Remove(part))
 	}
 	return os.Rename(part, path)
+}
+
+// haveRoom says whether that much fits on the disk. Where nobody knows, it does.
+func (files *Files) haveRoom(bytes int64) bool {
+	disk, err := computer.Look(files.Directory)
+	return err != nil || disk.FreeDiskBytes >= bytes+roomToSpare
 }
 
 // unpack makes the file from the part of the ZIP file, which is gone then.

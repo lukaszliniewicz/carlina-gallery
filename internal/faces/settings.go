@@ -15,10 +15,16 @@ import (
 
 const settingsTopic = "faces"
 
-type record struct {
+// Chosen is what somebody has chosen.
+type Chosen struct {
 	Enabled bool `json:"enabled"`
-	// Model is what somebody has chosen. Without a choice, it is SFace.
+	// Model is empty without a choice, which means SFace.
 	Model string `json:"model,omitempty"`
+}
+
+// The log of changes leaves out what does not belong to Chosen, see package settings.
+type record struct {
+	Chosen
 	// Models are those that are kept busy, the one in use first. The gallery changes them by
 	// itself, see follow and changeOver. It is empty at first, for SFace.
 	Models []string `json:"models,omitempty"`
@@ -40,6 +46,12 @@ func (repository *Repository) settings(ctx context.Context) (record, error) {
 	var chosen record
 	err := repository.records.Read(ctx, settingsTopic, &chosen)
 	return chosen, err
+}
+
+// Chosen returns what somebody has chosen.
+func (repository *Repository) Chosen(ctx context.Context) (Chosen, error) {
+	chosen, err := repository.settings(ctx)
+	return chosen.Chosen, err
 }
 
 // Enabled says whether photos are searched for faces.

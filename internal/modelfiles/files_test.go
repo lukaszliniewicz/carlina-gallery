@@ -212,6 +212,15 @@ func TestAFileInsideAZIPFile(t *testing.T) {
 		}
 		published.contents["all.zip"], published.answer = archive.Bytes(), nil
 	}
+
+	if _, err := computer.Look(t.TempDir()); err == nil { // Only Linux says how large its disk is.
+		files.put(t, "model.part", archive.Bytes()[start:start+size])
+		files.Files[0].Bytes = 1 << 60
+		var got Problem
+		if err := files.Fetch(t.Context()); !errors.As(err, &got) || got != NoRoom || !slices.Equal(there(), []string{"model.part"}) {
+			t.Errorf("no room to unpack it: %v, files %q", err, there())
+		}
+	}
 }
 
 func TestCheckedFilesAreThereForEverybodyAtOnce(t *testing.T) {

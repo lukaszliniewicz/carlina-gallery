@@ -139,6 +139,39 @@ func TestAProgramSetsUpTheGalleryWithTools(t *testing.T) {
 	}
 }
 
+// The gallery goes on changing the settings of faces by itself after somebody has chosen a
+// model. That does not keep the choice from being taken back.
+func TestAProgramsChoiceOfAModelForFacesIsTakenBack(t *testing.T) {
+	gallery := newRealGallery(t, identity.ScopeAdmin)
+	const path = "/api/v1/admin/settings/faces"
+	settings := func() string {
+		return gallery.query(t, `SELECT value::text FROM carlina.settings WHERE topic = 'faces'`)
+	}
+	put := func(body string) {
+		t.Helper()
+		if response := gallery.send(gallery.key, http.MethodPut, path, body); response.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", body, response.Code, response.Body)
+		}
+	}
+	put(`{"enabled":true}`)
+	put(`{"model":"buffalo_l","terms_accepted":true}`)
+	testsupport.Exec(t, gallery.pool, `UPDATE carlina.settings SET value = value || '{"models":["sface","buffalo_l"]}' WHERE topic = 'faces'`)
+	if status, answer := gallery.undoLatest(t, gallery.key); status != http.StatusOK {
+		t.Fatalf("taken back: %d %s", status, answer)
+	}
+	// It sees to the rest by itself again: the files have no use, and the model still has vectors.
+	if got, want := settings(), `{"models": ["sface", "buffalo_l"], "enabled": true, "leftover": true}`; got != want {
+		t.Errorf("settings = %s, want %s", got, want)
+	}
+
+	put(`{"model":"buffalo_l","terms_accepted":true}`)
+	testsupport.Exec(t, gallery.pool, `UPDATE carlina.settings SET value = value || '{"model":"sface"}' WHERE topic = 'faces'`)
+	now := settings()
+	if status, answer := gallery.undoLatest(t, gallery.key); status != http.StatusConflict || settings() != now {
+		t.Errorf("somebody has chosen another one since: %d %s, %s", status, answer, settings())
+	}
+}
+
 // The rights for the set-up end with those of the person, whatever the key says.
 func TestOnlyProgramsOfAdministratorsSetUpTheGallery(t *testing.T) {
 	gallery := newRealGallery(t, identity.Scopes...)
