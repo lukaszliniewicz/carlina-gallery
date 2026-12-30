@@ -207,8 +207,8 @@ func mayHide(ctx context.Context, transaction pgx.Tx, userID, id string, album l
 	if private {
 		var needed bool
 		if err := transaction.QueryRow(ctx, `
-			SELECT EXISTS (SELECT FROM carlina.albums
-				WHERE library_id = $2::uuid AND NOT private AND album_id <> $1::uuid AND lower(selection::text) LIKE '%' || $1::uuid::text || '%')`,
+			SELECT EXISTS (SELECT FROM carlina.albums CROSS JOIN LATERAL jsonb_path_query(selection, '$.**.album') AS used
+				WHERE library_id = $2::uuid AND NOT private AND album_id <> $1::uuid AND (used #>> '{}')::uuid = $1::uuid)`,
 			id, album.Library).Scan(&needed); err != nil {
 			return err
 		}
