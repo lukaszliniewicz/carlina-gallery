@@ -845,10 +845,12 @@ func (coordinator *Coordinator) PreviewSelection(ctx context.Context, session id
 	return coordinator.repository.previewSelection(ctx, session, grantID, input)
 }
 
+// ActivateSelectionPolicy puts rules into effect. If somebody has seen the ones before,
+// expected is their generation, and others that came in between lead to ErrConflict.
 func (coordinator *Coordinator) ActivateSelectionPolicy(ctx context.Context, session identity.Session,
-	grantID, policyID, requestID string,
+	grantID, policyID, requestID string, expected *int64,
 ) (SelectionActivationResult, error) {
-	return coordinator.repository.activateSelectionPolicy(ctx, session, grantID, policyID, requestID)
+	return coordinator.repository.activateSelectionPolicy(ctx, session, grantID, policyID, requestID, expected)
 }
 
 // OpenOriginal opens a file for somebody who sees its photo. Files in Nextcloud

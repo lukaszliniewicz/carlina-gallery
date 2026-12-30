@@ -181,7 +181,7 @@ func TestPhotosThatStayWhereTheyAre(t *testing.T) {
 		Definition: source.SelectionDefinition{Name: "Rules", DefaultAction: source.SelectionInclude, CaseMode: source.SelectionCaseSensitive,
 			Rules: []source.SelectionRule{{Action: source.SelectionExclude, Matcher: "prefix", Pattern: "/hidden"}}}}, "test")
 	if err == nil {
-		_, err = g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test")
+		_, err = g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test", nil)
 	}
 	if err != nil {
 		t.Fatal(err)

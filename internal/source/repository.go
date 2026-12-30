@@ -1131,7 +1131,7 @@ func (repository *Repository) previewSelection(ctx context.Context, session iden
 }
 
 func (repository *Repository) activateSelectionPolicy(ctx context.Context, session identity.Session,
-	grantID, policyID, requestID string,
+	grantID, policyID, requestID string, expected *int64,
 ) (SelectionActivationResult, error) {
 	grantID, policyID = strings.ToLower(strings.TrimSpace(grantID)), strings.ToLower(strings.TrimSpace(policyID))
 	if !uuidPattern.MatchString(grantID) || !uuidPattern.MatchString(policyID) {
@@ -1153,6 +1153,9 @@ func (repository *Repository) activateSelectionPolicy(ctx context.Context, sessi
 	authorization, err := repository.lockProcessingSelection(ctx, transaction, session, grantID)
 	if err != nil {
 		return SelectionActivationResult{}, err
+	}
+	if expected != nil && *expected != authorization.SelectionGeneration {
+		return SelectionActivationResult{}, fmt.Errorf("%w: other rules have taken effect since", ErrConflict)
 	}
 	policy, err := loadSelectionPolicy(ctx, transaction, authorization.SourceBindingID, policyID)
 	if err != nil {

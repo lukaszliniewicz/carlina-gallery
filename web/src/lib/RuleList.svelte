@@ -19,12 +19,11 @@
   let matcher = $state<SourceSelectionMatcher>('glob');
   let typed = $state('');
   let path = $state('');
-  let answer = $state('');
+  let answer = $state.raw<{ rules: Rules; path: string; text: string }>();
+  /** An answer counts for the path and the rules that it is about. */
+  const answered = $derived(answer?.rules === rules && answer.path === path ? answer.text : '');
 
-  const put = (list: Rules['rules']) => {
-    rules = { ...rules, rules: list };
-    answer = '';
-  };
+  const put = (list: Rules['rules']) => (rules = { ...rules, rules: list });
 
   /** Paths begin with a slash. A pattern without one is meant for every folder. */
   function complete(pattern: string) {
@@ -46,13 +45,16 @@
 
   async function tryPath() {
     if (!ask || !path.trim()) return;
+    const about = { rules, path };
     const asked = path.trim();
+    let text: string;
     try {
-      const { included, winning_rule } = await ask(asked.startsWith('/') ? asked : `/${asked}`);
-      answer = t.rules.answer(included, winning_rule && winning_rule.ordinal + 1);
+      const { included, general_included, winning_rule } = await ask(asked.startsWith('/') ? asked : `/${asked}`);
+      text = general_included === false ? t.rules.notInGallery : t.rules.answer(included, winning_rule && winning_rule.ordinal + 1);
     } catch (error) {
-      answer = ruleProblem(error) ?? t.common.loadProblem;
+      text = ruleProblem(error) ?? t.common.loadProblem;
     }
+    if (about.rules === rules && about.path === path) answer = { ...about, text };
   }
 
   const onEnter = (action: () => void) => (event: KeyboardEvent) => {
@@ -67,7 +69,7 @@
   {#if rules.case_mode === 'folded'}<p>{t.rules.folded}</p>{/if}
   <div class="field">
     <label for="{id}-others">{t.rules.others}</label>
-    <select id="{id}-others" {disabled} value={rules.default_action} onchange={(event) => { rules = { ...rules, default_action: event.currentTarget.value as SourceSelectionAction }; answer = ''; }}>
+    <select id="{id}-others" {disabled} value={rules.default_action} onchange={(event) => { rules = { ...rules, default_action: event.currentTarget.value as SourceSelectionAction }; }}>
       {#each ['include', 'exclude'] as const as one (one)}<option value={one}>{t.rules.actions[one]}</option>{/each}
     </select>
   </div>
@@ -111,7 +113,7 @@
         <input id="{id}-path" bind:value={path} {disabled} placeholder="/2024/Hel/beach.jpg" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown={onEnter(tryPath)} />
         <button class="secondary-action" type="button" disabled={disabled || !path.trim()} onclick={tryPath}>{t.rules.tryIt}</button>
       </div>
-      <p role="status">{answer}</p>
+      <p role="status">{answered}</p>
     </div>
   {/if}
 </div>

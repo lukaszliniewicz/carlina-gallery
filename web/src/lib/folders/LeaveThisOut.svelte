@@ -1,49 +1,67 @@
 <!-- Asks whether the photos of a folder shall leave the gallery, and says how many these are. -->
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
+  import { APIError } from '../auth';
   import { definitionOf, mostRules, without, type Rules } from '../folder-choice';
   import { session } from '../session.svelte';
-  import { activateSourceSelectionPolicy, createSourceSelectionPolicy, getSourceSelectionState, previewSourceSelection } from '../sources';
+  import {
+    activateSourceSelectionPolicy, cancelSourceSelectionActivation, createSourceSelectionPolicy, getSourceSelectionState, previewSourceSelection,
+    type SourceSelectionState
+  } from '../sources';
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
   import { message } from '../ui/message.svelte';
-  import { allIn, folderOf, type Folder } from './api';
+  import { allIn, folderOf, sourceFolders, type Folder, type Subfolder } from './api';
 
   let { folder, source, onclose }: { folder: Folder; source: string; onclose: () => void } = $props();
 
   let photos = $state<number>();
   let problem = $state('');
   let busy = $state(false);
-  let before = '';
+  let present: SourceSelectionState;
   let rules: Rules;
+  /** Ends when somebody closes the question or leaves the page. */
+  const open = new AbortController();
 
-  $effect(() => {
-    const under = new AbortController();
-    untrack(() => count(under.signal)).catch(() => {
-      if (!under.signal.aborted) problem = t.common.loadProblem;
-    });
-    return () => under.abort();
+  const otherRules = (error: unknown) => error instanceof APIError && error.status === 409;
+
+  onMount(() => {
+    void count();
+    return () => open.abort();
   });
 
-  async function count(signal: AbortSignal) {
-    const { active_policy } = await getSourceSelectionState(source, fetch, { signal });
-    before = active_policy!.id;
-    rules = without(active_policy!, `/${[...folder.path.slice(1), folder].map(({ name }) => name).join('/')}`);
-    if (rules.rules.length > mostRules) {
-      problem = t.folderChoice.tooManyFolders;
-      return;
+  async function count() {
+    const { signal } = open;
+    photos = undefined;
+    try {
+      present = await getSourceSelectionState(source, fetch, { signal });
+      rules = without(present.active_policy!, `/${[...folder.path.slice(1), folder].map(({ name }) => name).join('/')}`);
+      if (rules.rules.length > mostRules) {
+        problem = t.folderChoice.tooManyFolders;
+        return;
+      }
+      const { evaluation } = await previewSourceSelection(source, { definition: definitionOf(rules), samples: [] }, session.current!.csrf_token, fetch, { signal });
+      photos = evaluation.hidden;
+    } catch {
+      if (!signal.aborted) problem = t.common.loadProblem;
     }
-    const { evaluation } = await previewSourceSelection(source, { definition: definitionOf(rules), samples: [] }, session.current!.csrf_token, fetch, { signal });
-    photos = evaluation.hidden;
   }
 
-  /** The next folder above in which something is left. One without photos has no page. */
-  async function above() {
-    for (const { id } of folder.path.toReversed()) {
-      if (allIn(await folderOf(id)) > allIn(folder)) return `/folders/${id}`;
+  /** The next folder above in which there is more than this. One without photos has no page, so this goes down from the top. */
+  async function above(leaving: number) {
+    let page = '/folders';
+    try {
+      let folders: Subfolder[] = await sourceFolders();
+      for (const { id } of folder.path) {
+        if (!folders.some((one) => one.id === id && one.photos > leaving)) break;
+        page = `/folders/${id}`;
+        ({ folders } = await folderOf(id));
+      }
+    } catch {
+      // The last one that was there will do.
     }
-    return '/folders';
+    return page;
   }
 
   async function leaveOut() {
@@ -52,21 +70,49 @@
     problem = '';
     const token = session.current!.csrf_token;
     const { id, name } = folder;
+    const [from, before] = [source, present.active_policy!.id];
     try {
-      const next = await above();
-      const { policy } = await createSourceSelectionPolicy(source, definitionOf(rules), token);
-      const { activated } = await activateSourceSelectionPolicy(source, policy.id, token);
-      onclose();
-      await goto(next);
-      if (!activated) return message.say(t.folders.leavesSoon(name));
-      message.say(t.folders.leftOut(name), {
+      const { policy } = await createSourceSelectionPolicy(from, definitionOf(rules), token);
+      if (open.signal.aborted) return; // Nothing has happened yet.
+      const { activated, activation } = await activateSourceSelectionPolicy(from, policy.id, token, fetch, { expectedGeneration: present.selection_generation });
+      const work = !activated && (activation?.state === 'queued' || activation?.state === 'running') ? activation.id : undefined;
+      const next = await above(work ? allIn(folder) : 0);
+      if (!open.signal.aborted) {
+        onclose();
+        await goto(next);
+      }
+      message.say(work ? t.folders.leavesSoon(name) : t.folders.leftOut(name), {
         label: t.common.undo,
-        run: () => activateSourceSelectionPolicy(source, before, token).then(() => goto(`/folders/${id}`), () => message.say(t.common.saveProblem))
+        run: () => void letIn(from, before, policy.id, work, token).then(
+          (is) => (is === 'back' ? goto(`/folders/${id}`) : message.say(is === 'soon' ? t.folders.returnsSoon(name) : t.folders.othersSince)),
+          (error: unknown) => message.say(otherRules(error) ? t.folders.othersSince : t.common.saveProblem)
+        )
       });
-    } catch {
-      problem = t.common.saveProblem;
+    } catch (error) {
+      if (open.signal.aborted) return;
+      if (otherRules(error)) {
+        await count();
+        problem ||= t.folders.othersMeanwhile;
+      } else problem = t.common.saveProblem;
       busy = false;
     }
+  }
+
+  /** Puts the rules from before into effect again, unless somebody has changed them since. */
+  async function letIn(from: string, before: string, after: string, work: string | undefined, token: string): Promise<'back' | 'soon' | 'changed'> {
+    if (work) {
+      try {
+        await cancelSourceSelectionActivation(from, work, token);
+        return 'back';
+      } catch (error) {
+        if (!otherRules(error)) throw error; // Otherwise it is over by now.
+      }
+    }
+    const { active_policy, selection_generation } = await getSourceSelectionState(from);
+    if (active_policy?.id === before) return 'back';
+    if (active_policy?.id !== after) return 'changed';
+    const { activated } = await activateSourceSelectionPolicy(from, before, token, fetch, { expectedGeneration: selection_generation });
+    return activated ? 'back' : 'soon';
   }
 </script>
 

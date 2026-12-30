@@ -23,15 +23,34 @@ const andBelow = '(/.*)?';
 const ruleOf = (name: string) =>
   anywhere + name.replace(/[\\^$.|+()[\]{}]/g, '\\$&').replaceAll('?', '[^/]').replaceAll('*', '[^/]*') + andBelow;
 
-/** The name that a rule leaves out, if it does that and nothing else. */
+/** The name that a rule leaves out, if it does that and nothing else. A name is that of one folder or file, so it has no slash. */
 export function nameOf({ action, matcher, pattern }: SourceSelectionRule): string | undefined {
   if (action !== 'exclude' || matcher !== 'regex' || !pattern.startsWith(anywhere) || !pattern.endsWith(andBelow)) return undefined;
   const name = pattern.slice(anywhere.length, -andBelow.length).replaceAll('[^/]*', '*').replaceAll('[^/]', '?').replace(/\\(.)/g, '$1');
-  return name && ruleOf(name) === pattern ? name : undefined;
+  return name && !name.includes('/') && ruleOf(name) === pattern ? name : undefined;
+}
+
+/** Letter by letter, as the server takes capital and small ones alike */
+const letters = (text: string) => Array.from(text, (letter) => letter.toLowerCase().toUpperCase());
+
+/** Whether a name with `*` and `?` in it is this one. A regular expression could take for ever to find out. */
+function fits(name: string[], given: string[]): boolean {
+  let [at, wanted, star, from] = [0, 0, -1, 0];
+  while (at < given.length) {
+    if (name[wanted] === '*') [star, from] = [wanted++, at];
+    else if (name[wanted] === '?' || name[wanted] === given[at]) [at, wanted] = [at + 1, wanted + 1];
+    else if (star < 0) return false;
+    // The last star takes one letter more.
+    else [at, wanted] = [++from, star + 1];
+  }
+  return name.slice(wanted).every((letter) => letter === '*');
 }
 
 /** Whether a folder, or one that it lies in, has one of the names. */
-export const hasName = ({ names }: Choice, path: string) => names.some((name) => new RegExp(`^${ruleOf(name).slice(4)}$`, 'isu').test(path));
+export function hasName({ names }: Choice, path: string): boolean {
+  const given = path.split('/').slice(1).map(letters);
+  return names.map(letters).some((name) => given.some((one) => fits(name, one)));
+}
 
 /** Somebody has typed a name. The accents are written as the server compares them. */
 export function leaveOut(choice: Choice, typed: string): Choice {
@@ -70,7 +89,7 @@ export function choose(choice: Choice, path: string, wanted: boolean): Choice {
 export function choiceFrom(all: Rules): Choice | null {
   if (all.rules.length && all.case_mode !== 'sensitive') return null;
   const end = all.rules.findLastIndex((rule) => nameOf(rule) === undefined) + 1;
-  const names = all.rules.slice(end).map((rule) => nameOf(rule)!);
+  const names = [...new Set(all.rules.slice(end).map((rule) => nameOf(rule)!))];
   const rules = { ...all, rules: all.rules.slice(0, end) };
   if (rules.rules.some(({ matcher }) => matcher !== 'prefix')) return null;
   // The last rule that fits decides, also about folders that an earlier one names.

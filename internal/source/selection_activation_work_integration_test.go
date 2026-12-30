@@ -140,7 +140,7 @@ func TestResumableSelectionActivationPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := func() SelectionActivationResult {
-		result, err := coordinator.ActivateSelectionPolicy(ctx, fixture.session, fixture.bindingID, policy.Policy.ID, "selection-activation-start")
+		result, err := coordinator.ActivateSelectionPolicy(ctx, fixture.session, fixture.bindingID, policy.Policy.ID, "selection-activation-start", nil)
 		if err != nil || result.Activation == nil || result.Activated {
 			t.Fatalf("start=%+v error=%v", result, err)
 		}
@@ -231,7 +231,7 @@ func TestResumableSelectionActivationPostgreSQL(t *testing.T) {
 	t.Run("cancel and authority fences", func(t *testing.T) {
 		target := before.ActivePolicy.ID
 		startPending := func() SelectionActivationResult {
-			value, err := coordinator.ActivateSelectionPolicy(ctx, fixture.session, fixture.bindingID, target, "selection-activation-fence")
+			value, err := coordinator.ActivateSelectionPolicy(ctx, fixture.session, fixture.bindingID, target, "selection-activation-fence", nil)
 			if err != nil || value.Activation == nil {
 				t.Fatalf("start fence=%+v error=%v", value, err)
 			}

@@ -355,7 +355,15 @@ func TestNewPhotosFollowTheRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test"); err != nil {
+	seen, err := g.sources.GetSelection(t.Context(), g.session, g.server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := seen.SelectionGeneration - 1
+	if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test", &other); !errors.Is(err, source.ErrConflict) {
+		t.Errorf("rules in place of others that nobody has seen: %v", err)
+	}
+	if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.server, policy.Policy.ID, "test", &seen.SelectionGeneration); err != nil {
 		t.Fatal(err)
 	}
 	g.save(t, "leave/c.jpg", "c", 2)

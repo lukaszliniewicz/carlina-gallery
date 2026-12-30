@@ -584,7 +584,10 @@ export const en = {
     counting: 'Counting the photos…',
     leaveItOut: 'Leave it out',
     leftOut: (folder: string) => `“${folder}” is left out`,
-    leavesSoon: (folder: string) => `The photos in “${folder}” leave the gallery in a moment`
+    leavesSoon: (folder: string) => `The photos in “${folder}” leave the gallery in a moment`,
+    returnsSoon: (folder: string) => `The photos in “${folder}” come back in a moment`,
+    othersMeanwhile: 'Somebody else has just changed what is left out. Look at the number again before you go on.',
+    othersSince: 'Somebody else has changed what is left out since then, so it stays as it is now.'
   },
 
   /** Managing the files themselves, where the gallery may do that */
@@ -711,6 +714,7 @@ export const en = {
     tryIt: 'Try',
     answer: (included: boolean, rule?: number) =>
       `This file ${included ? 'comes in' : 'stays out'}${rule ? `, because of rule ${rule}.` : '. No rule fits it.'}`,
+    notInGallery: 'This file stays out, because it is left out of the whole gallery.',
     invalid: (reason: string) => `The gallery does not understand one of the rules: ${reason}`
   },
 

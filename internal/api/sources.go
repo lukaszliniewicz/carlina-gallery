@@ -321,8 +321,15 @@ func registerSourceRoutes(mux *routes, dependencies Dependencies) {
 		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
 			return
 		}
+		// Whoever has looked at the rules before says which ones these were.
+		var body struct {
+			ExpectedGeneration *int64 `json:"expected_generation"`
+		}
+		if request.ContentLength != 0 && !decodeIdentityJSON(writer, request, &body) {
+			return
+		}
 		result, err := dependencies.Sources.ActivateSelectionPolicy(request.Context(), session,
-			request.PathValue("sourceID"), request.PathValue("policyID"), requestID(request))
+			request.PathValue("sourceID"), request.PathValue("policyID"), requestID(request), body.ExpectedGeneration)
 		if err != nil {
 			writeSourceError(writer, request, dependencies, "activate source selection policy", err)
 			return

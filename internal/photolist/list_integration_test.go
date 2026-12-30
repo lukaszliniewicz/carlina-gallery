@@ -342,6 +342,21 @@ func TestOnlySomebodyWhoMayLeaveAFolderOutLearnsItsSource(t *testing.T) {
 			t.Errorf("person %d may leave out folders of %v, want %v", person, got, want)
 		}
 	}
+
+	// Without a password that Nextcloud takes, the photos stay, and nobody can choose folders.
+	person, sourceID := testlibrary.ID("person", 2), testlibrary.ID("source", 2)
+	var top string
+	if err := library.Pool.QueryRow(t.Context(), `
+		WITH signed_out AS (
+			UPDATE carlina.connector_accounts AS account SET state = 'reauthorization_required'
+			FROM carlina.source_grants AS source_grant WHERE source_grant.connector_account_id = account.connector_account_id AND source_grant.source_grant_id = $1::uuid
+		)
+		SELECT folder_id::text FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND parent_id IS NULL`, sourceID).Scan(&top); err != nil {
+		t.Fatal(err)
+	}
+	if folder, err := repository.Folder(t.Context(), person, top); err != nil || folder.Source != "" {
+		t.Errorf("signed out of Nextcloud: %+v, %v", folder, err)
+	}
 }
 
 func TestFoldersCountWhatAPersonSees(t *testing.T) {

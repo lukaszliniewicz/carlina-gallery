@@ -72,8 +72,23 @@ describe('the choice of folders', () => {
     expect(hasName(choice, '/2024/my_cover.jpg')).toBe(true);
     expect(takesAway(choose(everything, '/Work', false), choice)).toBe(true);
     expect(takesAway(choice, choose(everything, '/Work', false))).toBe(false);
+    expect(hasName(choice, '/2024/cover.jpg')).toBe(false);
+    expect(hasName(leaveOut(everything, 'łódź ?*'), '/Trips/ŁÓDŹ 7')).toBe(true);
+    expect(hasName(leaveOut(everything, 'łódź ?*'), '/Trips/ŁÓDŹ ')).toBe(false);
+    expect(hasName(leaveOut(everything, '*'), '')).toBe(false);
     // A tick on another folder does not change them.
     expect(choose(choice, '', true).names).toEqual(choice.names);
+  });
+
+  it('finds out at once whether a name with many stars fits', () => {
+    const choice = leaveOut(everything, `${'*a'.repeat(90)}b`);
+    expect(hasName(choice, `/${'a'.repeat(250)}`)).toBe(false);
+    expect(hasName(choice, `/${'a'.repeat(250)}b/2024`)).toBe(true);
+  });
+
+  it('takes a name that is there twice for one', () => {
+    const camera = regex('(?i).*/Camera(/.*)?');
+    expect(choiceFrom({ default_action: 'include', case_mode: 'sensitive', rules: [camera, camera] })).toEqual(leaveOut(everything, 'Camera'));
   });
 
   it('leaves one more folder out, whatever the rules are', () => {
@@ -84,7 +99,7 @@ describe('the choice of folders', () => {
   });
 
   it('leaves rules alone that say more than ticks can', () => {
-    const others = [[regex('.*\\.png')], [regex('(?i).*/a(/.*)?', 'include')], [regex('(?i).*/a+(/.*)?')], [regex('(?i).*/a(/.*)?'), rule('include', '/a')]];
+    const others = [[regex('.*\\.png')], [regex('(?i).*/a(/.*)?', 'include')], [regex('(?i).*/a+(/.*)?')], [regex('(?i).*/a/b(/.*)?')], [regex('(?i).*/a(/.*)?'), rule('include', '/a')]];
     for (const rules of others) expect(choiceFrom({ default_action: 'include', case_mode: 'sensitive', rules })).toBeNull();
     expect(choiceFrom({ default_action: 'include', case_mode: 'sensitive', rules: [{ action: 'exclude', matcher: 'glob', pattern: '**/*.tmp' }] })).toBeNull();
     expect(choiceFrom({ default_action: 'include', case_mode: 'folded', rules: [rule('exclude', '/work')] })).toBeNull();

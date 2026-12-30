@@ -214,7 +214,7 @@ func TestChangeOverOldSelectionActivationWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	started, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.nextcloud, policy.Policy.ID, "change-over-activation")
+	started, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.nextcloud, policy.Policy.ID, "change-over-activation", nil)
 	if err != nil || started.Activation == nil || started.Activated {
 		t.Fatalf("start activation = %+v, %v", started, err)
 	}
@@ -464,7 +464,7 @@ func TestChangeOverKeepsSelectionRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.nextcloud, policy.Policy.ID, "folder-rules"); err != nil {
+	if _, err := g.sources.ActivateSelectionPolicy(t.Context(), g.session, g.nextcloud, policy.Policy.ID, "folder-rules", nil); err != nil {
 		t.Fatal(err)
 	}
 	g.work(t)

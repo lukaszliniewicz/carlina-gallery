@@ -517,7 +517,7 @@ type Service interface {
 	GetSelection(context.Context, identity.Session, string) (SelectionState, error)
 	CreateSelectionPolicy(context.Context, identity.Session, string, CreateSelectionPolicyInput, string) (CreateSelectionPolicyResult, error)
 	PreviewSelection(context.Context, identity.Session, string, PreviewSelectionInput) (PreviewSelectionResult, error)
-	ActivateSelectionPolicy(context.Context, identity.Session, string, string, string) (SelectionActivationResult, error)
+	ActivateSelectionPolicy(context.Context, identity.Session, string, string, string, *int64) (SelectionActivationResult, error)
 	LookNow(context.Context, identity.Session, string) error
 	RetryFailed(context.Context, identity.Session, string) error
 	ListFailed(context.Context, identity.Session, string) ([]FailedPhoto, error)

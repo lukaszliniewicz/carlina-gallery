@@ -165,7 +165,7 @@ func TestEveryWayOfLosingAccessHidesThePhoto(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			_, err = photo.coordinator.ActivateSelectionPolicy(ctx, photo.session, photo.bindingID, created.Policy.ID, request)
+			_, err = photo.coordinator.ActivateSelectionPolicy(ctx, photo.session, photo.bindingID, created.Policy.ID, request, nil)
 			return err
 		}},
 	} {
