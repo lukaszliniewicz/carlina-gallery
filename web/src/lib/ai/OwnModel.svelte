@@ -48,10 +48,12 @@
 
   onMount(() => setting.follow(3));
 
-  const start = () => setting.change(auth.csrf_token, 'POST', '', words.startProblem, {
-    body: { library_ids: libraries.map(({ library_id }) => library_id).filter((library) => !without.includes(library)) },
-    texts: { invalid_library: words.libraryProblem }
-  });
+  /** Search is switched on in these libraries. The others stay as they are. */
+  const start = (library_ids: string[]) =>
+    setting.change(auth.csrf_token, 'POST', '', words.startProblem, { body: { library_ids }, texts: { invalid_library: words.libraryProblem } });
+  const startChosen = () => start(libraries.map(({ library_id }) => library_id).filter((library) => !without.includes(library)));
+  /** What somebody has chosen at the start is saved. */
+  const tryAgain = () => start([]);
 
   async function remove() {
     await setting.change(auth.csrf_token, 'DELETE', '', words.removeProblem);
@@ -69,7 +71,7 @@
       <progress value={status.fetched_bytes} max={status.bytes} aria-label={words.progress}></progress>
     </div>
     <div class="actions">
-      {#if problem}<button class="primary-action" type="button" disabled={setting.busy} onclick={start}>{t.common.tryAgain}</button>{/if}
+      {#if problem}<button class="primary-action" type="button" disabled={setting.busy} onclick={tryAgain}>{t.common.tryAgain}</button>{/if}
       <button class="secondary-action" type="button" disabled={setting.busy} onclick={remove}>{words.stop}</button>
     </div>
   {:else if status?.state === 'ready'}
@@ -111,7 +113,7 @@
       {/if}
       {#if !libraries.length}<p>{words.noLibrary}</p>{/if}
       {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
-      <div class="actions"><button class="primary-action" type="button" onclick={start}>{setting.busy ? words.starting : words.start}</button></div>
+      <div class="actions"><button class="primary-action" type="button" onclick={startChosen}>{setting.busy ? words.starting : words.start}</button></div>
     </fieldset>
   {/if}
   {#if setting.problem}<p class="form-message error" role="alert">{setting.problem}</p>{/if}

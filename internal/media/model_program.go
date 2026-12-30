@@ -26,6 +26,9 @@ type ModelProgram struct {
 	idleTime  time.Duration
 	command   string
 	arguments []string
+	// FinishAnswers lets the program finish an answer when its caller leaves. Otherwise the
+	// program ends with it, and has to load the model again for the next one.
+	FinishAnswers bool
 
 	mutex   sync.Mutex // One caller at a time.
 	process *exec.Cmd  // It is nil while the program does not run.
@@ -59,6 +62,9 @@ func AskModel[Answer any](ctx context.Context, program *ModelProgram, questions 
 	// Whoever has given up while they waited here has no question any more. The program is there for the next one.
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if program.FinishAnswers {
+		ctx = context.WithoutCancel(ctx)
 	}
 	unavailable := renderFailure("media.tool_unavailable", "the program for "+program.purpose+" does not start", true)
 	if err := program.start(); err != nil {

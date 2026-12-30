@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
 import { config, library, session as signedIn, uuid } from '../../test/fixtures';
 import { session } from '../session.svelte';
@@ -77,6 +77,8 @@ describe('AI providers', () => {
     expect(await screen.findByText(/not enough space/)).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('The model is on its way: 96 of 384 MB are here.')).toBeTruthy();
+    // Nobody is asked about the libraries here, so nothing changes for them.
+    expect(server.calls(`POST ${path}/search/own`)[0].body).toEqual({ library_ids: [] });
     expect(screen.getByRole<HTMLProgressElement>('progressbar').position).toBeCloseTo(0.25, 1);
 
     server.on(`GET ${path}`, { providers: [] });
@@ -196,6 +198,31 @@ describe('AI providers', () => {
     await user.click(within(screen.getByRole('group', { name: 'Remove Search service?' })).getByRole('button', { name: 'Remove' }));
     expect((await screen.findByRole('status')).textContent).toBe('Search service has been removed.');
     expect(screen.getByRole('button', { name: 'Connect a provider' })).toBeTruthy();
+  });
+
+  it('does not bring back a provider that somebody has removed meanwhile', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const { server } = show([siglip, google], {
+      [`GET ${path}/search/own`]: { ...own, state: 'fetching' }, [`DELETE ${path}/providers/google`]: status(204)
+    });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await screen.findByRole('heading', { name: 'Google Cloud' });
+    // The model is there now, so the page asks for the providers again. The answer is a slow one.
+    const { promise, resolve } = Promise.withResolvers<void>();
+    server.on(`GET ${path}`, async () => { await promise; return { providers: [siglip, google] }; });
+    server.on(`GET ${path}/search/own`, { ...own, state: 'ready' });
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(server.calls(`GET ${path}`)).toHaveLength(2);
+    server.on(`GET ${path}`, { providers: [siglip] });
+    const card = within(screen.getByRole('heading', { name: 'Google Cloud' }).closest('article')!);
+    await user.click(card.getByRole('button', { name: 'Remove' }));
+    await user.click(within(card.getByRole('group', { name: 'Remove Google Cloud?' })).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Google Cloud' })).toBeNull());
+    resolve();
+    await waitFor(() => expect(server.calls(`GET ${path}`)).toHaveLength(3));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(screen.queryByRole('heading', { name: 'Google Cloud' })).toBeNull();
   });
 
   it('changes the model for search and shows how far it is', async () => {
