@@ -2,6 +2,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import Bar from '../frame/Bar.svelte';
+  import { keepTrying } from '../keep-trying';
   import { session } from '../session.svelte';
   import { t } from '../text';
   import { sourceFolders, type SourceFolder } from './api';
@@ -10,15 +11,12 @@
   let known = $state.raw<SourceFolder[]>();
   let problem = $state(false);
 
-  $effect(() => {
-    const under = new AbortController();
-    sourceFolders(under.signal).then((found) => {
-      // Nobody has to choose from a list of one.
-      if (found.length === 1) void goto(`/folders/${found[0].id}`, { replace: true });
-      else known = found;
-    }, () => (problem = !under.signal.aborted));
-    return () => under.abort();
-  });
+  $effect(() => keepTrying(sourceFolders, (found) => {
+    problem = false;
+    // Nobody has to choose from a list of one.
+    if (found.length === 1) void goto(`/folders/${found[0].id}`, { replace: true });
+    else known = found;
+  }, () => (problem = true)));
 
   // Several people often have a folder of the same name.
   const libraryOf = (id: string) => session.current?.memberships.find(({ library_id }) => library_id === id)?.library_name;
@@ -29,7 +27,7 @@
 
 <Bar title={t.pages.folders} search />
 <main>
-  {#if problem}<p class="form-message error" role="alert">{t.common.loadProblem}</p>{/if}
+  {#if problem}<p class="form-message error" role="alert">{t.common.tryingAgain}</p>{/if}
   {#if known && !known.length}
     <div class="none">
       <h2>{t.folders.none}</h2>

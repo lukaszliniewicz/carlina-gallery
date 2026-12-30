@@ -62,6 +62,7 @@ export class PhotoList {
   /** The months that the timeline needs, those that an opened photo needs, and those over which somebody chooses photos. */
   private wanted = { page: [] as string[], photo: [] as string[], stretch: [] as string[] };
   private again?: ReturnType<typeof setTimeout>;
+  private asking?: AbortController;
 
   constructor(question: Question) {
     this.question = question;
@@ -99,7 +100,14 @@ export class PhotoList {
 
   /** The photos that fit best come in one answer, which also says how many there are. */
   private async best() {
-    const { photos, unprepared } = await bestPhotos(this.question);
+    this.asking?.abort();
+    const { signal } = (this.asking = new AbortController());
+    const found = await bestPhotos(this.question, signal).catch((error: unknown) => {
+      if (!signal.aborted) throw error;
+    });
+    // A later question knows more than this one.
+    if (!found || signal.aborted) return;
+    const { photos, unprepared } = found;
     this.unprepared = unprepared;
     this.loaded.set(whole, photos);
     const width = photos.reduce((sum, photo) => sum + proportion(photo), 0);
@@ -204,6 +212,7 @@ export class PhotoList {
   /** Stops everything. The list is not needed any more. */
   close() {
     lists.delete(this);
+    this.asking?.abort();
     this.wanted = { page: [], photo: [], stretch: [] };
     this.loadWanted();
     clearTimeout(this.again);

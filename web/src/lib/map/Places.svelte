@@ -2,7 +2,9 @@
 <script lang="ts">
   import { goto, snapshot } from '$app/navigation';
   import { page } from '$app/state';
+  import { untrack } from 'svelte';
   import Bar from '../frame/Bar.svelte';
+  import { keepTrying } from '../keep-trying';
   import type { Photo } from '../photos/api';
   import { PhotoList } from '../photos/list.svelte';
   import { addressOf, remember } from '../search/labels';
@@ -10,12 +12,12 @@
   import { t } from '../text';
   import Toast from '../ui/Toast.svelte';
   import Viewer from '../viewer/Viewer.svelte';
-  import { chosenStyle, selectionIn, towns, type Box, type Group, type Town } from './api';
+  import { boxOf, chosenStyle, selectionIn, towns, type Box, type Group, type Town } from './api';
   import PhotoMap, { type Camera } from './PhotoMap.svelte';
   import PlaceNames from './PlaceNames.svelte';
 
   let style = $state<string>();
-  let problem = $state(false);
+  let problems = $state({ style: false, towns: false });
   let known = $state.raw<Town[]>();
   /** On a phone, whether the names are there instead of the map */
   let named = $state(false);
@@ -23,18 +25,18 @@
   let seen = $state.raw<{ photos: number; box: Box }>();
   let map = $state<ReturnType<typeof PhotoMap>>();
 
-  $effect(() => {
-    const under = new AbortController();
-    chosenStyle(under.signal).then((found) => (style = found), () => (problem = !under.signal.aborted));
-    towns(under.signal).then((found) => {
-      for (const { id, name, region } of found) {
-        remember({ condition: { place: id }, label: name });
-        if (region) remember({ condition: { place: region.id }, label: region.name });
-      }
-      known = found;
-    }, () => (problem = !under.signal.aborted));
-    return () => under.abort();
-  });
+  $effect(() => keepTrying(chosenStyle, (found) => {
+    problems.style = false;
+    style = found;
+  }, () => (problems.style = true)));
+  $effect(() => keepTrying(towns, (found) => {
+    problems.towns = false;
+    for (const { id, name, region } of found) {
+      remember({ condition: { place: id }, label: name });
+      if (region) remember({ condition: { place: region.id }, label: region.name });
+    }
+    known = found;
+  }, () => (problems.towns = true)));
 
   // The way back leads to the same part of the world.
   snapshot<{ camera?: Camera; named: boolean }>({ id: 'map', capture: () => ({ camera, named }), restore: (before) => ({ camera, named } = before) });
@@ -42,24 +44,27 @@
   const addressOfBox = (box: Box) => addressOf('/', [['area', box.join()]]);
 
   /** One photo opens above the map, and several are a page of their own. */
-  let single = $state.raw<{ list: PhotoList; within: string }>();
-  const opened = $derived(page.shallow?.url.pathname.startsWith('/photo/') ? page.shallow.params?.id : undefined);
+  const opened = $derived(page.shallow?.url.pathname.startsWith('/photo/') ? page.shallow : undefined);
+  /** The part of the map that the photo is from. It is in the address, because the browser's own way forward leads there again. */
+  const within = $derived(opened?.url.searchParams.get('area') ?? '');
+  let list = $state.raw<PhotoList>();
 
   function open({ photos, photo, box }: Group) {
-    if (photos > 1) return void goto(addressOfBox(box));
-    single?.list.close();
-    single = { list: new PhotoList({ selection: selectionIn(box) }), within: addressOf('', [['area', box.join()]]) };
-    void single.list.refresh();
-    look(photo);
+    if (photos > 1) void goto(addressOfBox(box));
+    else look(photo, box.join());
   }
 
-  const look = ({ id }: Photo, replace = false) => void goto(`/photo/${id}${single!.within}`, { shallow: true, replace });
+  const look = ({ id }: Photo, area: string, replace = false) => void goto(`/photo/${id}${addressOf('', [['area', area]])}`, { shallow: true, replace });
 
-  const above = $derived(!!opened);
   $effect(() => {
-    if (above) return () => {
-      single?.list.close();
-      single = undefined;
+    const box = boxOf(within);
+    if (!box) return;
+    const photos = new PhotoList({ selection: selectionIn(box) });
+    list = photos;
+    void untrack(() => photos.refresh());
+    return () => {
+      photos.close();
+      list = undefined;
       // The photo may have another place now, or be in the trash.
       void map?.refresh();
     };
@@ -72,25 +77,25 @@
   {#if style && known?.length}<button class="quiet-action switch" type="button" onclick={() => (named = !named)}>{named ? t.places.onMap : t.places.asList}</button>{/if}
 </Bar>
 <main class={{ beside: style, named }}>
-  {#if problem}<p class="form-message error" role="alert">{t.common.loadProblem}</p>{/if}
+  {#if problems.style || problems.towns}<p class="form-message error" role="alert">{t.common.tryingAgain}</p>{/if}
   {#if style === '' && known?.length}
     <p class="none">
       {t.places.none} {#if mayChoose}{t.places.noneHelp} <a class="text-action" href="/settings/map">{t.places.choose}</a>{:else}{t.places.noneHelpOthers}{/if}
     </p>
   {/if}
-  {#if known && style !== undefined}
+  {#if known && (style !== undefined || problems.style)}
     <div class="names">
       {#if known.length}<PlaceNames towns={known} />{:else}<h2>{t.places.nowhere}</h2><p>{t.places.nowhereHelp}</p>{/if}
     </div>
   {/if}
   {#if style}
     <div class="world">
-      <PhotoMap bind:this={map} bind:camera {style} onopen={open} onseen={(photos, box) => (seen = { photos, box })} />
+      <PhotoMap bind:this={map} bind:camera {style} onopen={open} onseen={(now) => (seen = now)} />
       {#if seen?.photos}<a href={addressOfBox(seen.box)}>{t.places.show(seen.photos)}</a>{/if}
     </div>
   {/if}
 </main>
-{#if opened && single}<Viewer list={single.list} id={opened} onstay={(photo) => look(photo, true)} onclose={() => history.back()} />{:else}<Toast />{/if}
+{#if opened?.params?.id && list}<Viewer {list} id={opened.params.id} onstay={(photo) => look(photo, within, true)} onclose={() => history.back()} />{:else}<Toast />{/if}
 
 <style>
   main {

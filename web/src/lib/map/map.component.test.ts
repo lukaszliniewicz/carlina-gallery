@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { fakeServer } from '../../test/fake-server';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeServer, status } from '../../test/fake-server';
 import { session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos } from '../../test/photos';
 import { questionIn } from '../photos/question';
@@ -36,8 +36,10 @@ describe('boxes on the map', () => {
 });
 
 describe('places', () => {
+  let server: ReturnType<typeof fakeServer>;
+
   beforeEach(() => {
-    fakeServer({
+    server = fakeServer({
       'GET /api/v1/maps/config': { style_url: '' },
       'GET /api/v1/photos/places': { places: [
         { id: 7, name: 'Hel', region: { id: 1, name: 'Pomorskie' }, country: 'PL', photos: 1204 }, { id: 9, name: 'Lazio', country: 'IT', photos: 900 },
@@ -56,6 +58,25 @@ describe('places', () => {
     expect(screen.queryByRole('link', { name: 'Village 19' })).toBeNull();
     await userEvent.setup().click(screen.getByRole('button', { name: 'and 9 more' }));
     expect(screen.getByRole('link', { name: 'Village 19' })).toBeTruthy();
+  });
+
+  it('appear by themselves when the connection is back', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    server.on('GET /api/v1/photos/places', status(503));
+    render(Places);
+    expect((await screen.findByRole('alert')).textContent).toContain('tries again by itself');
+    server.on('GET /api/v1/photos/places', { places: [{ id: 7, name: 'Hel', country: 'PL', photos: 1 }] });
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(await screen.findByRole('link', { name: 'Hel' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it('have names even while nobody knows whether there is a map', async () => {
+    server.on('GET /api/v1/maps/config', status(503));
+    render(Places);
+    expect(await screen.findByRole('link', { name: 'Hel' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('tries again by itself');
   });
 
   it('do not send anybody else to a page that is not for them', async () => {

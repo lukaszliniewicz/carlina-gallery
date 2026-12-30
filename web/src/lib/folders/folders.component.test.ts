@@ -42,6 +42,18 @@ describe('folders', () => {
     expect(screen.queryByRole('link', { name: 'Add a folder with photos' })).toBeNull();
   });
 
+  it('appear by themselves when the connection is back', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = fakeServer({ 'GET /api/v1/folders': status(503) });
+    render(Folders);
+    expect((await screen.findByRole('alert')).textContent).toContain('tries again by itself');
+    server.on('GET /api/v1/folders', { folders: [source, { ...source, id: 'b' }] });
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(await screen.findAllByRole('link', { name: /Photos/ })).toHaveLength(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+    vi.useRealTimers();
+  });
+
   it('open by themselves when there is only one', async () => {
     fakeServer({ 'GET /api/v1/folders': { folders: [source] } });
     render(Folders);

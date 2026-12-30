@@ -3,8 +3,9 @@
   import { t } from '../text';
   import { message } from '../ui/message.svelte';
   import Picture from '../ui/Picture.svelte';
-  import { moves, send, type Moves } from './changes';
+  import { moves, send, type Moves, type Refusal } from './changes';
   import { refreshLists } from './list.svelte';
+  import { refusalWords } from './refusals';
 
   let known = $state.raw<Moves>({ pending: 0, problems: [] });
   let all = $state(false);
@@ -22,9 +23,16 @@
     };
   });
 
+  let asked = 0;
+  let answered = 0;
+
   async function look(signal?: AbortSignal) {
+    const turn = ++asked;
     try {
       const now = await moves(signal);
+      // An older answer can come after a newer one.
+      if (turn < answered) return;
+      answered = turn;
       const changed = JSON.stringify(now) !== JSON.stringify(known);
       if (changed && known.pending) void refreshLists();
       if (changed) known = now;
@@ -35,11 +43,17 @@
 
   async function again() {
     busy = true;
+    const reasons: Refusal[] = [];
+    let refused = 0;
     try {
       for (const tried of ['trash', 'restore'] as const) {
         const photos = known.problems.filter((problem) => problem.tried === tried).map(({ photo }) => photo.id);
-        if (photos.length) await send({ photos, change: tried === 'trash' ? { trash: true } : { restore: true } });
+        if (!photos.length) continue;
+        const outcome = await send({ photos, change: tried === 'trash' ? { trash: true } : { restore: true } });
+        reasons.push(...outcome.refused.map(({ reason }) => reason));
+        refused += outcome.refused_total;
       }
+      if (refused) message.say(refusalWords(reasons, refused));
     } catch {
       message.say(t.done.problem);
     }
@@ -56,7 +70,7 @@
       <ul>
         {#each all ? known.problems : known.problems.slice(0, few) as { photo, tried, reason } (photo.id)}
           <li>
-            <a href="/photo/{photo.id}{tried === 'restore' ? '?trash' : ''}"><Picture {photo} width={64} alt="" /></a>
+            <a href="/photo/{photo.id}{tried === 'restore' ? '?trash' : ''}" aria-label={photo.name}><Picture {photo} width={64} alt="" /></a>
             <span><b>{photo.name}</b>{t.moves.outcome[tried]} {t.moves.reasons[reason]}</span>
           </li>
         {/each}

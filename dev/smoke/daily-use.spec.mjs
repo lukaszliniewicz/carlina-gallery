@@ -37,7 +37,11 @@ const tile = (page, id) => page.locator(`.tile a[data-photo="${id}"]`);
 const idOf = (link) => link.getAttribute('data-photo');
 const button = (page, name) => page.getByRole('button', { name, exact: true }).filter({ visible: true });
 const says = (page, text) => expect(page.getByRole('status').filter({ hasText: text })).toBeVisible();
-const shown = (images) => images.length > 0 && images.every((image) => image.complete && image.naturalWidth > 0);
+/** Takes pictures, or the places for them. A place without its picture is still waiting for it. */
+const shown = (places) => places.length > 0 && places.every((place) => {
+  const images = place.matches('img') ? [place] : [...place.querySelectorAll('img')];
+  return images.length > 0 && images.every((image) => image.complete && image.naturalWidth > 0);
+});
 const picturesOf = (place) => expect.poll(() => place.evaluateAll(shown)).toBe(true);
 const fits = async (page) => expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), page.url()).toBe(true);
 
@@ -241,11 +245,14 @@ test('upload a large photo and zoom into every detail', async ({ page, isMobile 
 });
 
 test('load pictures that fit, also those that are not made yet', async ({ page }) => {
-  // The browser knows how wide a picture is shown only if it is lazy before it gets its addresses.
   const photo = tiles(page).first().locator('img');
   await picturesOf(photo);
-  const { wide, needed } = await photo.evaluate((image) => ({ wide: image.naturalWidth, needed: image.getBoundingClientRect().width * devicePixelRatio }));
-  expect(needed).toBeLessThanOrEqual(wide);
+  // The picture itself only says how wide the page wants it, so the width of the file comes from the list of files.
+  const { wide, needed } = await photo.evaluate((image) => {
+    const file = image.srcset.split(', ').map((choice) => choice.split(' ')).find(([address]) => image.currentSrc.endsWith(address));
+    return { wide: parseInt(file[1]), needed: Math.round(image.getBoundingClientRect().width) * devicePixelRatio };
+  });
+  expect(wide).toBeGreaterThanOrEqual(needed);
 
   // The photos and their pictures are real. Only the page hears that there are none yet.
   let requests = 0;
@@ -256,7 +263,7 @@ test('load pictures that fit, also those that are not made yet', async ({ page }
     await route.fulfill({ response, json: { ...body, photos: body.photos.map((each) => ({ ...each, previews: {} })) } });
   });
   await page.reload();
-  await picturesOf(tiles(page).locator('img'));
+  await picturesOf(tiles(page));
   expect(requests).toBeLessThanOrEqual(4);
 });
 

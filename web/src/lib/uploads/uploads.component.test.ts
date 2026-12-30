@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
 import { session as signedIn } from '../../test/fixtures';
 import { APIError } from '../auth';
+import { folders } from '../folders/doing.svelte';
 import { session } from '../session.svelte';
 import * as api from './api';
 import UploadPanel from './UploadPanel.svelte';
@@ -14,7 +15,7 @@ const files = (...names: string[]) => names.map((name) => new File(['photo'], na
 const limits = { max_bytes: 1000, max_concurrency: 2 };
 
 let server: ReturnType<typeof fakeServer>;
-const send = vi.spyOn(api, 'send');
+let send = vi.spyOn(api, 'send');
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -127,6 +128,77 @@ describe('uploads', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(await screen.findByText('The gallery cannot read this kind of file.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  it('take files that somebody drops while the window is open', async () => {
+    render(UploadPanel);
+    uploads.asking = { files: [], destination: { library, folder: 'f', name: 'Photos' } };
+    await screen.findByText('You can also drop them on any page of the gallery.');
+    const drag = (type: string) => Object.assign(new Event(type, { bubbles: true, cancelable: true }), { dataTransfer: { files: files('a.jpg'), types: ['Files'] } });
+    const over = drag('dragover');
+    window.dispatchEvent(over);
+    // Otherwise the browser would open the file in the place of the gallery.
+    expect(over.defaultPrevented).toBe(true);
+    window.dispatchEvent(drag('drop'));
+    expect(await screen.findByRole('heading', { name: 'Upload 1 file' })).toBeTruthy();
+    expect(uploads.asking.destination?.folder).toBe('f');
+  });
+
+  it('go on after somebody has signed in again, but not in the name of another person', async () => {
+    send.mockRejectedValue(new APIError('signed out', 401, 'authentication_required'));
+    render(UploadPanel);
+    uploads.add([...files('a.jpg'), new File(['x'.repeat(1001)], 'large.jpg')], { library }, limits);
+    await vi.advanceTimersByTimeAsync(100);
+    send.mockResolvedValue({ upload_id: 'ready', state: 'inspecting' });
+    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(await screen.findByRole('button', { name: 'Try again' }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(uploads.done).toBe(1);
+    expect(send).toHaveBeenCalledTimes(2);
+
+    session.signedIn({ ...signedIn(), user: { ...signedIn().user, id: 'somebody else' } });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(uploads.all).toEqual([]);
+  });
+
+  it('do not show somebody what another person has chosen', async () => {
+    const page = render(UploadPanel);
+    uploads.asking = { files: files('a.jpg') };
+    await screen.findByRole('button', { name: 'Upload' });
+    // The page goes away with the session.
+    page.unmount();
+    const asked = server.calls('GET /api/v1/uploads/destinations').length;
+    session.signedIn({ ...signedIn(), user: { ...signedIn().user, id: 'another person' } });
+    render(UploadPanel);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(server.calls('GET /api/v1/uploads/destinations')).toHaveLength(asked);
+  });
+
+  it('let the page of a folder look again when a photo has arrived', async () => {
+    const before = folders.changes;
+    uploads.add(files('a.jpg'), { library, folder: 'f' }, limits);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(uploads.done).toBe(1);
+    expect(folders.changes).toBe(before + 1);
+  });
+
+  it('do not keep a file in memory once it has been sent', async () => {
+    vi.stubGlobal('XMLHttpRequest', class {
+      upload = {};
+      status = 202;
+      responseText = '{"upload_id":"ready","state":"inspecting"}';
+      onload = () => {};
+      onloadend = () => {};
+      open() {}
+      setRequestHeader() {}
+      send() { this.onload(); this.onloadend(); }
+    });
+    send.mockRestore();
+    const { signal } = new AbortController();
+    const [added, removed] = [vi.spyOn(signal, 'addEventListener'), vi.spyOn(signal, 'removeEventListener')];
+    await expect(api.send(files('a.jpg')[0], { library }, 'key', signal, () => {})).resolves.toMatchObject({ upload_id: 'ready' });
+    expect(removed.mock.calls.map(([, listener]) => listener)).toEqual(added.mock.calls.map(([, listener]) => listener));
+    send = vi.spyOn(api, 'send');
   });
 
   it('are not offered to people who may only look', async () => {

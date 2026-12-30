@@ -83,7 +83,7 @@ export async function photosOfMonth(question: Question, month: string, signal?: 
 }
 
 /** Also says how many more photos the model for search by meaning does not know yet. */
-export const bestPhotos = (question: Question) => allPages(question, whole);
+export const bestPhotos = (question: Question, signal?: AbortSignal) => allPages(question, whole, signal);
 
 async function allPages(question: Question, month: string, signal?: AbortSignal) {
   const photos: Photo[] = [];

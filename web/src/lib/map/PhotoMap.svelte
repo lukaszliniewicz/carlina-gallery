@@ -1,6 +1,9 @@
 <!-- The map itself. It is loaded only on this page, because it is as large as the rest of the gallery together. -->
 <script lang="ts" module>
   export type Camera = { center: [number, number]; zoom: number };
+
+  /** Under this name, the browser remembers for which map it has loaded the page again. */
+  const reloaded = 'map-reloaded';
 </script>
 
 <script lang="ts">
@@ -17,12 +20,14 @@
     style: string;
     camera?: Camera;
     onopen: (group: Group) => void;
-    /** Says how many photos are in the part that is on the screen. */
-    onseen: (photos: number, box: Box) => void;
+    /** Says how many photos are in the part that is on the screen, or nothing while nobody knows. */
+    onseen: (seen?: { photos: number; box: Box }) => void;
   } = $props();
 
   let place: HTMLDivElement;
   let problem = $state('');
+  /** The map is there, but not the photos in this part of it. */
+  let unknown = $state(false);
   let map: WorldMap | undefined;
   let MarkerOf: typeof Marker;
   let asked: AbortController | undefined;
@@ -37,21 +42,22 @@
     if (!map) return;
     asked?.abort();
     const { signal } = (asked = new AbortController());
+    onseen();
     const bounds = map.getBounds();
     const box = boxOnScreen(bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth());
     try {
       const { photos, groups } = await groupsIn(Math.max(0, Math.round(map.getZoom())), box, signal);
-      problem = '';
+      unknown = false;
       show(groups);
-      onseen(photos, box);
+      onseen({ photos, box });
     } catch {
-      if (!signal.aborted) problem = t.common.loadProblem;
+      if (!signal.aborted) unknown = true;
     }
   }
 
   function show(groups: Group[]) {
     // A group that has not changed keeps its pin, so that nothing flickers and the keyboard stays where it is.
-    const wanted = new Map(groups.map((group) => [JSON.stringify([group.box, group.photos, group.photo.id]), group]));
+    const wanted = new Map(groups.map((group) => [JSON.stringify(group), group]));
     for (const [key, { remove }] of pins) {
       if (wanted.has(key)) continue;
       remove();
@@ -76,9 +82,12 @@
   onMount(() => {
     const under = new AbortController();
     // The browser learns when a page is loaded which map server it may ask. In a tab from before somebody chose this map,
-    // it has to load the page again. Afterwards it may ask, so this happens once.
+    // it has to load the page again. Afterwards it may ask. If something else forbids it, another time would not help.
     document.addEventListener('securitypolicyviolation', ({ blockedURI }) => {
-      if (blockedURI.startsWith(new URL(style).origin)) location.reload();
+      if (!blockedURI.startsWith(new URL(style).origin)) return;
+      if (sessionStorage.getItem(reloaded) === style) return void (problem = t.places.noServer);
+      sessionStorage.setItem(reloaded, style);
+      location.reload();
     }, { signal: under.signal });
     void start(under.signal);
     return () => {
@@ -86,6 +95,7 @@
       asked?.abort();
       for (const { remove } of pins.values()) remove();
       map?.remove();
+      map = undefined;
     };
   });
 
@@ -106,7 +116,10 @@
       map.touchZoomRotate.disableRotation();
       map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
       let loaded = false;
-      map.on('load', () => (loaded = true));
+      map.on('load', () => {
+        loaded = true;
+        problem = '';
+      });
       // Later on, a missing piece of the map is no reason to say anything.
       map.on('error', () => {
         if (!loaded) problem = t.places.noServer;
@@ -126,7 +139,7 @@
 </script>
 
 <div class={['map', { dark }]} bind:this={place}></div>
-{#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
+{#if problem || unknown}<p class="form-message error" role="alert">{problem || t.common.loadProblem}</p>{/if}
 
 <style>
   .map {

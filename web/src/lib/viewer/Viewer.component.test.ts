@@ -297,4 +297,11 @@ describe('viewer', () => {
     render(Viewer, { list, id: 'gone', onstay: vi.fn(), onclose: vi.fn() });
     expect(await screen.findByRole('heading', { name: 'This photo is not here' })).toBeTruthy();
   });
+
+  it('names the folder itself for a photo that is directly in it', async () => {
+    server.on(`GET /api/v1/photos/${encodeURIComponent(july[0].id)}`, { ...details(july[0]), file: { type: 'image/jpeg', size: 1, source: 'Family photos', folder: { id: 'f', path: '' } } });
+    const { user } = await open(july[0]);
+    if (!screen.queryByRole('complementary')) await user.keyboard('i');
+    expect((await screen.findByRole('link', { name: 'Family photos' })).getAttribute('href')).toBe('/folders/f');
+  });
 });
