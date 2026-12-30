@@ -25,6 +25,9 @@ const (
 // A failed job stays as the record of the failure until somebody tries again.
 type Backlog struct {
 	Kind string // the kind of the jobs
+	// With are the kinds of other jobs for the same photos. They count as failed, and
+	// get another chance, together with these.
+	With []string
 	// Key and the ID of the photo are the idempotency key of its job.
 	Key      string
 	Priority int16
@@ -102,12 +105,12 @@ func (backlog Backlog) Count(ctx context.Context, pool *pgxpool.Pool, arguments 
 		return 0, 0, fmt.Errorf("count waiting photos: %w", err)
 	}
 	err = pool.QueryRow(ctx, `
-		SELECT count(*)
+		SELECT count(DISTINCT asset.asset_id)
 		FROM carlina.jobs AS job
 		JOIN carlina.assets AS asset ON asset.asset_id = (job.payload ->> 'asset_id')::uuid
 		JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id
-		WHERE job.state = 'dead' AND job.kind = $1 AND job.idempotency_key IS NOT NULL
-		  AND asset.state = 'active' AND job.finished_at > revision.created_at`, backlog.Kind).Scan(&failed)
+		WHERE job.state = 'dead' AND job.kind = ANY($1::text[]) AND job.idempotency_key IS NOT NULL
+		  AND asset.state = 'active' AND job.finished_at > revision.created_at`, append([]string{backlog.Kind}, backlog.With...)).Scan(&failed)
 	if err != nil {
 		return 0, 0, fmt.Errorf("count failed photos: %w", err)
 	}
@@ -119,14 +122,15 @@ func (backlog Backlog) Count(ctx context.Context, pool *pgxpool.Pool, arguments 
 func (backlog Backlog) Retry(ctx context.Context, transaction pgx.Tx) error {
 	_, err := transaction.Exec(ctx, `
 		UPDATE carlina.jobs
-		SET state = 'queued', priority = $2, available_at = now(), failure_count = 0, finished_at = NULL,
+		SET state = 'queued', priority = CASE WHEN kind = $1 THEN $2 ELSE priority END,
+			available_at = now(), failure_count = 0, finished_at = NULL,
 			cancel_requested_at = NULL, last_error_code = NULL, last_error_message = NULL, updated_at = now()
 		WHERE job_id IN (
 			SELECT job_id FROM carlina.jobs
-			WHERE state = 'dead' AND kind = $1 AND idempotency_key IS NOT NULL
+			WHERE state = 'dead' AND (kind = $1 OR kind = ANY($3::text[])) AND idempotency_key IS NOT NULL
 			-- The same order as in a request, so that the two cannot block each other.
 			ORDER BY idempotency_key FOR UPDATE
-		)`, backlog.Kind, backlog.Priority)
+		)`, backlog.Kind, backlog.Priority, backlog.With)
 	return err
 }
 

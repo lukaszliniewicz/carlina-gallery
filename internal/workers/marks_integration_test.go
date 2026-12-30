@@ -441,3 +441,27 @@ func TestAMarkThatMovesWhileItIsMadeIsMadeForTheNewVersion(t *testing.T) {
 		t.Errorf("%d jobs are left", got)
 	}
 }
+
+func TestAMarkThatFailsIsCountedAndGetsAnotherChance(t *testing.T) {
+	f := newFaceFixture(t)
+	f.switchOn(t, true)
+	photo := f.searchEmptyPhoto(t)
+	f.markBroken = &media.RenderError{Code: "media.faces_failed", Message: "the program for faces failed"}
+	first, _ := f.mark(t, photo, "Anna", photolist.Area{X: 0.7, Y: 0.7, Width: 0.1, Height: 0.1})
+	second, _ := f.mark(t, photo, "Ben", photolist.Area{X: 0.1, Y: 0.1, Width: 0.1, Height: 0.1})
+	if summary := f.runAll(t); summary.Dead != 2 {
+		t.Fatalf("worker = %+v", summary)
+	}
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Failed: 1, ByHand: 2})
+	f.markBroken = nil
+	if err := f.faces.RetryFailed(t.Context(), f.admin); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.number(t, `SELECT count(*) FROM carlina.jobs WHERE state = 'queued' AND priority = $1`, media.FaceMarkJobPriority); got != 2 {
+		t.Errorf("%d marks wait in their old place, want 2", got)
+	}
+	f.runAll(t)
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, ByHand: 2})
+	checkMarkFile(t, f, first.Face.ID)
+	checkMarkFile(t, f, second.Face.ID)
+}

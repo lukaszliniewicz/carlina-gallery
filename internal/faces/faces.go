@@ -33,7 +33,7 @@ var (
 
 	// backlog has the photos that the detector $1 has not seen in their current
 	// version, and those with a face that one of the models $2 does not know.
-	backlog = previews.Backlog{Kind: JobKind, Key: "faces:", Priority: 50, Incomplete: `
+	backlog = previews.Backlog{Kind: JobKind, With: []string{media.FaceMarkJobKind}, Key: "faces:", Priority: 50, Incomplete: `
 		SELECT asset.asset_id, asset.library_id, revision.blob_id,
 			revision.created_at AS revision_created_at, COALESCE(revision.captured_local AT TIME ZONE 'UTC', asset.created_at) AS taken_at
 		FROM carlina.assets AS asset
