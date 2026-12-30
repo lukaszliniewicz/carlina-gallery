@@ -478,6 +478,20 @@ describe('what the gallery may do in a folder', () => {
       expect(await card.findByRole('button', { name: 'Read it from the disk' })).toBeTruthy();
     });
 
+    it('can stop that also when no folder of the server is left to choose from', async () => {
+      const server = fakeServer({
+        'GET /api/v1/sources': { sources: [{ ...mine, connector_account_id: 'of-ben', connector_display_name: 'Ben', yours: false, disk_copy: copy }] },
+        'GET /api/v1/sources/local-roots': { roots: [] },
+        'GET /api/v1/connectors': { connectors: [account] },
+        [`DELETE /api/v1/sources/${source.id}/disk-copy`]: mine
+      });
+      show('admin', true);
+      const card = within(await screen.findByRole('listitem', { name: 'Holidays' }));
+      await userEvent.click(await card.findByText('What the gallery may do here'));
+      await userEvent.click(await card.findByRole('button', { name: 'Fetch photos from Nextcloud again' }));
+      await waitFor(() => expect(server.calls(`DELETE /api/v1/sources/${source.id}/disk-copy`)).toHaveLength(1));
+    });
+
     it('can also change it there, and says before that there is no way back', async () => {
       const { user, server, card, sure } = await compare();
       await user.click(sure.getByRole('radio', { name: /^On the disk/ }));
