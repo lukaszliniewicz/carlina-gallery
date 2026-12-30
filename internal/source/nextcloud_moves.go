@@ -335,15 +335,18 @@ func (cloud *changingCloud) MakeFolder(ctx context.Context, place string) (Local
 	}
 	// If the answer was lost, the folder can be there all the same.
 	made, lookErr := cloud.look(ctx, place)
-	if lookErr == nil && made.IsCollection {
+	switch {
+	case lookErr == nil && made.IsCollection:
 		return made, nil
+	case err == nil && !errors.Is(lookErr, ErrNotFound):
+		err = cloudRefuses(sourcemutation.NoAnswer, lookErr) // It is there, and a scan finds it.
 	}
 	return LocalEntry{}, cmp.Or(err, lookErr)
 }
 
 // RemoveFolder lets an empty folder go to the trash, because Nextcloud cannot delete one
 // only if it is empty. If somebody has saved something in there at the last moment, it
-// comes back.
+// comes back. If it cannot, it stays in the trash with that, and a scan has to look.
 func (cloud *changingCloud) RemoveFolder(ctx context.Context, place string) error {
 	cloud.forget()
 	there, err := cloud.At(ctx, place)
@@ -360,10 +363,12 @@ func (cloud *changingCloud) RemoveFolder(ctx context.Context, place string) erro
 	if err := cloud.Move(ctx, place, inTrash, there.mark()); err != nil {
 		return err
 	}
-	if err := empty(inTrash); err != nil {
-		return cmp.Or(cloud.Move(ctx, inTrash, place, there.mark()), err)
+	if err = empty(inTrash); err != nil {
+		if stays := cloud.Move(ctx, inTrash, place, there.mark()); stays != nil {
+			return cloudRefuses(sourcemutation.NoAnswer, stays)
+		}
 	}
-	return nil
+	return err
 }
 
 // PlaceInTrash has a number if a photo that was in the same folder before still has the

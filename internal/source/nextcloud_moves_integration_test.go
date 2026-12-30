@@ -681,6 +681,51 @@ func TestARestoreWithoutAnAnswer(t *testing.T) {
 	})
 }
 
+// The gallery makes or removes a folder, and then Nextcloud does not say what has become of
+// it. A scan finds out.
+func TestAFolderThatNobodySees(t *testing.T) {
+	soon := `SELECT (next_scan_at <= clock_timestamp())::text FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`
+	wantScan := func(g *changing, what string, err error) {
+		g.Helper()
+		g.wantReason(what, err, "folder_no_answer")
+		if due := g.text(soon, g.source); due != "true" {
+			g.Errorf("%s: a scan is due: %s", what, due)
+		}
+	}
+	t.Run("a new one", func(t *testing.T) {
+		g := inNextcloud(t, map[string]string{"a.jpg": "a"})
+		g.exec(t, `UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp() + interval '1 hour'`)
+		made := false
+		g.cloud.Answer = func(_, _ string, do func() error) error { made = true; return do() }
+		g.cloud.Fault = func(string, string) error {
+			if made {
+				return errLost
+			}
+			return nil
+		}
+		_, err := g.sources.MakeFolder(t.Context(), g.session, g.at(""), "new", "test")
+		wantScan(g, "make a folder", err)
+		g.cloud.Answer, g.cloud.Fault = nil, nil
+		g.work(t)
+		g.at("new")
+	})
+	t.Run("one with a file from the last moment", func(t *testing.T) {
+		g := inNextcloud(t, map[string]string{"a.jpg": "a"})
+		made := g.made(g.sources.MakeFolder(t.Context(), g.session, g.at(""), "new", "test"))
+		g.exec(t, `UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp() + interval '1 hour'`)
+		g.cloud.Answer = func(request, _ string, do func() error) error {
+			if request == "restore" {
+				return nextcloud.ErrDAVForbidden
+			}
+			g.write("new/late.txt", "late")
+			return do()
+		}
+		wantScan(g, "take back the folder", g.undo(made.Change))
+		g.cloud.Answer = nil
+		g.wantFiles(map[string]string{"a.jpg": "a", trash + "new/late.txt": "late"})
+	})
+}
+
 // What is in the trash of Nextcloud is deleted for good only there.
 func TestNothingInNextcloudIsDeletedForGood(t *testing.T) {
 	g := inNextcloud(t, map[string]string{"in/a.jpg": "a", "b.jpg": "b"})
