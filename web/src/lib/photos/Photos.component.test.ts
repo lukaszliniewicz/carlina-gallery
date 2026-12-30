@@ -57,6 +57,16 @@ describe('page with photos', () => {
     expect(screen.queryByRole('toolbar')).toBeNull();
   });
 
+  it.each([
+    { knows: 'what photos show', suggestions: [{ kind: 'meaning', label: 'old car', condition: { meaning: 'old car' } }], href: '/?is=raw&meaning=old+car' },
+    { knows: 'only words', suggestions: [], href: undefined }
+  ])('leads on from words that are nowhere, in a gallery that knows $knows', async ({ suggestions, href }) => {
+    fakeServer({ 'GET /api/v1/photos/months': nothing, 'GET /api/v1/photos/suggestions': { suggestions } });
+    render(Photos, { question: questionIn('?is=raw&words=old+car'), within: '?is=raw&words=old+car', search: true });
+    expect(await screen.findByText(href ? /^“old car” is in no name/ : 'Take one of the labels away to see more.')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Photos that show “old car”' })?.getAttribute('href')).toBe(href);
+  });
+
   it('says what search by meaning does not know yet', async () => {
     const photos = monthOfPhotos('2024-07', 3);
     fakeServer({ 'GET /api/v1/photos': { photos, next: null, unprepared: 1204 }, 'POST /api/v1/previews/requests': { photos: [] } });

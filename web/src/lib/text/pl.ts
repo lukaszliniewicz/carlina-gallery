@@ -862,6 +862,7 @@ export const pl: Text = {
     keep: 'Zachowaj jako album',
     none: 'Żadne zdjęcie nie ma tego wszystkiego',
     noneHelp: 'Usuń jedną z etykiet, aby zobaczyć więcej.',
+    noneNamed: (text) => `Żadna nazwa, opis ani tag nie zawiera „${text}”. Galeria może też sprawdzić, co jest na zdjęciach.`,
     named: {
       raw: 'Pliki RAW',
       'four-stars': 'Co najmniej cztery gwiazdki',

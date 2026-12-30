@@ -9,7 +9,7 @@
   import Arriving from '../arrivals/Arriving.svelte';
   import Bar from '../frame/Bar.svelte';
   import type { Person } from '../people/api';
-  import { conditionsIn } from '../search/labels';
+  import { addressOf, conditionsIn } from '../search/labels';
   import Labels from '../search/Labels.svelte';
   import { session } from '../session.svelte';
   import Next from '../steps/Next.svelte';
@@ -18,6 +18,7 @@
   import Toast from '../ui/Toast.svelte';
   import { message } from '../ui/message.svelte';
   import type { Photo, Question } from './api';
+  import { suggestions } from './changes';
   import { Chosen } from './chosen.svelte';
   import { monthName } from './dates';
   import { PhotoList } from './list.svelte';
@@ -81,6 +82,19 @@
     .toSorted((a, b) => (b?.length ?? 0) - (a?.length ?? 0))[0]?.[0];
 
   const empty = $derived(list.months?.length === 0);
+  /** The words that are in no photo, if the gallery can look for what the photos show instead. */
+  let shown = $state<string>();
+  $effect(() => {
+    const words = empty ? conditions.find(([kind]) => kind === 'words')?.[1] : undefined;
+    shown = undefined;
+    if (!words) return;
+    const under = new AbortController();
+    suggestions(words, {}, under.signal).then(
+      (found) => { if (!under.signal.aborted && found.some(({ kind }) => kind === 'meaning')) shown = words; },
+      () => undefined // Then the page only says that there is nothing.
+    );
+    return () => under.abort();
+  });
   const mayAdd = $derived(!question.selection && !collect && !arrivals?.some && session.mayAddFolders());
 
   let timeline = $state<ReturnType<typeof Timeline>>();
@@ -137,8 +151,9 @@
   {#if empty}
     <div class="none">
       <h2>{conditions.length ? t.search.none : arrivals?.some ? t.arrivals.first : none}</h2>
-      <p>{conditions.length ? t.search.noneHelp : arrivals?.some ? t.arrivals.firstHelp : arrivals?.outOfReach ? t.arrivals.outOfReach : mayAdd ? t.arrivals.choose : noneHelp}</p>
-      {#if mayAdd && arrivals?.outOfReach}<a class="primary-action" href="/settings/folders">{t.arrivals.folders}</a>
+      <p>{shown ? t.search.noneNamed(shown) : conditions.length ? t.search.noneHelp : arrivals?.some ? t.arrivals.firstHelp : arrivals?.outOfReach ? t.arrivals.outOfReach : mayAdd ? t.arrivals.choose : noneHelp}</p>
+      {#if shown}<a class="primary-action" href={addressOf(page.url.pathname, conditions.map((label) => (label[0] === 'words' ? ['meaning', label[1]] : label)), page.url.searchParams.get('for'))}>{t.search.showing(shown)}</a>
+      {:else if mayAdd && arrivals?.outOfReach}<a class="primary-action" href="/settings/folders">{t.arrivals.folders}</a>
       {:else if mayAdd}<a class="primary-action" href="/settings/folders?first">{t.photos.addFolder}</a>{/if}
     </div>
   {:else}
