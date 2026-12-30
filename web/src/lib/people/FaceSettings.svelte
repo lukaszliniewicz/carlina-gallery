@@ -67,7 +67,7 @@
             <button class="secondary-action" type="button" onclick={() => (sure = false)}>{t.common.cancel}</button>
           </div>
         </div>
-      {:else if status?.faces || status?.searched}
+      {:else if status?.faces || status?.searched || status?.by_hand}
         <div class="actions"><button class="secondary-action" type="button" onclick={() => (sure = true)}>{t.faceSettings.remove}</button></div>
       {/if}
     </fieldset>

@@ -57,6 +57,13 @@ describe('settings for faces', () => {
     expect(server.calls(`DELETE ${path}`)).toHaveLength(1);
   });
 
+  it('can also delete faces of which all were marked by hand', async () => {
+    const { server, user } = await show({ by_hand: 1 }, { [`DELETE ${path}`]: off });
+    await user.click(screen.getByRole('button', { name: 'Delete everything about faces' }));
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(server.calls(`DELETE ${path}`)).toHaveLength(1));
+  });
+
   it('says before that which faces would never come back', async () => {
     const { user } = await show({ searched: 3, faces: 2100, by_hand: 12 });
     await user.click(screen.getByRole('button', { name: 'Delete everything about faces' }));
