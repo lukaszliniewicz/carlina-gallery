@@ -83,6 +83,19 @@ describe('doing something with photos', () => {
     expect(message.text).toMatch(/^The connection broke/);
   });
 
+  it('says nothing more when it is done and nothing has to be said', async () => {
+    server.on(changes, () => new Response(`{"done":1,"of":2}\n${JSON.stringify(outcome({ changed: 1 }))}\n`, { headers: { 'Content-Type': 'application/x-ndjson' } }));
+    expect(await act(list, three, [{ favourite: true }])).toBe(true);
+    expect([message.text, message.share]).toEqual(['', undefined]);
+  });
+
+  it('loads the photos again of which nobody knows whether they have changed', async () => {
+    server.on(changes, () => new Response('{"done":1000,"of":3000}\n', { headers: { 'Content-Type': 'application/x-ndjson' } }));
+    server.on('GET /api/v1/photos', { photos: photos.map((photo) => ({ ...photo, rating: 4 })), next: null });
+    expect(await act(list, three, [{ rating: 4 }], t.done.date)).toBe(false);
+    await vi.waitFor(() => expect(list.known(photos[0].id)?.rating).toBe(4));
+  });
+
   it('does not take an error at the end of a long change for its result', async () => {
     server.on(changes, () => new Response('{"done":1000,"of":3000}\n{"error":{"code":"internal_error","message":"the request could not be completed"}}\n', { headers: { 'Content-Type': 'application/x-ndjson' } }));
     const before = server.calls('GET /api/v1/photos/months').length;

@@ -58,8 +58,16 @@ export const icons: Record<Kind, IconName> = {
   place: 'place', country: 'place', area: 'place', tag: 'tag', person: 'people', taken: 'date', added: 'date', camera: 'camera', uploader: 'person', folder: 'folder', library: 'photos', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
 };
 
+/** A year, a month or a day that is in the calendar. The server knows what else can be a time. */
+function inCalendar(value: string) {
+  if (!/^\d{4}(-\d\d){0,2}$/.test(value)) return true;
+  const day = `${value}-01-01`.slice(0, 10);
+  const time = Date.parse(`${day}T00:00:00Z`);
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(day);
+}
+
 const valid = (kind: Kind, value: string) =>
-  kind === 'is' ? Object.hasOwn(named, value) : kind === 'area' ? !!boxOf(value) : kind === 'place' ? /^\d+$/.test(value) : kind === 'country' ? /^[A-Z]{2}$/.test(value) : true;
+  kind === 'taken' || kind === 'added' ? inCalendar(value) : kind === 'is' ? Object.hasOwn(named, value) : kind === 'area' ? !!boxOf(value) : kind === 'place' ? /^\d+$/.test(value) : kind === 'country' ? /^[A-Z]{2}$/.test(value) : true;
 
 /** The conditions in an address, in its order, and each of them once. */
 export const conditionsIn = (search: string): Condition[] =>

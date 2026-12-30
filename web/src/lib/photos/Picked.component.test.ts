@@ -103,6 +103,27 @@ describe('chosen photos', () => {
     expect(server.calls('POST /api/v1/photos/changes').map(({ body }) => body)).toEqual([{ photos: [photos[0].id], change: { add_tags: ['cafe'] } }]);
   });
 
+  it('are not chosen any more when they do not belong to the page', async () => {
+    const { chosen, user } = await show({ selection: { tag: 'c' } });
+    server.on('POST /api/v1/photos/summary', ({ body }: RecordedRequest) => {
+      const { selection, expected } = body as { selection?: object; expected?: number };
+      if (selection && expected !== undefined && expected !== 1) return status(409, { error: { code: 'other_number', message: '' } });
+      return { photos: selection ? 1 : 2, bytes: 1, tags: [{ id: 'c', name: 'Café', photos: 2 }], albums: [] };
+    });
+    server.on('GET /api/v1/photos/suggestions', { suggestions: [] });
+    chosen.mark(photos.slice(0, 2), true);
+    await user.click(await screen.findByRole('button', { name: 'Add or remove tags' }));
+    await user.click(await screen.findByRole('button', { name: /Café/, hidden: true }));
+    // The first of them has lost its tag, and the other one has it from somebody else.
+    server.on('GET /api/v1/photos', { photos: photos.slice(1), next: null });
+    server.on('GET /api/v1/photos/months', { months: [summary('2024-07', photos.slice(1))], undated: { photos: 0, width: 0 } });
+    await user.click(screen.getByRole('button', { name: 'Save', hidden: true }));
+    await waitFor(() => expect(chosen.which()).toEqual({ photos: [photos[1].id] }));
+    expect(server.calls('POST /api/v1/photos/summary').at(-1)!.body).toEqual({
+      selection: { all: [{ tag: 'c' }, { photos: photos.slice(0, 2).map(({ id }) => id) }] }
+    });
+  });
+
   it('do not close the next dialog when a change ends whose dialog is closed already', async () => {
     const { chosen, user } = await show();
     let answer = (_: object) => {};

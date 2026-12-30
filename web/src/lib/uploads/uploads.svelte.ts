@@ -38,8 +38,8 @@ class Uploads {
   all = $state.raw<Upload[]>([]);
   /** The window for choosing files is open: with these files, and for this destination if it is given. */
   asking = $state.raw<{ files: File[]; destination?: Destination }>();
-  /** When the first of them began, as a day in UTC, by which the gallery finds them again */
-  day = '';
+  /** The days in UTC on which they have arrived, by which the gallery finds them again. It can be midnight in between. */
+  days = $state.raw<string[]>([]);
   /** The folder that is open. Files that are dropped on its page go there. */
   here = $state.raw<Destination>();
   private sending = 0;
@@ -54,7 +54,8 @@ class Uploads {
   readonly busy = $derived(this.done + this.failed.length < this.all.length);
 
   add(files: File[], destination: Destination, limits: Destinations['limits']) {
-    if (!this.busy) this.day = new Date().toISOString().slice(0, 10);
+    if (!this.busy) this.days = [];
+    this.note();
     const added = files.map((file) => new Upload(file, destination));
     for (const upload of added) if (upload.file.size > limits.max_bytes) this.fail(upload, 'too_large');
     this.all = [...this.all, ...added];
@@ -90,6 +91,11 @@ class Uploads {
     this.all = [];
   }
 
+  private note() {
+    const today = new Date().toISOString().slice(0, 10);
+    if (!this.days.includes(today)) this.days = [...this.days, today];
+  }
+
   private fail(upload: Upload, problem: Problem) {
     upload.state = 'failed';
     upload.problem = problem;
@@ -115,6 +121,7 @@ class Uploads {
         const { upload_id } = await send(upload.file, upload.destination, upload.key, signal, (share) => (upload.share = share));
         upload.id = upload_id;
         upload.state = 'reading';
+        this.note();
         void this.look();
         return;
       } catch (error) {
@@ -138,7 +145,10 @@ class Uploads {
       await Promise.all(asked.map(async (upload) => {
         try {
           const { state, unreadable } = await statusOf(upload.id!);
-          if (state === 'ready') upload.state = 'done';
+          if (state === 'ready') {
+            upload.state = 'done';
+            this.note();
+          }
           else if (state === 'conflict') this.fail(upload, 'exists');
           else if (state === 'failed' || state === 'cancelled') this.fail(upload, unreadable ? 'no_photo' : 'unknown');
         } catch (error) {

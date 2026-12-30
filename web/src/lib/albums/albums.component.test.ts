@@ -113,6 +113,22 @@ describe('albums', () => {
       expect(library()).toBe('photos');
     });
 
+    it('stay in the library that somebody has chosen, also when the albums come later', async () => {
+      const user = userEvent.setup();
+      let answer = (_: object) => {};
+      server.on('GET /api/v1/albums', () => new Promise((resolve) => (answer = resolve)));
+      server.on('POST /api/v1/albums', album({ id: 'new' }));
+      render(Albums);
+      await user.click(screen.getByRole('button', { name: 'New album' }));
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Library' }), 'photos');
+      answer({ albums: [album({ library: 'other' })] });
+      await waitFor(() => expect(document.querySelector('a[href="/albums/a"]')).toBeTruthy());
+      expect(library()).toBe('photos');
+      await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Sea');
+      await user.click(screen.getByRole('button', { name: 'Create “Sea”' }));
+      await waitFor(() => expect(server.calls('POST /api/v1/albums')[0]?.body).toMatchObject({ library: 'photos' }));
+    });
+
     it('begin in the library of the photos on the page', async () => {
       const user = userEvent.setup();
       server.on('GET /api/v1/photos/labels', { labels: [] });

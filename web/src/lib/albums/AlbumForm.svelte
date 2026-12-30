@@ -21,7 +21,9 @@
   // Other people have other favourites and stars, so an album of these cannot be the same for everyone.
   const personal = $derived(/"favourite":"mine"|"rating":/.test(JSON.stringify(selection ?? {})));
   const memberships = $derived(session.current?.memberships ?? []);
-  let library = $derived(album?.library ?? near ?? memberships[0]?.library_id);
+  /** The library that somebody has chosen here. It stays when the page learns which one is near. */
+  let picked = $state<string>();
+  const library = $derived(album?.library ?? picked ?? near ?? memberships[0]?.library_id);
   const chosen = $derived(memberships.find(({ library_id }) => library_id === library));
   const mayShare = $derived(chosen && chosen.role !== 'viewer' && !personal && (!album || album.private || album.may.hide));
   let name = $derived(album?.name ?? '');
@@ -80,7 +82,7 @@
     {:else if memberships.length > 1}
       <div class="field">
         <label for="library">{t.settings.library}</label>
-        <select id="library" bind:value={library}>{#each memberships as { library_id, library_name } (library_id)}<option value={library_id}>{library_name}</option>{/each}</select>
+        <select id="library" bind:value={() => library, (wanted) => (picked = wanted)}>{#each memberships as { library_id, library_name } (library_id)}<option value={library_id}>{library_name}</option>{/each}</select>
       </div>
     {/if}
     {#if chosen && mayShare}

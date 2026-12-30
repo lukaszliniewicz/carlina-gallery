@@ -44,7 +44,7 @@
   <section aria-label={t.uploads.progress}>
     <div class="line">
       <b role="status">{busy ? t.uploads.under(done, all.length) : failed.length ? t.uploads.partly(done, all.length) : t.uploads.finished(done)}</b>
-      {#if !busy && done}<a href={addressOf('/', [['added', uploads.day]])}>{t.uploads.show}</a>{/if}
+      {#if !busy && done}<a href={addressOf('/', uploads.days.map((day) => ['added', day]))}>{t.uploads.show}</a>{/if}
       {#if busy}<button type="button" onclick={() => uploads.stop()}>{t.uploads.stop}</button>
       {:else}<button class="close" type="button" aria-label={t.common.close} onclick={() => uploads.clear()}><Icon name="close" /></button>{/if}
     </div>

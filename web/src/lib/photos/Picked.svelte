@@ -186,6 +186,7 @@
 {#if asking}
   <Asking
     question={asking} {list} target={chosen} count={chosen.count} photos={chosen.known()}
+    onchanged={() => void chosen.settle()}
     onclose={(done) => {
       // They can be in a folder that this page does not show.
       if (done && asking === 'folder') chosen.clear();

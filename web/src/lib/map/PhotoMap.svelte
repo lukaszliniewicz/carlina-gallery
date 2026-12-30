@@ -84,7 +84,7 @@
     // The browser learns when a page is loaded which map server it may ask. In a tab from before somebody chose this map,
     // it has to load the page again. Afterwards it may ask. If something else forbids it, another time would not help.
     document.addEventListener('securitypolicyviolation', ({ blockedURI }) => {
-      if (!blockedURI.startsWith(new URL(style).origin)) return;
+      if (!URL.canParse(blockedURI) || new URL(blockedURI).origin !== new URL(style).origin) return;
       if (sessionStorage.getItem(reloaded) === style) return void (problem = t.places.noServer);
       sessionStorage.setItem(reloaded, style);
       location.reload();

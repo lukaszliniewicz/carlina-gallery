@@ -19,3 +19,15 @@ it('waits while the keyboard is on one of its buttons, also when the pointer goe
   expect(message.text).toBe('');
   vi.useRealTimers();
 });
+
+it('says once to those who only listen that something is under way', async () => {
+  render(Toast);
+  const status = screen.getByRole('status');
+  message.work('1,000 of 3,000 photos done', 1 / 3);
+  expect(await screen.findByText('1,000 of 3,000 photos done')).toBeTruthy();
+  expect(status.textContent?.trim()).toBe('Saving…');
+  message.work('2,000 of 3,000 photos done', 2 / 3);
+  expect(await screen.findByText('2,000 of 3,000 photos done')).toBeTruthy();
+  expect(status.textContent?.trim()).toBe('Saving…');
+  message.close();
+});

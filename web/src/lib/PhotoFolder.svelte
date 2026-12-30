@@ -31,6 +31,12 @@
   let removing = $state(false);
   /** Somebody has asked for a folder that was not available. */
   let asked = $state(false);
+  // The gallery begins at once, and nobody hears when it has tried in vain.
+  $effect(() => {
+    if (!asked) return;
+    const ends = setTimeout(() => (asked = false), 30_000);
+    return () => clearTimeout(ends);
+  });
   let changedOver = $state(false);
 
   const id = $props.id();

@@ -68,10 +68,11 @@ export const isOtherNumber = (error: unknown) => error instanceof APIError && er
 
 export type Common = { id: string; name: string; photos: number };
 
-/** What some photos have in common. */
+/** What some photos have in common, and how many there are. */
 export type Summary = { photos: number; bytes: number; tags: Common[]; albums: Common[] };
 
-export const summaryOf = (which: Which, signal?: AbortSignal) =>
+/** For a selection without a number, the server says how many photos it has. With another number than expected, it says only that. */
+export const summaryOf = (which: Which | { selection: Selection }, signal?: AbortSignal) =>
   ask<Summary>('/api/v1/photos/summary', { method: 'POST', body: which, signal });
 
 /** The address of a ZIP file with the originals. It works once. */

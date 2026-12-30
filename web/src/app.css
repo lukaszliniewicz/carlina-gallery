@@ -318,6 +318,7 @@
 }
 
 /* A click beside an open menu closes it, and does nothing to the photo under it. */
-:root:has([popover]:popover-open, form [role='listbox']) main {
+:root:has([popover]:popover-open, form [role='listbox']) main,
+:root:has([popover]:popover-open, form [role='listbox']) main * {
   pointer-events: none;
 }

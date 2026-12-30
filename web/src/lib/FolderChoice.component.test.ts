@@ -216,6 +216,39 @@ describe('choosing folders', () => {
     vi.useRealTimers();
   });
 
+  it('asks how far it is only once at a time, so that no late answer undoes a new choice', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const activation = { id: uuid(600), policy_id: uuid(500), state: 'running' };
+    const server = serve({ [`GET ${base}/selection`]: present(policy('exclude'), { activation }) });
+    const person = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    show();
+    expect(await screen.findByText(/^The gallery is going through the photos/)).toBeTruthy();
+    const answers: ((state: object) => void)[] = [];
+    server.on(`GET ${base}/selection`, () => new Promise((resolve) => answers.push(resolve)));
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(answers).toHaveLength(1);
+    answers[0](present(policy('include'), { activation: { ...activation, state: 'completed' } }));
+    await person.click(await box('Photos'));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await box('Photos')).checked).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it('leaves a folder closed that somebody has closed before its folders came', async () => {
+    let answer = (_: object) => {};
+    const server = serve({ [`GET ${base}/selection`]: present(policy('include')) });
+    const person = userEvent.setup();
+    show();
+    const work = await screen.findByRole('button', { name: 'Folders in Work' });
+    server.on(`POST /api/v1/connectors/nextcloud/${uuid(300)}/directories`, () => new Promise((resolve) => (answer = resolve)));
+    await person.click(work);
+    await person.click(work);
+    answer({ path: '/Photos/Work', directories: [{ name: 'Party', path: '/Photos/Work/Party' }] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(work.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('checkbox', { name: 'Party' })).toBeNull();
+  });
+
   it('shows what somebody else has saved in the meantime', async () => {
     const server = serve({
       [`GET ${base}/selection`]: present(policy('exclude')),
