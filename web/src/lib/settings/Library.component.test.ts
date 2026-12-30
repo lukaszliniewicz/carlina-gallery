@@ -84,6 +84,58 @@ describe('what a library lets providers have', () => {
     expect(save.disabled).toBe(true);
   });
 
+  describe('while both parts are at work', () => {
+    const put = `PUT ${search}/models/${uuid(2)}`;
+    const model = { space_id: uuid(2), provider: 'google', name: 'Google Cloud', external: true, works: true, ready: 0, waiting: 0, failed: 0, approvals: allowed(google).approvals };
+    const searched = { enabled: true, paused: false, models: [model] };
+    const part = async (name: string) => {
+      const form = within(await screen.findByRole('group', { name: `Which photos may ${name} have?` }));
+      return {
+        uploaded: () => form.getByRole<HTMLInputElement>('checkbox', { name: 'Uploaded photos' }),
+        save: () => form.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+      };
+    };
+
+    it('waits until the page knows what was saved, and keeps what was ticked if it does not hear of it', async () => {
+      const { user, server } = show([google], true, { [put]: searched });
+      await screen.findByText(/It may also describe the photos/);
+      const { uploaded, save } = await part('Google Cloud');
+      let answer = (_: unknown) => {};
+      server.on(`GET ${consents}`, () => new Promise((resolve) => (answer = resolve)));
+      await user.click(uploaded());
+      await user.click(save());
+      await waitFor(() => expect(server.calls(`GET ${consents}`).length).toBeGreaterThan(2));
+      expect(uploaded().closest('fieldset')!.disabled).toBe(true);
+      answer(status(503));
+      expect(await screen.findByRole('alert')).toBeTruthy();
+      await waitFor(() => expect(uploaded().closest('fieldset')!.disabled).toBe(false));
+      expect([uploaded().checked, save().disabled]).toEqual([true, false]);
+
+      server.on(`GET ${consents}`, { providers: [allowed(google)] });
+      await user.click(save());
+      await waitFor(() => expect(save().disabled).toBe(true));
+      expect(uploaded().checked).toBe(true);
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('does not go back to what one of them knew before the other one', async () => {
+      let answer = (_: unknown) => {};
+      const { user, server } = show([google, rented], true, { [put]: searched, [`PUT ${consents}/rented`]: () => new Promise((resolve) => (answer = resolve)) });
+      await screen.findByText(/It may also describe the photos/);
+      const [other, both] = [await part('Rented model'), await part('Google Cloud')];
+      await user.click(other.uploaded());
+      await user.click(other.save());
+      server.on(`GET ${consents}`, { providers: [allowed(google), rented] });
+      await user.click(both.uploaded());
+      await user.click(both.save());
+      await waitFor(() => expect(both.save().disabled).toBe(true));
+      server.on(`GET ${consents}`, { providers: [allowed(google), allowed(rented)] });
+      answer({ providers: [google, allowed(rented)] });
+      await waitFor(() => expect(other.uploaded().closest('fieldset')!.disabled).toBe(false));
+      expect([both.uploaded().checked, other.uploaded().checked, both.save().disabled, other.save().disabled]).toEqual([true, true, true, true]);
+    });
+  });
+
   it('keeps what was saved when an older answer comes late', async () => {
     const { promise, resolve } = Promise.withResolvers<unknown>();
     // With search, the page asks twice.

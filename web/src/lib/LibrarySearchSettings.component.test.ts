@@ -22,7 +22,7 @@ const sources = [
 
 async function show(current: Record<string, unknown>, routes: Record<string, unknown> = {}) {
   const server = fakeServer({ [`GET ${path}`]: { enabled: true, paused: false, models: [local], ...current }, 'GET /api/v1/sources': { sources }, ...routes });
-  render(LibrarySearchSettings, { auth: session(), membership: library, describing: [], onasking: () => {}, onallowed: async () => {} });
+  render(LibrarySearchSettings, { auth: session(), membership: library, describing: [], onasking: () => {}, onallowed: async () => true });
   await waitFor(() => expect(server.calls(`GET ${path}`)).toHaveLength(1));
   return { server, user: userEvent.setup() };
 }

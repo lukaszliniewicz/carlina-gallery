@@ -30,11 +30,12 @@
     describing: Outsider[];
     /** Hears about which providers this part asks. */
     onasking: (providers: string[]) => void;
-    /** A consent has changed. This part waits until `describing` has it. */
-    onallowed: () => Promise<void> | undefined;
+    /** A consent has changed. This part waits until `describing` has it, and hears whether that worked. */
+    onallowed: () => Promise<boolean> | undefined;
   } = $props();
 
   let enabled = $state(false);
+  let allowing = $state(false);
 
   const id = $props.id();
   // The page has one of these for each library, so the library stays the same.
@@ -56,9 +57,12 @@
     });
 
   async function allow({ space_id }: Model, allowed: unknown) {
-    const saved = await change('PUT', `/models/${space_id}`, t.searchSettings.problem, allowed);
-    if (saved) await onallowed();
-    return saved;
+    allowing = true;
+    try {
+      return (await change('PUT', `/models/${space_id}`, t.searchSettings.problem, allowed)) && (await onallowed()) !== false;
+    } finally {
+      allowing = false;
+    }
   }
 </script>
 
@@ -117,7 +121,7 @@
         title={entry === model ? t.searchSettings.which(entry.name) : t.searchSettings.whichNext(entry.name)}
         help={both ? t.searchSettings.whichHelpBoth : t.searchSettings.whichHelp}
         approvals={both?.approvals ?? entry.approvals}
-        busy={setting.busy}
+        busy={setting.busy || allowing}
         onsave={(allowed) => allow(entry, allowed)}
       />
     {/each}
