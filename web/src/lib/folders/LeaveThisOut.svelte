@@ -49,14 +49,17 @@
   }
 
   /** The next folder above in which there is more than this. One without photos has no page, so this goes down from the top. */
-  async function above(leaving: number) {
+  async function above() {
+    const { signal } = open;
     let page = '/folders';
     try {
-      let folders: Subfolder[] = await sourceFolders();
+      const [here, sources] = await Promise.all([folderOf(folder.id, signal), sourceFolders(signal)]);
+      const leaving = allIn(here);
+      let folders: Subfolder[] = sources;
       for (const { id } of folder.path) {
         if (!folders.some((one) => one.id === id && one.photos > leaving)) break;
         page = `/folders/${id}`;
-        ({ folders } = await folderOf(id));
+        ({ folders } = await folderOf(id, signal));
       }
     } catch {
       // The last one that was there will do.
@@ -70,20 +73,20 @@
     problem = '';
     const token = session.current!.csrf_token;
     const { id, name } = folder;
-    const [from, before] = [source, present.active_policy!.id];
+    const [from, before, generation] = [source, present.active_policy!.id, present.selection_generation];
     try {
-      const { policy } = await createSourceSelectionPolicy(from, definitionOf(rules), token);
+      // The way back is there as soon as the photos leave, so where to go has to be known before.
+      const [{ policy }, next] = await Promise.all([createSourceSelectionPolicy(from, definitionOf(rules), token), above()]);
       if (open.signal.aborted) return; // Nothing has happened yet.
-      const { activated, activation } = await activateSourceSelectionPolicy(from, policy.id, token, fetch, { expectedGeneration: present.selection_generation });
+      const { activated, activation } = await activateSourceSelectionPolicy(from, policy.id, token, fetch, { expectedGeneration: generation });
       const work = !activated && (activation?.state === 'queued' || activation?.state === 'running') ? activation.id : undefined;
-      const next = await above(work ? allIn(folder) : 0);
       if (!open.signal.aborted) {
         onclose();
         await goto(next);
       }
       message.say(work ? t.folders.leavesSoon(name) : t.folders.leftOut(name), {
         label: t.common.undo,
-        run: () => void letIn(from, before, policy.id, work, token).then(
+        run: () => void letIn(from, before, { id: policy.id, generation: generation + 1 }, work, token).then(
           (is) => (is === 'back' ? goto(`/folders/${id}`) : message.say(is === 'soon' ? t.folders.returnsSoon(name) : t.folders.othersSince)),
           (error: unknown) => message.say(otherRules(error) ? t.folders.othersSince : t.common.saveProblem)
         )
@@ -98,20 +101,25 @@
     }
   }
 
-  /** Puts the rules from before into effect again, unless somebody has changed them since. */
-  async function letIn(from: string, before: string, after: string, work: string | undefined, token: string): Promise<'back' | 'soon' | 'changed'> {
+  /**
+   * Puts the rules from before into effect again, unless somebody has changed them since. The same rules have the same ID
+   * whenever somebody chooses them. The generation counts how often they were changed, so it says whether they are still these.
+   */
+  async function letIn(
+    from: string, before: string, after: { id: string; generation: number }, work: string | undefined, token: string
+  ): Promise<'back' | 'soon' | 'changed'> {
+    let now: SourceSelectionState | undefined;
     if (work) {
       try {
-        await cancelSourceSelectionActivation(from, work, token);
-        return 'back';
+        now = await cancelSourceSelectionActivation(from, work, token);
       } catch (error) {
         if (!otherRules(error)) throw error; // Otherwise it is over by now.
       }
     }
-    const { active_policy, selection_generation } = await getSourceSelectionState(from);
-    if (active_policy?.id === before) return 'back';
-    if (active_policy?.id !== after) return 'changed';
-    const { activated } = await activateSourceSelectionPolicy(from, before, token, fetch, { expectedGeneration: selection_generation });
+    now ??= await getSourceSelectionState(from);
+    if (now.active_policy?.id === before) return 'back';
+    if (now.active_policy?.id !== after.id || now.selection_generation !== after.generation) return 'changed';
+    const { activated } = await activateSourceSelectionPolicy(from, before, token, fetch, { expectedGeneration: after.generation });
     return activated ? 'back' : 'soon';
   }
 </script>
