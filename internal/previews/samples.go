@@ -40,7 +40,7 @@ func (repository *Repository) photoToCompare(
 			  AND preview.library_id IN (SELECT library_id FROM carlina.library_memberships WHERE user_id = $1::uuid AND state = 'active')
 			ORDER BY random() LIMIT $4
 		)
-		SELECT asset.asset_id::text, revision.sha256, revision.byte_length, revision.width, revision.height, revision.source_filename, revision.media_type
+		SELECT asset.asset_id::text, revision.sha256, revision.byte_length, revision.width, revision.height, revision.source_filename, revision.media_type, revision.camera_picture
 		FROM candidate
 		JOIN `+currentPhoto+` ON revision.revision_id = candidate.revision_id
 		JOIN carlina.library_memberships AS membership ON membership.library_id = candidate.library_id AND membership.user_id = $1::uuid
@@ -54,7 +54,7 @@ func (repository *Repository) photoToCompare(
 	var least int64
 	var filename, mediaType, found string
 	var photo media.Original
-	_, err = pgx.ForEachRow(rows, []any{&found, &photo.SHA256, &photo.Bytes, &photo.Width, &photo.Height, &filename, &mediaType}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&found, &photo.SHA256, &photo.Bytes, &photo.Width, &photo.Height, &filename, &mediaType, &photo.CameraPicture}, func() error {
 		descriptor, _ := imageformat.Resolve(filename, mediaType)
 		photo.Format = descriptor.Format
 		if needed := media.PhotoMemory(photo.Format, photo.Width, photo.Height, false); chosen == "" || least > memory && needed < least {

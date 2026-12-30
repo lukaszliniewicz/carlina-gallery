@@ -307,9 +307,95 @@ void test_maximum_byte_bounds_and_file_preflight() {
   check(::unlink(one_byte.c_str()) == 0, "remove regular temporary input");
 }
 
+Bytes example_jpeg(const Bytes &before) {
+  Bytes jpeg{0xff, 0xd8};
+  jpeg.insert(jpeg.end(), before.begin(), before.end());
+  // 2000 by 3008 pixels in three colours, then the pixels.
+  const Bytes rest{0xff, 0xc0, 0, 17, 8, 0x07, 0xd0, 0x0b, 0xc0, 3, 1, 0x22, 0, 2,
+                   0x11, 1, 3, 0x11, 1, 0xff, 0xda, 0, 2, 1, 2, 3, 0xff, 0xd9};
+  jpeg.insert(jpeg.end(), rest.begin(), rest.end());
+  return jpeg;
+}
+
+bool contains(const Bytes &file, const char *text) {
+  return std::search(file.begin(), file.end(), text, text + std::strlen(text)) !=
+         file.end();
+}
+
+void test_camera_picture() {
+  Jpeg plain;
+  const Bytes file = example_jpeg({});
+  check(read_jpeg(file.data(), file.size(), plain) && plain.width == 3008 &&
+            plain.height == 2000 && plain.orientation == 0 && !plain.has_profile,
+        "read a JPEG");
+  // The camera was held upright, and says so only in the RAW file.
+  check(orientation_of(plain, 5, 2014, 3039) == 8, "turn to the left");
+  check(orientation_of(plain, 6, 2014, 3039) == 6, "turn to the right");
+  check(orientation_of(plain, 3, 3039, 2014) == 3, "upside down");
+  check(orientation_of(plain, 0, 3039, 2014) == 1, "leave it as it is");
+  Jpeg turned = plain;
+  std::swap(turned.width, turned.height);
+  check(orientation_of(turned, 5, 2014, 3039) == 1, "already upright");
+  Jpeg square = plain;
+  square.width = square.height;
+  check(orientation_of(square, 6, 2014, 2014) == 6, "turn a square");
+
+  // What the JPEG says about itself counts more. Its other metadata goes.
+  Bytes before;
+  add_segment(before, 0xe1, orientation_block(6));
+  add_segment(before, 0xe1, {'p', 'r', 'i', 'v', 'a', 't', 'e'});
+  add_segment(before, 0xfe, {'n', 'o', 't', 'e'});
+  const Bytes described = example_jpeg(before);
+  Jpeg jpeg;
+  check(read_jpeg(described.data(), described.size(), jpeg) && jpeg.orientation == 6,
+        "read the orientation");
+  const Bytes written = camera_picture(described.data(), described.size(), jpeg, 8, false);
+  Jpeg again;
+  check(read_jpeg(written.data(), written.size(), again) && again.orientation == 8 &&
+            again.width == 3008 && !again.has_profile && !contains(written, "private") &&
+            !contains(written, "note"),
+        "write the picture");
+  check(Bytes(written.begin() + static_cast<std::ptrdiff_t>(again.pixels), written.end()) ==
+            Bytes(described.begin() + static_cast<std::ptrdiff_t>(jpeg.pixels), described.end()),
+        "keep the pixels");
+
+  // Adobe RGB gets a profile, unless there is one.
+  const Bytes adobe = camera_picture(file.data(), file.size(), plain, 1, true);
+  Jpeg coloured;
+  check(read_jpeg(adobe.data(), adobe.size(), coloured) && coloured.has_profile,
+        "add a profile");
+  const Bytes block = adobe_rgb_block();
+  const cmsHPROFILE profile = cmsOpenProfileFromMem(
+      block.data() + 14, static_cast<cmsUInt32Number>(block.size() - 14));
+  check(profile != nullptr && cmsGetColorSpace(profile) == cmsSigRgbData,
+        "the profile can be read");
+  cmsCloseProfile(profile);
+  check(camera_picture(adobe.data(), adobe.size(), coloured, 1, true).size() == adobe.size(),
+        "keep the profile of the camera");
+
+  // Whatever is cut off or wrong is no picture, and nothing reads past its end.
+  for (std::size_t size = 0; size < described.size() - 8; ++size) {
+    const Bytes part(described.begin(), described.begin() + static_cast<std::ptrdiff_t>(size));
+    Jpeg none;
+    check(!read_jpeg(part.data(), part.size(), none), "refuse a part");
+  }
+  for (std::size_t at = 0; at < described.size(); ++at) {
+    for (const unsigned char wrong : {0x00, 0x01, 0x7f, 0x80, 0xff}) {
+      Bytes damaged = described;
+      damaged[at] = wrong;
+      Jpeg any;
+      if (read_jpeg(damaged.data(), damaged.size(), any)) {
+        check(any.width > 0 && any.height > 0 && any.pixels < damaged.size(),
+              "stay inside a damaged JPEG");
+      }
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
+  test_camera_picture();
   test_zero_argument_json_contract();
   test_exact_tag_selection();
   test_first_directory();

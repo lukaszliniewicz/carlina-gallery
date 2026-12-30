@@ -267,16 +267,36 @@ func (renderer *Renderer) prepare(ctx context.Context, source Original) (directo
 		return made, source.decoded.stored, nil
 	}
 	descriptor, _ := sourceDescriptor(source.Format)
-	original := source.verified
-	if original == "" {
-		original = stagedSourcePath(made, descriptor)
-		if err := copyVerifiedSource(ctx, original, InspectionSource{
+	photo := source.verified
+	if photo.path == "" {
+		photo = photoFile{stagedSourcePath(made, descriptor), descriptor.Raw}
+		if err := copyVerifiedSource(ctx, photo.path, InspectionSource{
 			Reader: source.Reader, Bytes: source.Bytes, SHA256: source.SHA256, Format: source.Format,
 		}, renderer.options.MaximumSourceBytes); err != nil {
 			return "", "", err
 		}
+		if photo, err = renderer.fromCamera(ctx, photo, source); err != nil {
+			return "", "", err
+		}
 	}
-	return made, sourceLoadSpec(original, descriptor.Raw), nil
+	return made, photo.spec(), nil
+}
+
+// fromCamera returns the JPEG of the camera in place of a RAW file if the photo was
+// inspected with it.
+func (renderer *Renderer) fromCamera(ctx context.Context, photo photoFile, source Original) (photoFile, error) {
+	if !photo.raw || !source.CameraPicture {
+		return photo, nil
+	}
+	path, size, output, err := cameraPicture(ctx, renderer.runner, renderer.options.CameraPictureCommand,
+		renderer.options.MaximumSourceBytes, photo.path)
+	if err != nil {
+		return photo, classifyRenderCommandFailure(ctx, err, output)
+	}
+	if path != "" && size == image.Pt(source.Width, source.Height) {
+		return photoFile{path: path}, nil
+	}
+	return photo, nil
 }
 
 func profilePath(directory string) string { return filepath.Join(directory, "preview-srgb.icc") }

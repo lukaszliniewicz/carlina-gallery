@@ -75,6 +75,9 @@ type Inspection struct {
 	Width        int
 	Height       int
 	Orientation  int
+	// CameraPicture says that all this is about the JPEG that the camera has put into a
+	// RAW file, and not about the photo that would be developed.
+	CameraPicture bool
 	// CapturedLocal is what the clock of the camera showed. Its location means
 	// nothing.
 	CapturedLocal         *time.Time
@@ -203,7 +206,6 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 		return Inspection{}, inspectFailure("media.temporary_storage", "media inspection temporary storage is unavailable", true)
 	}
 	inputPath := stagedSourcePath(directory, descriptor)
-	inputSpec := sourceLoadSpec(inputPath, descriptor.Raw)
 	if err := copyVerifiedSource(ctx, inputPath, source, inspector.options.MaximumBytes); err != nil {
 		return Inspection{}, err
 	}
@@ -212,59 +214,36 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 	if err != nil {
 		return Inspection{}, err
 	}
-	width, err := requiredPositiveInspectionHeader(headerFields, "width")
+	size, err := inspector.measure(headerFields)
 	if err != nil {
 		return Inspection{}, err
 	}
-	height, err := requiredPositiveInspectionHeader(headerFields, "height")
-	if err != nil {
-		return Inspection{}, err
-	}
-	bands, err := requiredPositiveInspectionHeader(headerFields, "bands")
-	if err != nil {
-		return Inspection{}, err
-	}
-	if width > inspector.options.MaximumDimension || height > inspector.options.MaximumDimension ||
-		int64(width) > inspector.options.MaximumPixels/int64(height) {
-		return Inspection{}, inspectFailure("media.dimensions_exceeded", "media dimensions exceed the configured inspection limit", false)
-	}
-	if bands > inspector.options.MaximumBands {
-		return Inspection{}, inspectFailure("media.bands_exceeded", "media bands exceed the configured inspection limit", false)
-	}
-	interpretation, found := headerFields["interpretation"]
-	if !found || strings.TrimSpace(interpretation) == "" {
-		return Inspection{}, inspectFailure("media.metadata_failed", "media header inspection failed", true)
-	}
-	if pages, found, err := positiveInspectionHeader(headerFields, "n-pages"); err != nil {
-		return Inspection{}, err
-	} else if found && pages > 1 {
-		return Inspection{}, inspectFailure("media.multiframe_unsupported", "multi-frame media is not supported yet", false)
-	}
-
-	if source.Reserve != nil {
-		plain := bands <= 3 && (interpretation == "srgb" || interpretation == "b-w")
-		release, err := source.Reserve(PhotoMemory(source.Format, width, height, plain))
+	photo := photoFile{inputPath, descriptor.Raw}
+	var decoded *decodedOriginal
+	var release func()
+	if photo.raw {
+		camera, cameraSize, err := inspector.fromCamera(ctx, photo)
 		if err != nil {
 			return Inspection{}, err
 		}
-		defer release()
+		if camera.path != "" {
+			decoded, release, err = inspector.decode(ctx, directory, source, camera, imageformat.FormatJPEG, cameraSize)
+			var failure *InspectionError
+			switch {
+			case err == nil:
+				photo, size = camera, cameraSize
+			case !errors.As(err, &failure) || failure.Retryable:
+				return Inspection{}, err
+			}
+			// Where only this JPEG is damaged, developing the photo still works.
+		}
 	}
-	var decoded *decodedOriginal
-	command, arguments := inspector.options.VIPSCommand, []string{"avg", inputSpec}
-	if source.KeepPixels {
-		decoded = decodeInto(directory)
-		command, arguments = inspector.options.PicturesCommand, decoded.arguments(inspector.options.ICCProfile, inputSpec)
+	if release == nil {
+		if decoded, release, err = inspector.decode(ctx, directory, source, photo, source.Format, size); err != nil {
+			return Inspection{}, err
+		}
 	}
-	if err := inspector.decode(ctx, command, arguments...); err != nil {
-		return Inspection{}, err
-	}
-
-	orientation := 1
-	if value, found, err := positiveInspectionHeader(headerFields, "orientation"); err != nil {
-		return Inspection{}, err
-	} else if found && value <= 8 {
-		orientation = value
-	}
+	defer release()
 
 	values := make(metadataValues)
 	for _, field := range allowlistedMetadataFields {
@@ -290,18 +269,19 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 	if err != nil {
 		return Inspection{}, err
 	}
-	displayWidth, displayHeight := width, height
-	if orientation >= 5 {
-		displayWidth, displayHeight = height, width
+	displayWidth, displayHeight := size.width, size.height
+	if size.orientation >= 5 {
+		displayWidth, displayHeight = size.height, size.width
 	}
 
 	inspection := Inspection{
 		Version:               InspectionVersion,
-		SourceWidth:           width,
-		SourceHeight:          height,
+		SourceWidth:           size.width,
+		SourceHeight:          size.height,
 		Width:                 displayWidth,
 		Height:                displayHeight,
-		Orientation:           orientation,
+		Orientation:           size.orientation,
+		CameraPicture:         descriptor.Raw && !photo.raw,
 		CapturedLocal:         clock,
 		CapturedOffsetMinutes: offset,
 		Warnings:              normalizeInspectionWarnings(captureWarnings),
@@ -315,10 +295,84 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 		defer copied.Close()
 		source.Then(Original{
 			Reader: copied, Bytes: source.Bytes, SHA256: source.SHA256, Width: displayWidth, Height: displayHeight,
-			Format: source.Format, verified: inputPath, decoded: decoded,
+			Format: source.Format, CameraPicture: inspection.CameraPicture, verified: photo, decoded: decoded,
 		})
 	}
 	return inspection, nil
+}
+
+// pictureSize is what has to be known of a picture before anything decodes it.
+type pictureSize struct {
+	// width and height are those in the file, before it is turned upright.
+	width, height, orientation int
+	// plain says that it has 8 bits for a colour and nothing transparent.
+	plain bool
+}
+
+// measure reads the size of a picture and refuses what is too large.
+func (inspector *VIPSInspector) measure(fields metadataValues) (pictureSize, error) {
+	width, err := requiredPositiveInspectionHeader(fields, "width")
+	if err != nil {
+		return pictureSize{}, err
+	}
+	height, err := requiredPositiveInspectionHeader(fields, "height")
+	if err != nil {
+		return pictureSize{}, err
+	}
+	bands, err := requiredPositiveInspectionHeader(fields, "bands")
+	if err != nil {
+		return pictureSize{}, err
+	}
+	if width > inspector.options.MaximumDimension || height > inspector.options.MaximumDimension ||
+		int64(width) > inspector.options.MaximumPixels/int64(height) {
+		return pictureSize{}, inspectFailure("media.dimensions_exceeded", "media dimensions exceed the configured inspection limit", false)
+	}
+	if bands > inspector.options.MaximumBands {
+		return pictureSize{}, inspectFailure("media.bands_exceeded", "media bands exceed the configured inspection limit", false)
+	}
+	interpretation, found := fields["interpretation"]
+	if !found || strings.TrimSpace(interpretation) == "" {
+		return pictureSize{}, inspectFailure("media.metadata_failed", "media header inspection failed", true)
+	}
+	if pages, found, err := positiveInspectionHeader(fields, "n-pages"); err != nil {
+		return pictureSize{}, err
+	} else if found && pages > 1 {
+		return pictureSize{}, inspectFailure("media.multiframe_unsupported", "multi-frame media is not supported yet", false)
+	}
+	size := pictureSize{width: width, height: height, orientation: 1, plain: bands <= 3 && (interpretation == "srgb" || interpretation == "b-w")}
+	if value, found, err := positiveInspectionHeader(fields, "orientation"); err != nil {
+		return pictureSize{}, err
+	} else if found && value <= 8 {
+		size.orientation = value
+	}
+	return size, nil
+}
+
+// fromCamera returns the JPEG of the camera in a RAW file and its size, or a file without
+// a path if there is none that can take the place of the developed photo.
+func (inspector *VIPSInspector) fromCamera(ctx context.Context, photo photoFile) (photoFile, pictureSize, error) {
+	path, _, output, err := cameraPicture(ctx, inspector.runner, inspector.options.RawCaptureMetadataCommand,
+		inspector.options.MaximumBytes, photo.path)
+	if err != nil {
+		return photoFile{}, pictureSize{}, classifyCommandFailure(ctx, err, output, "media.metadata_failed", "media header inspection failed", true)
+	}
+	if path == "" {
+		return photoFile{}, pictureSize{}, nil
+	}
+	fields, _, err := inspector.inspectionHeaderFields(ctx, path, false)
+	if err == nil {
+		var size pictureSize
+		if size, err = inspector.measure(fields); err == nil {
+			return photoFile{path: path}, size, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return photoFile{}, pictureSize{}, ctx.Err()
+	}
+	if code, _, _ := ClassifyInspectionError(err); IsOutage(code) {
+		return photoFile{}, pictureSize{}, err
+	}
+	return photoFile{}, pictureSize{}, nil
 }
 
 // readDetails takes the metadata that libvips found. It finds none in files from
@@ -378,13 +432,27 @@ func copyVerifiedSource(ctx context.Context, path string, source InspectionSourc
 	return nil
 }
 
-// decode runs something that needs every pixel, so that a damaged photo is found.
-func (inspector *VIPSInspector) decode(ctx context.Context, command string, arguments ...string) error {
-	output, err := inspector.runner.Run(ctx, command, arguments...)
-	if err == nil {
-		return nil
+// decode runs something that needs every pixel, so that a damaged photo is found. release
+// gives back the memory for that and for everything that is made of the photo.
+func (inspector *VIPSInspector) decode(
+	ctx context.Context, directory string, source InspectionSource, photo photoFile, format imageformat.Format, size pictureSize,
+) (decoded *decodedOriginal, release func(), err error) {
+	release = func() {}
+	if source.Reserve != nil {
+		if release, err = source.Reserve(PhotoMemory(format, size.width, size.height, size.plain)); err != nil {
+			return nil, nil, err
+		}
 	}
-	return classifyCommandFailure(ctx, err, output, "media.decode_failed", "media could not be decoded completely", false)
+	command, arguments := inspector.options.VIPSCommand, []string{"avg", photo.spec()}
+	if source.KeepPixels {
+		decoded = decodeInto(directory)
+		command, arguments = inspector.options.PicturesCommand, decoded.arguments(inspector.options.ICCProfile, photo.spec())
+	}
+	if output, err := inspector.runner.Run(ctx, command, arguments...); err != nil {
+		release()
+		return nil, nil, classifyCommandFailure(ctx, err, output, "media.decode_failed", "media could not be decoded completely", false)
+	}
+	return decoded, release, nil
 }
 
 func classifyCommandFailure(ctx context.Context, err error, output []byte, code, message string, retryable bool) error {

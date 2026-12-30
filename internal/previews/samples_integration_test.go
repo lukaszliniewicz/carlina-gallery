@@ -27,6 +27,7 @@ func TestAPhotoWithManyDetailsIsCompared(t *testing.T) {
 	f.exec(t, `UPDATE carlina.library_memberships SET location_precision = 'coarse' WHERE user_id = $1::uuid`, friend)
 	f.exec(t, `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = now() WHERE user_id = $1::uuid`, stranger)
 
+	f.exec(t, `UPDATE carlina.asset_revisions SET camera_picture = true WHERE asset_id = $1::uuid`, detailed)
 	const enough = 1 << 30
 	for name, test := range map[string]struct {
 		userID, assetID string
@@ -52,7 +53,7 @@ func TestAPhotoWithManyDetailsIsCompared(t *testing.T) {
 			names := map[string]string{plain: "the wall", detailed: "the forest", small: "the small one", trashed: "the one in the trash"}
 			t.Errorf("%s: %q, want %q, %v", name, names[found], names[test.want], err)
 		}
-		if found == detailed && (original.Width != 6000 || original.Height != 4000 || original.Bytes != 128 || original.Format != imageformat.FormatJPEG || len(original.SHA256) != 64) {
+		if found == detailed && (original.Width != 6000 || original.Height != 4000 || original.Bytes != 128 || original.Format != imageformat.FormatJPEG || len(original.SHA256) != 64 || !original.CameraPicture) {
 			t.Errorf("%s: %+v", name, original)
 		}
 	}

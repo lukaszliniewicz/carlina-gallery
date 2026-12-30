@@ -24,6 +24,7 @@ func TestLoadMigrations(t *testing.T) {
 	}
 	released := []Migration{
 		{Version: 1, Name: "gallery", Checksum: "5add3156485befedf492c255f5a9944f5403cbf5bd1821875cf880d103ef8694"},
+		{Version: 2, Name: "camera_pictures", Checksum: "7efc5f6a04dc116486754c8b8d8cf4db7581018511a1b8e0c848fb094c2ed1e5"},
 	}
 	if len(migrations) != len(released) {
 		t.Fatalf("there are %d steps, and this test knows %d", len(migrations), len(released))

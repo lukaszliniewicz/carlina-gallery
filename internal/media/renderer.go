@@ -29,6 +29,8 @@ type RendererOptions struct {
 	FaceModel       string
 	SFaceModel      string
 	BuffaloLModel   string
+	// CameraPictureCommand is CameraPictureProgram if it is empty.
+	CameraPictureCommand string
 }
 
 // Original is the file of a photo that has been inspected. Width and Height are
@@ -40,9 +42,12 @@ type Original struct {
 	Width  int
 	Height int
 	Format imageformat.Format
-	// verified is the path of the file in Reader if this package has checked it
-	// already. It then needs no further copy.
-	verified string
+	// CameraPicture says that the photo was inspected with the JPEG that the camera has
+	// put into the RAW file. Everything made of it comes from there as well.
+	CameraPicture bool
+	// verified is the file to read, if this package has copied and checked the one in
+	// Reader already. It then needs no further copy.
+	verified photoFile
 	// decoded has the pixels of the file in Reader, if they were kept.
 	decoded *decodedOriginal
 }
@@ -95,6 +100,9 @@ func newRenderer(options RendererOptions, runner commandRunner) (*Renderer, erro
 	options.VIPSCommand = strings.TrimSpace(options.VIPSCommand)
 	if options.VIPSCommand == "" {
 		options.VIPSCommand = "vips"
+	}
+	if options.CameraPictureCommand == "" {
+		options.CameraPictureCommand = CameraPictureProgram
 	}
 	if options.MaximumSourceBytes == 0 {
 		options.MaximumSourceBytes = defaultInspectionMaximumBytes

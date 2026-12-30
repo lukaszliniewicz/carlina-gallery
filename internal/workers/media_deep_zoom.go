@@ -142,7 +142,7 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 	}()
 	pyramid, beginErr := worker.deepZoomRenderer.BeginDeepZoom(jobContext, media.Original{
 		Reader: object.Reader, Bytes: target.SourceBytes, SHA256: target.SourceSHA256,
-		Width: target.SourceWidth, Height: target.SourceHeight, Format: target.SourceFormat,
+		Width: target.SourceWidth, Height: target.SourceHeight, Format: target.SourceFormat, CameraPicture: target.CameraPicture,
 	}, plan)
 	sourceCloseErr := object.Reader.Close()
 	readerClosed = true

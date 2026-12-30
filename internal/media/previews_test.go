@@ -281,7 +281,7 @@ func TestInspectorHandsOverItsVerifiedCopy(t *testing.T) {
 		if err != nil || string(contents) != "photo" || original.Width != 16 || original.Height != 24 {
 			t.Errorf("original = %+v with %q, %v", original, contents, err)
 		}
-		copied = original.verified
+		copied = original.verified.path
 		if err := renderer.RenderPreviews(t.Context(), original, []PreviewSize{PreviewSmall}, balancedJPEG, func(PreviewFile) error { return nil }); err != nil {
 			t.Error(err)
 		}
