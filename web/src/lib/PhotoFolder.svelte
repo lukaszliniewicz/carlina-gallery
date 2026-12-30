@@ -1,19 +1,22 @@
 <script lang="ts">
   import FolderChoice from './FolderChoice.svelte';
+  import FromDisk from './FromDisk.svelte';
   import MayChange from './MayChange.svelte';
   import type { ConnectorAccount } from './auth';
   import { describeSource, momentOf } from './source-status';
-  import { listFailedPhotos, removeSource, retryFailedPhotos, scanSource, type FailedPhoto, type SourceBinding, type SourcePermissions } from './sources';
+  import { listFailedPhotos, removeSource, retryFailedPhotos, scanSource, type FailedPhoto, type LocalSourceRoot, type SourceBinding, type SourcePermissions } from './sources';
   import TellNextcloud from './TellNextcloud.svelte';
   import { t } from './text';
   import Dialog from './ui/Dialog.svelte';
   import Icon from './ui/Icon.svelte';
 
-  let { source, permissions, accounts, csrfToken, severalLibraries, onchanged, onremoved }: {
+  let { source, permissions, accounts, roots, csrfToken, severalLibraries, onchanged, onremoved }: {
     source: SourceBinding;
     permissions: SourcePermissions;
     /** The Nextcloud accounts of the person who is signed in, or nothing if the gallery uses no Nextcloud */
     accounts?: ConnectorAccount[];
+    /** The folders of the server that an administrator may choose from */
+    roots: LocalSourceRoot[];
     csrfToken: string;
     severalLibraries: boolean;
     /** Something was asked for, so the numbers will change soon. */
@@ -28,6 +31,7 @@
   let removing = $state(false);
   /** Somebody has asked for a folder that was not available. */
   let asked = $state(false);
+  let changedOver = $state(false);
 
   const id = $props.id();
   const status = $derived(source.status);
@@ -157,9 +161,13 @@
     <details>
       <summary><Icon name="right" />{t.mayChange.title}</summary>
       {#if source.kind === 'local_readonly'}
+        {#if changedOver}<p class="form-message success" role="status">{t.fromDisk.done}</p>{/if}
         <MayChange {source} name={folder.name} {csrfToken} {onchanged} />
         {#if source.may_change && (accounts || source.nextcloud_folder)}<TellNextcloud {source} name={folder.name} accounts={accounts ?? []} {csrfToken} {onchanged} />{/if}
-      {:else}<p>{t.mayChange.inNextcloud}</p>{/if}
+      {:else}
+        <p>{t.mayChange.inNextcloud}</p>
+        {#if roots.length}<FromDisk {source} name={folder.name} {roots} {csrfToken} ondone={() => { changedOver = true; onchanged(); }} />{/if}
+      {/if}
     </details>
   {/if}
 </li>
@@ -245,6 +253,10 @@
   small {
     display: block;
     font-size: 15px;
+  }
+
+  details > .form-message {
+    margin-bottom: 14px;
   }
 
   details > ul {

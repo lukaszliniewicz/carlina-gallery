@@ -1,5 +1,5 @@
 import type { settingsTexts } from './en-settings';
-import { faces, many, number, photos } from './pl-count';
+import { faces, files, many, number, photos } from './pl-count';
 
 const accounts = many('konto', 'konta', 'kont');
 
@@ -138,6 +138,38 @@ export const polishSettingsTexts: typeof settingsTexts = {
       folder_disk_full: 'Dysk z tym folderem jest pełny.',
       folder_drive_unsuitable: 'Na tym dysku galeria nie może przenieść pliku bez ryzyka, że zastąpi inny. Dlatego tylko ogląda.',
       folder_changed: 'Coś w folderze właśnie się zmieniło. Spróbuj ponownie.'
+    }
+  },
+
+  fromDisk: {
+    title: 'Czy ten folder jest też na tym serwerze?',
+    help: 'Wtedy galeria może czytać go z dysku, a nie przez Nextcloud. Tak jest szybciej, nowe zdjęcia pojawiają się w ciągu kilku sekund i wszystko działa także przy wyłączonym Nextcloud. Zdjęcia zachowują albumy, tagi, ulubione i osoby.',
+    choose: 'Czytaj z dysku',
+    question: (folder) => `Gdzie na tym serwerze jest „${folder}”?`,
+    where: 'Miejsce',
+    whereHelp: 'Otwórz folder, w którym Nextcloud trzyma te pliki. Galeria porówna do tysiąca z nich i na razie niczego nie zmieni.',
+    compare: (folder) => `Porównaj z „${folder}”`,
+    comparing: 'Porównywanie…',
+    sure: (folder) => `Czytać „${folder}” z dysku?`,
+    same: (looked) => `Porównano ${files(looked)}. Wszystko się zgadza.`,
+    mostly: (looked, others) => `Porównano ${files(looked)}. Na dysku brakuje lub różni się: ${number(others)}. Potem galeria pokaże to, co jest na dysku.`,
+    means: [
+      'Galeria przejrzy raz cały folder. Do tego czasu widać wszystkie zdjęcia, ale niektórych nie da się otworzyć w pełnym rozmiarze.',
+      'Na początku będzie tylko oglądać. Jeśli chcesz znów zmieniać stąd nazwy zdjęć, przenosić je lub usuwać, możesz na to potem pozwolić, a galeria powie Nextcloud o każdej zmianie.',
+      'Nie wyśle już zdjęć z tego folderu do usług AI, dopóki właściciel biblioteki na to nie pozwoli.',
+      'Nie można tego odwrócić. Można tylko usunąć ten folder i dodać go ponownie z Nextcloud, ale jego zdjęcia byłyby wtedy nowe.'
+    ],
+    take: 'Czytaj z dysku',
+    changing: 'Przełączanie…',
+    done: 'Galeria czyta teraz ten folder z dysku.',
+    problem: 'To się nie udało i nic się nie zmieniło. Spróbuj ponownie.',
+    problems: {
+      not_the_same: 'To inny folder albo Nextcloud szyfruje swoje pliki. Zbyt wielu brakuje lub są inne.',
+      nothing_to_compare: 'Galeria nie zna jeszcze żadnego zdjęcia z tego folderu, więc nie ma czego porównać. Spróbuj ponownie, gdy pojawią się pierwsze.',
+      still_busy: 'Galeria jeszcze coś w tym folderze przenosi, usuwa lub przesyła. Spróbuj ponownie za kilka minut.',
+      trash_not_empty: 'Niektóre zdjęcia z tego folderu są w koszu. Przywróć je albo opróżnij kosz w Nextcloud i spróbuj ponownie, gdy galeria przejrzy folder.',
+      unusable_names: 'Niektóre nazwy w tym folderze zawierają znak, którego galeria nie może użyć na dysku, na przykład „\\”. Najpierw zmień nazwy tych plików lub folderów w Nextcloud.',
+      source_conflict: 'Ta biblioteka ma już ten folder z dysku albo inny, który jest w nim lub go zawiera.'
     }
   },
 
