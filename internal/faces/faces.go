@@ -126,7 +126,8 @@ func (repository *Repository) Reserve(ctx context.Context, storeID string, count
 }
 
 // step is a transaction of a job. It returns previews.ErrGone, and changes nothing,
-// when the photo has changed or the search was switched off.
+// when the photo has changed or the search was switched off. A job that was stopped
+// changes nothing either, because the next one may have been there already.
 func (repository *Repository) step(
 	ctx context.Context, lease jobs.Lease, work previews.Work, change func(pgx.Tx, record) error,
 ) error {
@@ -141,8 +142,12 @@ func (repository *Repository) step(
 		if !chosen.Enabled {
 			return previews.ErrGone
 		}
-		if _, err := repository.jobs.LockLiveLeaseTx(ctx, transaction, lease); err != nil {
+		job, err := repository.jobs.LockLiveLeaseTx(ctx, transaction, lease)
+		if err != nil {
 			return err
+		}
+		if job.CancelRequestedAt != nil {
+			return jobs.ErrCancellationRequested
 		}
 		return change(transaction, chosen)
 	})

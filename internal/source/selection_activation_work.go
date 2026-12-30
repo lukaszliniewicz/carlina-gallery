@@ -45,6 +45,8 @@ type lockedSelectionActivation struct {
 	Generation, AuthorityRevision, Sequence                                            int64
 	// TakesBack is the entry in the log of changes that this takes back, if it does.
 	TakesBack string
+	// Adding means that somebody has chosen this while they added the folder.
+	Adding bool
 }
 
 const selectionActivationColumns = `work_id::text, policy_id::text, state, checks_completed, passes,
@@ -121,9 +123,9 @@ func (repository *Repository) startSelectionActivationIfNeeded(ctx context.Conte
 	}
 	return scanSelectionActivation(tx.QueryRow(ctx, `INSERT INTO carlina.source_selection_activation_work
  (work_id,source_binding_id,policy_id,previous_policy_id,expected_selection_generation,expected_authority_revision,
- actor_user_id,actor_session_id,request_id,job_id,takes_back) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7::uuid,$8::uuid,$9,$10::uuid,NULLIF($11,'')::uuid)
+ actor_user_id,actor_session_id,request_id,job_id,takes_back,adding) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7::uuid,$8::uuid,$9,$10::uuid,NULLIF($11,'')::uuid,$12)
  RETURNING `+selectionActivationColumns, workID, authorization.SourceBindingID, policy.ID, authorization.ActivePolicyID,
-		authorization.SelectionGeneration, authority, session.User.ID, session.ID, requestID, jobID, changelog.TakenBackIn(ctx)))
+		authorization.SelectionGeneration, authority, session.User.ID, session.ID, requestID, jobID, changelog.TakenBackIn(ctx), authorization.Adding))
 }
 
 // Only the initial binding discovery is unlocked. Every writer then locks
@@ -148,10 +150,10 @@ func (repository *Repository) lockSelectionActivation(ctx context.Context, tx pg
 	}
 	err = tx.QueryRow(ctx, `SELECT `+selectionActivationColumns+`,previous_policy_id::text,
  expected_selection_generation,expected_authority_revision,actor_user_id::text,actor_session_id::text,request_id,
- job_id::text,COALESCE(cursor_source_object_id::text,''),sequence,COALESCE(takes_back::text,'')
+ job_id::text,COALESCE(cursor_source_object_id::text,''),sequence,COALESCE(takes_back::text,''),adding
  FROM carlina.source_selection_activation_work WHERE work_id=$1::uuid FOR UPDATE`, payload.WorkID).Scan(
 		&work.ID, &work.PolicyID, &work.State, &work.ChecksCompleted, &work.Passes, &work.CreatedAt, &work.UpdatedAt, &work.FailureCode,
-		&work.PreviousPolicyID, &work.Generation, &work.AuthorityRevision, &work.ActorUserID, &work.ActorSessionID, &work.RequestID, &work.JobID, &work.Cursor, &work.Sequence, &work.TakesBack)
+		&work.PreviousPolicyID, &work.Generation, &work.AuthorityRevision, &work.ActorUserID, &work.ActorSessionID, &work.RequestID, &work.JobID, &work.Cursor, &work.Sequence, &work.TakesBack, &work.Adding)
 	if err != nil {
 		return work, err
 	}
@@ -182,7 +184,7 @@ func (repository *Repository) ProcessSelectionActivationBatch(ctx context.Contex
 		return SelectionActivationBatch{}, fmt.Errorf("%w: source selection activation deadline", ErrConflict)
 	}
 	session := selectionActivationSession(work)
-	authorization, err := repository.lockProcessingSelection(ctx, tx, session, work.BindingID)
+	authorization, err := repository.lockSelectionFor(ctx, tx, session, work.BindingID, work.Adding)
 	if err != nil {
 		return SelectionActivationBatch{}, err
 	}

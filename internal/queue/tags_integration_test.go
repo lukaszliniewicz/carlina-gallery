@@ -352,6 +352,49 @@ func TestOneEntryIsLikeThatOfTheList(t *testing.T) {
 	}
 }
 
+// Whatever the tags are called, the list has a name for each that means no other one.
+func TestEveryTagInTheListHasANameOfItsOwn(t *testing.T) {
+	f := open(t)
+	repository, err := tags.NewRepository(f.pool)
+	f.must(err)
+	label := func(group string) string {
+		return f.query(`SELECT label FROM carlina.active_tags WHERE library_id = $1::uuid AND facet = $2 AND ancestors = '{}'`, f.LibraryID, group)
+	}
+	add := func(group, name, above string) string {
+		t.Helper()
+		id, _, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, group, name)
+		f.must(err)
+		if above != "" {
+			f.apply(repository, tags.TaxonomyInput{Operation: tags.TaxonomyMove, NodeID: id, ParentNodeID: above})
+		}
+		return id
+	}
+	add("subject", "Kite", "")
+	add("scene", "Kite", "")
+	add("subject", "Kite ("+label("scene")+")", "")
+	for _, group := range []string{"subject", "scene"} {
+		toys := add(group, "Toys", "")
+		add(group, "Ball", toys)
+	}
+	f.photos(5)
+	id := f.add(order(func(order *queue.Order) { order.Details = []string{"tags"} }))
+	worker := f.worker("model")
+	batch := f.next(worker, id, 5)
+	listed := slices.DeleteFunc(slices.Clone(batch.Tags), func(name string) bool { return !strings.HasPrefix(name, "Kite") && !strings.HasPrefix(name, "Ball") })
+	f.same("names", len(listed), 5)
+	found := map[string]string{}
+	for index, name := range listed {
+		f.same(name, f.handIn(worker, batch.Claim, queue.Answer{Number: batch.Photos[index].Number, Tags: []string{name}}), "[stored]")
+		details, err := photolist.New(f.pool).Details(t.Context(), f.UserID, batch.Photos[index].Photo.ID)
+		f.must(err)
+		f.same("tags for "+name, len(details.Tags), 1)
+		if other, twice := found[details.Tags[0].ID]; twice {
+			t.Errorf("%q and %q mean the same tag", name, other)
+		}
+		found[details.Tags[0].ID] = name
+	}
+}
+
 // A model repeats what it reads in the list, with all that follows the name.
 func TestModelsRepeatWhatFollowsAName(t *testing.T) {
 	f := open(t)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -193,14 +194,27 @@ func readVocabulary(ctx context.Context, transaction pgx.Tx, library string) (vo
 		name := tag.label
 		words.tags[called(name)] = tag.id // of two tags with the same name, the first
 		// What is added to a name must not turn it into that of another tag.
-		add := func(more string) {
-			if longer := called(name + more); times[longer] == 0 {
-				name += more
-				words.tags[longer] = tag.id
+		add := func(more string) bool {
+			longer := called(name + more)
+			if times[longer] > 0 {
+				return false
 			}
+			name += more
+			words.tags[longer] = tag.id
+			times[longer]++
+			return true
 		}
 		if times[called(name)] > 1 {
-			add(" (" + labels[tag.above[len(tag.above)-1]] + ")")
+			// The tag above it says which one it is. If that is not enough, the next one above
+			// that does, and in the end a number.
+			within := labels[tag.above[len(tag.above)-1]]
+			for next := len(tag.above) - 2; !add(" (" + within + ")"); next-- {
+				if next >= 0 {
+					within = labels[tag.above[next]] + ", " + within
+				} else {
+					within += ", " + strconv.Itoa(1-next)
+				}
+			}
 		}
 		if tag.description != "" {
 			add(" = " + tag.description)

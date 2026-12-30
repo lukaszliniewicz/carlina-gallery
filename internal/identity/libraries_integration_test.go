@@ -126,6 +126,47 @@ func TestEverybodyCanHaveALibraryOfTheirOwn(t *testing.T) {
 		t.Errorf("Ben has %d libraries after all this, want 1", got)
 	}
 
+	// Another device can sign this one out while the new name waits for that of another library.
+	naming, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer naming.Rollback(t.Context()) //nolint:errcheck
+	if _, err := naming.Exec(t.Context(), `SELECT pg_advisory_xact_lock(hashtext('carlina.identity.initial_library'))`); err != nil {
+		t.Fatal(err)
+	}
+	tablet, both := anna, make(chan error, 2)
+	tablet.ID = testsupport.SignedIn(t, pool, annaID)
+	for index, do := range []func() error{
+		func() error { return repository.RenameLibrary(t.Context(), tablet, id, "Hers", "test") },
+		func() error { return repository.SignOut(t.Context(), anna, tablet.ID, "test") },
+	} {
+		go func() { both <- do() }()
+		for waiting := 0; waiting <= index; time.Sleep(10 * time.Millisecond) {
+			if len(both) > 0 {
+				t.Fatalf("one of the two does not wait: %v", <-both)
+			}
+			if err := pool.QueryRow(t.Context(), `
+				SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := naming.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := <-both; err != nil {
+			t.Errorf("rename a library, and sign that device out: %v", err)
+		}
+	}
+	if got := libraries(annaID); !slices.Contains(got, "Hers owner") {
+		t.Errorf("Anna has %q", got)
+	}
+	if err := repository.RenameLibrary(t.Context(), anna, id, "mine", "test"); err != nil {
+		t.Fatal(err)
+	}
+
 	// Somebody can sign out while the new name is still on its way.
 	if err := repository.RevokeSession(t.Context(), anna, "user_logout", "test"); err != nil {
 		t.Fatal(err)

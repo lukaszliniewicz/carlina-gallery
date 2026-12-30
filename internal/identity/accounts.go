@@ -173,7 +173,7 @@ func (repository *Repository) ChangePassword(ctx context.Context, session Sessio
 
 // holdSession checks that a session is still there, and keeps it so until the end
 // of the transaction. Its request may have waited since the gallery let it in. The
-// account of the person is locked before that, as it is when somebody signs in.
+// account of the person is locked first, as it is when somebody signs in or out.
 func (repository *Repository) holdSession(ctx context.Context, transaction pgx.Tx, session Session) error {
 	var live bool
 	err := transaction.QueryRow(ctx, `
@@ -181,7 +181,7 @@ func (repository *Repository) holdSession(ctx context.Context, transaction pgx.T
 		JOIN carlina.users AS u ON u.user_id = s.user_id AND u.auth_revision = s.auth_revision
 		WHERE s.session_id = NULLIF($1, '')::uuid AND s.user_id = $2::uuid AND u.state = 'active'
 		  AND s.revoked_at IS NULL AND s.idle_expires_at > $3 AND s.absolute_expires_at > $3
-		FOR SHARE OF s`, session.ID, session.User.ID, repository.now().UTC()).Scan(&live)
+		FOR SHARE OF u, s`, session.ID, session.User.ID, repository.now().UTC()).Scan(&live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrUnauthenticated
 	}

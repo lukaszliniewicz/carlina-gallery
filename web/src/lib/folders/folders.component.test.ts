@@ -166,6 +166,45 @@ describe('folders', () => {
       expect(server.calls(back)).toHaveLength(0);
     });
 
+    it('stay also if somebody else has chosen the same since, or something else after stopping it', async () => {
+      const server = serve({ [activate]: { state: now('new', 5), activated: true } });
+      const { confirm } = await ask();
+      await confirm();
+      await vi.waitFor(() => expect(message.text).toBe('“Hel” is left out'));
+      server.on('GET /api/v1/sources/s/selection', now('new', 7));
+      message.actions[0].run();
+      await vi.waitFor(() => expect(message.text).toContain('Somebody else has changed what is left out since then'));
+      expect(server.calls(back)).toHaveLength(0);
+      cleanup();
+
+      server.on('GET /api/v1/sources/s/selection', now('old', 4));
+      server.on(activate, status(202, { state: now('old', 4), activated: false, activation: { id: 'w', state: 'queued' } }));
+      server.on('POST /api/v1/sources/s/selection/activations/w/cancel', now('another', 5));
+      await (await ask()).confirm();
+      await vi.waitFor(() => expect(message.text).toContain('leave the gallery in a moment'));
+      goto.mockClear();
+      message.actions[0].run();
+      await vi.waitFor(() => expect(message.text).toContain('Somebody else has changed what is left out since then'));
+      expect(goto).not.toHaveBeenCalled();
+      expect(server.calls(back)).toHaveLength(0);
+    });
+
+    it('can come back at once, however long the folders above take', async () => {
+      const slow = Promise.withResolvers<unknown>();
+      const server = serve({ [activate]: { state: now('new', 5), activated: true } });
+      const { confirm } = await ask();
+      server.on('GET /api/v1/folders', () => slow.promise);
+      await confirm();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Nothing has happened yet, so there is nothing to take back.
+      expect(server.calls(activate)).toHaveLength(0);
+      slow.resolve({ folders: [source] });
+      await vi.waitFor(() => expect(server.calls(activate)).toHaveLength(1));
+      server.on('GET /api/v1/folders', () => new Promise(() => {}));
+      server.on('GET /api/v1/folders/a', () => new Promise(() => {}));
+      await vi.waitFor(() => expect(message.actions).toHaveLength(1));
+    });
+
     it('are counted again when somebody else has changed the rules in between', async () => {
       const server = serve({ [activate]: () => status(409) });
       const { question, confirm } = await ask();

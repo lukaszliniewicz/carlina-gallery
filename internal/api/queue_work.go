@@ -138,17 +138,22 @@ func nextWork(request *http.Request, dependencies Dependencies, worker queue.Wor
 	if len(without) == 0 {
 		return found, nil
 	}
-	// The photos go back even if the program has gone. If that fails, its time for them ends by itself.
+	// The photos go back even if the program has gone. If that fails, its time for them ends
+	// by itself, and it can work on the others until then.
 	back, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := dependencies.Queue.GiveBack(back, worker, batch.Claim, 1, without...); err != nil {
+	err = dependencies.Queue.GiveBack(back, worker, batch.Claim, 1, without...)
+	if len(found.Photos) > 0 {
+		if err != nil {
+			dependencies.Logger.Error("give back the photos without a picture", "request_id", requestID(request), "error", err)
+		}
+		return found, nil
+	}
+	if err != nil {
 		return work{}, err
 	}
-	if len(found.Photos) == 0 {
-		later := dependencies.Now().Add(time.Minute)
-		return work{Batch: queue.Batch{Later: &later}, Photos: []workPhoto{}}, nil
-	}
-	return found, nil
+	later := dependencies.Now().Add(time.Minute)
+	return work{Batch: queue.Batch{Later: &later}, Photos: []workPhoto{}}, nil
 }
 
 func workPicture(ctx context.Context, dependencies Dependencies, userID string, task queue.Task, size media.PreviewSize) ([]byte, error) {

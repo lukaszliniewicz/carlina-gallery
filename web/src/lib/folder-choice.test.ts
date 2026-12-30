@@ -76,6 +76,8 @@ describe('the choice of folders', () => {
     expect(hasName(leaveOut(everything, 'łódź ?*'), '/Trips/ŁÓDŹ 7')).toBe(true);
     expect(hasName(leaveOut(everything, 'łódź ?*'), '/Trips/ŁÓDŹ ')).toBe(false);
     expect(hasName(leaveOut(everything, '*'), '')).toBe(false);
+    // For the server, these are two letters.
+    expect(['/ı', '/I', '/i'].map((path) => hasName(leaveOut(everything, 'i'), path))).toEqual([false, true, true]);
     // A tick on another folder does not change them.
     expect(choose(choice, '', true).names).toEqual(choice.names);
   });
