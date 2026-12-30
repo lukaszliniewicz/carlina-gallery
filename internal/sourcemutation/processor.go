@@ -33,7 +33,7 @@ type NextcloudMutationRequest struct {
 	Settled bool
 }
 
-// NextcloudMutationEvidence is only persisted in private migration-45 tables.
+// NextcloudMutationEvidence is only kept in private tables.
 // A successful trash yields the exact Trashbin href; restore yields the exact
 // requalified source href. Neither may be logged or returned to a caller.
 // NotApplied means that the file is still unchanged where it was.

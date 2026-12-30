@@ -69,7 +69,7 @@ func newGalleryIn(t *testing.T, pool *pgxpool.Pool) *gallery {
 	t.Helper()
 	ctx := t.Context()
 	t.Cleanup(pool.Close)
-	fixture, err := testsupport.NewSchema54Fixture(ctx, pool, "photos")
+	fixture, err := testsupport.NewLibraryFixture(ctx, pool, "photos")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func newGalleryIn(t *testing.T, pool *pgxpool.Pool) *gallery {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := storage.NewLocalStore("schema54.preview.photos", t.TempDir())
+	store, err := storage.NewLocalStore("library-test.preview.photos", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

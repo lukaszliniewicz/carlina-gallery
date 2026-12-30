@@ -316,7 +316,7 @@ func mustCatalogVisibilityExec(t *testing.T, ctx context.Context, pool *pgxpool.
 }
 
 // mustCatalogVisibilityFixtureExec isolates a visibility-predicate fixture
-// from schema45's lifecycle publication guards. The real mutation state
+// from the triggers that guard the steps to the trash and back. The real mutation state
 // machine is covered by sourcemutation's PostgreSQL suite; these two catalog
 // cases only need to prove that non-active source state is never deliverable.
 func mustCatalogVisibilityFixtureExec(t *testing.T, ctx context.Context, pool *pgxpool.Pool,

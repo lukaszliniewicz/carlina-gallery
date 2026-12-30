@@ -83,9 +83,8 @@ type SourceWorker struct {
 	options    SourceOptions
 }
 
-// SetManagedPurgeProcessor adds the optional schema-51 irreversible worker
-// authority without widening the stable source-worker constructor used by
-// older test fixtures. A migrated runtime installs it explicitly.
+// SetManagedPurgeProcessor lets the worker delete originals for good. Without
+// it, such a job fails and is tried again later.
 func (worker *SourceWorker) SetManagedPurgeProcessor(processor managedPurgeProcessor) {
 	worker.purges = processor
 }

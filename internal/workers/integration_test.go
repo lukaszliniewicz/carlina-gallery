@@ -347,10 +347,8 @@ func near(first, second float64) bool {
 	return difference < 1e-9
 }
 
-// bootstrapWorkerLibraryFixture represents pre-schema-52 integration data
-// while preserving the exact immutable migration binding/head shape. Worker
-// tests need only local stores and a catalog library, not onboarding command
-// authority, so they intentionally use the shared historical fixture helper.
+// workerLibraryFixture is a library with local stores. That is all that the
+// tests of the workers need.
 type workerLibraryFixture struct {
 	Library catalog.Library
 }

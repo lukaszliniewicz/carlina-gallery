@@ -46,7 +46,7 @@ func openGallery(t *testing.T, remotes ...*fakeNextcloud) gallery {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	fixture, err := testsupport.NewSchema54Fixture(t.Context(), pool, testsupport.Schema54Suffix("nextcloud"))
+	fixture, err := testsupport.NewLibraryFixture(t.Context(), pool, testsupport.LibrarySuffix("nextcloud"))
 	if err != nil {
 		t.Fatal(err)
 	}

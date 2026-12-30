@@ -204,7 +204,7 @@ func (gallery *Gallery) SetTrashed(t testing.TB, assetID string, trashed bool) {
 			WHERE source_object_id = (SELECT source_object_id FROM carlina.source_assets WHERE asset_id = $1::uuid)`, assetID, trashed); err != nil {
 			return err
 		}
-		return list(ctx, tx, assetID)
+		return photos.Refresh(ctx, tx, []string{assetID})
 	})
 }
 
@@ -260,7 +260,7 @@ func (gallery *Gallery) AddFolderPhoto(t testing.TB, original Original) Photo {
 		if err != nil {
 			return err
 		}
-		return list(ctx, tx, photo.AssetID)
+		return photos.Refresh(ctx, tx, []string{photo.AssetID})
 	})
 	return photo
 }
@@ -312,7 +312,7 @@ func InsertRevision(ctx context.Context, database Beginner, assetID string, orig
 		UPDATE carlina.assets SET current_revision_id = $2::uuid WHERE asset_id = $1::uuid`, assetID, revisionID); err != nil {
 			return err
 		}
-		return list(ctx, tx, assetID)
+		return photos.Refresh(ctx, tx, []string{assetID})
 	})
 	return revisionID, err
 }
@@ -352,16 +352,6 @@ func Relist(t testing.TB, database Beginner, assetIDs ...string) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// list does what every change of a photo does. A test of an older migration has
-// no list yet.
-func list(ctx context.Context, tx pgx.Tx, assetID string) error {
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT to_regclass('carlina.person_faces') IS NOT NULL`).Scan(&exists); err != nil || !exists {
-		return err
-	}
-	return photos.Refresh(ctx, tx, []string{assetID})
 }
 
 func (gallery *Gallery) insertFolder(ctx context.Context, tx pgx.Tx) error {

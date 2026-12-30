@@ -124,6 +124,10 @@ func PlanMigrations(available []Migration, applied []AppliedMigration) (SchemaPl
 	if len(available) > 0 {
 		plan.LatestVersion = available[len(available)-1].Version
 	}
+	// Until the first release there were 206 steps, which are one now.
+	if len(applied) > 0 && applied[0].Name == "installation" {
+		return SchemaPlan{}, fmt.Errorf("this database is from before the first release, and the gallery needs a new, empty one")
+	}
 	if len(applied) > len(available) {
 		return SchemaPlan{}, fmt.Errorf("database schema is newer than this binary")
 	}

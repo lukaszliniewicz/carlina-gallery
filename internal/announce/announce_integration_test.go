@@ -50,7 +50,7 @@ func newAnnounceFixture(t *testing.T) announceFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	fixture, err := testsupport.NewSchema54Fixture(ctx, pool, testsupport.Schema54Suffix("announce"))
+	fixture, err := testsupport.NewLibraryFixture(ctx, pool, testsupport.LibrarySuffix("announce"))
 	if err != nil {
 		t.Fatal(err)
 	}
