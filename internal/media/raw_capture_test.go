@@ -95,6 +95,9 @@ func TestRawInspectorUsesOnlyHelperOriginalTagsAfterStrictDecode(t *testing.T) {
 		if command != "private-helper" {
 			return base.Run(ctx, command, args...)
 		}
+		if args[0] == "--camera-picture" {
+			return nil, nil
+		}
 		helperCalls++
 		if !base.decoded || len(args) != 3 || args[0] != "--capture-metadata" || args[1] != "1024" || !strings.HasSuffix(args[2], "source.nef") || strings.Contains(args[2], "[") {
 			t.Fatalf("helper arguments=%v decoded=%v", args, base.decoded)

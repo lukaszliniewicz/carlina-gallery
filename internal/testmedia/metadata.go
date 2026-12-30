@@ -158,3 +158,22 @@ func WithPicture(fields []EXIFField, camera bool) []EXIFField {
 	// The pixels need a file that is long enough.
 	return append(fields, EXIFField{0xea1c, Undefined(make([]byte, 64*48*bytesPerPixel))})
 }
+
+// DNGWithJPEG is a DNG of WithPicture into which the camera has put a JPEG of the given
+// size.
+func DNGWithJPEG(fields []EXIFField, jpeg []byte, width, height int) []byte {
+	order := binary.LittleEndian
+	dng := func(directory int) []byte {
+		return EXIF("II*\x00", append(WithPicture(fields, true), EXIFField{0x014a, uint32(directory)}), nil, nil)
+	}
+	file := dng(len(dng(0)))
+	entries := [][2]uint32{{0x00fe, 1}, {0x0100, uint32(width)}, {0x0101, uint32(height)}, {0x0103, 7}, {0x0106, 6},
+		{0x0111, 0}, {0x0115, 3}, {0x0117, uint32(len(jpeg))}}
+	entries[5][1] = uint32(len(file) + 2 + 12*len(entries) + 4)
+	file = order.AppendUint16(file, uint16(len(entries)))
+	for _, entry := range entries {
+		file = order.AppendUint16(order.AppendUint16(file, uint16(entry[0])), 4)
+		file = order.AppendUint32(order.AppendUint32(file, 1), entry[1])
+	}
+	return append(append(file, 0, 0, 0, 0), jpeg...)
+}

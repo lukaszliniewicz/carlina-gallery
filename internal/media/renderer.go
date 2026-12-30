@@ -29,6 +29,9 @@ type RendererOptions struct {
 	FaceModel       string
 	SFaceModel      string
 	BuffaloLModel   string
+	// CameraPictureCommand is scripts/libraw-capabilities.cpp. Without it, all RAW photos
+	// are developed.
+	CameraPictureCommand string
 }
 
 // Original is the file of a photo that has been inspected. Width and Height are
@@ -40,9 +43,9 @@ type Original struct {
 	Width  int
 	Height int
 	Format imageformat.Format
-	// verified is the path of the file in Reader if this package has checked it
-	// already. It then needs no further copy.
-	verified string
+	// verified is the file to read, if this package has copied and checked the one in
+	// Reader already. It then needs no further copy.
+	verified photoFile
 	// decoded has the pixels of the file in Reader, if they were kept.
 	decoded *decodedOriginal
 }

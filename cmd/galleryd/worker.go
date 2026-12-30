@@ -257,7 +257,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		VIPSConcurrency:    imageToolThreads,
 		MaximumSourceBytes: maximumImageBytes, MaximumOutputBytes: maximumPreviewBytes,
 		PicturesCommand: tools.Pictures, FacesCommand: tools.Faces, FaceModel: tools.FaceModel, SFaceModel: tools.SFaceModel,
-		BuffaloLModel: filepath.Join(cfg.ModelDirectory, faces.BuffaloLFile),
+		BuffaloLModel: filepath.Join(cfg.ModelDirectory, faces.BuffaloLFile), CameraPictureCommand: tools.LibRaw,
 	})
 	if err != nil {
 		return err

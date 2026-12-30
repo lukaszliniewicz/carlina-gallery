@@ -289,6 +289,10 @@ func (renderer *Renderer) BeginDeepZoom(ctx context.Context, source Original, pl
 	}, renderer.options.MaximumSourceBytes); err != nil {
 		return nil, err
 	}
+	photo, err := renderer.fromCamera(ctx, photoFile{inputPath, descriptor.Raw}, source)
+	if err != nil {
+		return nil, err
+	}
 	versionOutput, err := renderer.deepZoomRunner.RunDeepZoom(ctx, directory, renderer.options.VIPSCommand, "--version")
 	if err != nil {
 		return nil, classifyDeepZoomCommandFailure(ctx, err, versionOutput)
@@ -299,7 +303,7 @@ func (renderer *Renderer) BeginDeepZoom(ctx context.Context, source Original, pl
 	}
 	orientedPath := filepath.Join(directory, "oriented.v")
 	if output, err := renderer.deepZoomRunner.RunDeepZoom(ctx, directory, renderer.options.VIPSCommand,
-		"autorot", sourceLoadSpec(inputPath, descriptor.Raw), orientedPath); err != nil {
+		"autorot", photo.spec(), orientedPath); err != nil {
 		return nil, classifyDeepZoomCommandFailure(ctx, err, output)
 	}
 	profilePath := filepath.Join(directory, "srgb.icc")

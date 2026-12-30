@@ -19,7 +19,8 @@ their own.
   make albums that fill themselves, for one photo or for thousands. You can take it back, and
   none of it changes your files.
 - **Reads what cameras write:** JPEG, HEIC, AVIF and JPEG XL, and RAW files from Canon, Nikon,
-  Sony, Fujifilm, Olympus and Panasonic as well as DNG.
+  Sony, Fujifilm, Olympus and Panasonic as well as DNG. If a RAW file has a JPEG of full size
+  in it, you see the photo as your camera showed it.
 - **Leaves the decisions to you.** It moves, renames or deletes files only in folders where you
   allow it, and what you delete goes to a trash first. No photo goes to an AI service unless you
   say so.
