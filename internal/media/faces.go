@@ -231,9 +231,11 @@ func (renderer *Renderer) cutOut(
 // cut has the arguments for scripts/pictures.c to cut out a face of some size. The
 // picture is made smaller if the face has more pixels than a model needs. The profile
 // would be larger than the picture of a small face. Without one, a JPEG is taken for
-// sRGB, which it is.
+// sRGB, which it is. The area is in whole pixels, so it can be a little larger than its
+// share of the face.
 func cut(from, to string, area image.Rectangle, face float64) []string {
 	longest := max(1, int(math.Round(float64(max(area.Dx(), area.Dy()))*min(1, cutOutFace/face))))
+	longest = min(longest, cutOutFace*(1+2*cutOutMargin))
 	return []string{from, to + cutOutOptions, pictureOf(area, longest)}
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -61,6 +62,16 @@ func TestTheAddressOfTheDatabaseStaysOutOfTheLog(t *testing.T) {
 	slog.New(errorFilter{slog.NewTextHandler(&log, nil)}).Error("read something", "request_id", "one", "error", fmt.Errorf("read: %w", err))
 	if text := log.String(); !strings.Contains(text, "the database cannot be reached") || !strings.Contains(text, "request_id=one") ||
 		strings.Contains(text, "somebody") || strings.Contains(text, "127.0.0.1") {
+		t.Fatalf("log = %s", text)
+	}
+}
+
+func TestTheNamesOfFilesStayOutOfTheLog(t *testing.T) {
+	t.Parallel()
+	var log bytes.Buffer
+	err := fmt.Errorf("read a preview: %w", &fs.PathError{Op: "open", Path: "/data/previews/anna.jpg", Err: fs.ErrPermission})
+	slog.New(errorFilter{slog.NewTextHandler(&log, nil)}).Error("open preview", "request_id", "one", "error", err)
+	if text := log.String(); !strings.Contains(text, "permission denied") || strings.Contains(text, "anna") {
 		t.Fatalf("log = %s", text)
 	}
 }

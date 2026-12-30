@@ -208,9 +208,9 @@ func TestAKeyHasTheToolsThatItIsFor(t *testing.T) {
 			kind := changes
 			switch tool.Name {
 			case "change_album", "change_people", "change_photos", "undo_change", "queue_photos", "change_queue", "change_tag_list", "change_folder", "change_settings", "change_library":
-			case "next_photos", "prepare_upload": // who calls it twice gets twice as many
+			case "next_photos", "submit_results", "prepare_upload": // who calls it twice gets twice as many
 				kind = works
-			case "submit_results", "keep_photos":
+			case "keep_photos":
 				kind = worksAgain
 			default:
 				kind = looks

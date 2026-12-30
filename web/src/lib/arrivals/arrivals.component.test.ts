@@ -66,6 +66,20 @@ describe('photos on their way', () => {
     leave();
   });
 
+  it('does not count the photos of a folder that comes back as quick work', async () => {
+    const other = { ...folder({ photos: 1000 }), id: uuid(401) };
+    const away = { ...other, status: { ...other.status, unavailable: { since: looked, reason: 'folder_missing' } } };
+    const { server, arrivals, leave } = open([folder({ photos: 100, waiting: 10_000 }), away], true);
+    await vi.waitFor(() => expect(arrivals.waiting).toBe(10_000));
+    server.on('GET /api/v1/sources', { sources: [folder({ photos: 110, waiting: 9990 }), other] });
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(arrivals.minutes).toBeUndefined();
+    server.on('GET /api/v1/sources', { sources: [folder({ photos: 120, waiting: 9980 }), other] });
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(arrivals.minutes).toBeGreaterThan(900);
+    leave();
+  });
+
   it('is quiet about a few new photos, and about those that cannot come', async () => {
     const { arrivals, leave } = open([
       folder({ photos: 1000, waiting: 3 }),
@@ -122,4 +136,23 @@ it('goes back to the photos after the first folder', async () => {
   await person.click(await screen.findByRole('button', { name: 'Add all of it' }));
   await vi.waitFor(() => expect(onfirst).toHaveBeenCalledOnce());
   expect(server.calls('POST /api/v1/sources')).toHaveLength(1);
+});
+
+it('stays where somebody has gone while the first folder was being saved', async () => {
+  const { promise, resolve } = Promise.withResolvers<unknown>();
+  const server = fakeServer({
+    'GET /api/v1/sources': { sources: [] },
+    'GET /api/v1/sources/local-roots': { roots: [{ id: 'family', label: 'Family archive' }] },
+    'POST /api/v1/sources/local-roots/family/directories': { path: '/', directories: [] },
+    'POST /api/v1/sources': () => promise
+  });
+  const onfirst = vi.fn();
+  const page = render(PhotoFolders, { auth: signedIn({ user: { system_role: 'admin' } }), nextcloudEnabled: false, onfirst });
+  const person = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  await person.click(await screen.findByRole('button', { name: 'Add all of it' }));
+  await vi.waitFor(() => expect(server.calls('POST /api/v1/sources')).toHaveLength(1));
+  page.unmount();
+  resolve({ created: true, binding: folder({ checked_at: undefined }) });
+  await vi.advanceTimersByTimeAsync(20);
+  expect(onfirst).not.toHaveBeenCalled();
 });

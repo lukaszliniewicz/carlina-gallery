@@ -33,6 +33,7 @@ type ModelProgram struct {
 	answers *json.Decoder
 	said    *lastWords
 	idle    *time.Timer
+	ends    time.Time // Without another question, the program ends then.
 }
 
 // lastWords keeps the end of what a program says about its problems. ONNX Runtime
@@ -55,6 +56,10 @@ func NewModelProgram(purpose string, idleTime time.Duration, command string, arg
 func AskModel[Answer any](ctx context.Context, program *ModelProgram, questions ...[]byte) ([]Answer, error) {
 	program.mutex.Lock()
 	defer program.mutex.Unlock()
+	// Whoever has given up while they waited here has no question any more. The program is there for the next one.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	unavailable := renderFailure("media.tool_unavailable", "the program for "+program.purpose+" does not start", true)
 	if err := program.start(); err != nil {
 		return nil, withCause(unavailable, err, nil)
@@ -75,7 +80,7 @@ func AskModel[Answer any](ctx context.Context, program *ModelProgram, questions 
 	}
 	inTime()
 	if err == nil && limited.Err() == nil {
-		program.idle.Reset(program.idleTime)
+		program.rest()
 		return answers, nil
 	}
 	ended, said := program.stop(), program.said.text
@@ -114,11 +119,18 @@ func (program *ModelProgram) start() error {
 	program.idle = time.AfterFunc(program.idleTime, func() {
 		program.mutex.Lock()
 		defer program.mutex.Unlock()
-		if program.process == process {
+		// There can have been an answer while this waited.
+		if program.process == process && !time.Now().Before(program.ends) {
 			_ = program.stop()
 		}
 	})
 	return nil
+}
+
+// rest keeps the program for the next question, but not for ever.
+func (program *ModelProgram) rest() {
+	program.ends = time.Now().Add(program.idleTime)
+	program.idle.Reset(program.idleTime)
 }
 
 // Close ends the program if it runs. Another question starts it again.

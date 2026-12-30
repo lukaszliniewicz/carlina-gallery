@@ -138,7 +138,10 @@ func nextWork(request *http.Request, dependencies Dependencies, worker queue.Wor
 	if len(without) == 0 {
 		return found, nil
 	}
-	if err := dependencies.Queue.GiveBack(context.WithoutCancel(ctx), worker, batch.Claim, 1, without...); err != nil {
+	// The photos go back even if the program has gone. If that fails, its time for them ends by itself.
+	back, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := dependencies.Queue.GiveBack(back, worker, batch.Claim, 1, without...); err != nil {
 		return work{}, err
 	}
 	if len(found.Photos) == 0 {

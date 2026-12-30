@@ -473,6 +473,34 @@ func TestTheResultBeforeComesBack(t *testing.T) {
 	f.same("the caption before it", f.caption(photo), "stored later: Seen")
 }
 
+// The log says that an entry is gone when it is, however often somebody has to try.
+func TestAnEntryThatStaysIsNotLoggedAsRemoved(t *testing.T) {
+	f := open(t)
+	photos := f.photos(1)
+	id := f.add(order())
+	worker := f.worker("model")
+	f.handIn(worker, f.next(worker, "", 1).Claim, says(1, "Seen"))
+	program := queue.Actor(f.ConnectProgram(t, f.UserID, "Kitchen"))
+	logged := func() string {
+		return f.query(`SELECT count(*)::text FROM carlina.change_log WHERE change ->> 'what' = 'deleted'`)
+	}
+
+	testsupport.Exec(t, f.pool, `
+		CREATE FUNCTION carlina.stay() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the disk is full'; END $$;
+		CREATE TRIGGER stay BEFORE DELETE ON carlina.queue_entries FOR EACH ROW EXECUTE FUNCTION carlina.stay()`)
+	if err := f.queue.Remove(t.Context(), program, id, true); err == nil {
+		t.Fatal("the entry is removed although the database refuses that")
+	}
+	f.same("what the log says about an entry that is still there", logged()+" "+f.entry(id).State, "0 paused")
+	testsupport.Exec(t, f.pool, `DROP TRIGGER stay ON carlina.queue_entries; DROP FUNCTION carlina.stay`)
+	f.must(f.queue.Remove(t.Context(), program, id, true))
+	f.same("what the log says about one that is gone", logged(), "1")
+	f.same("its result", f.caption(photos[0]), "")
+	if err := f.queue.Remove(t.Context(), program, id, true); !errors.Is(err, queue.ErrNotFound) {
+		t.Errorf("remove an entry twice: %v", err)
+	}
+}
+
 // rules say which folders of the server AI may describe.
 func (f *fixture) rules(definition source.SelectionDefinition) {
 	f.Helper()

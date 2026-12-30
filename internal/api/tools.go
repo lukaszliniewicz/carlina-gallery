@@ -34,7 +34,7 @@ var tools = map[string]func(*visit, *mcp.Server, string){
 	"change_album":    offerTool(changes, "Makes, changes, arranges or deletes an album. change_photos puts photos into one. undo_change takes each change back.", editAlbum),
 	"change_people":   offerTool(changes, "Gives a name to a person in the photos or to a group of faces without one, says which faces are theirs, hides them, or puts two together who are the same person. undo_change takes each step back.", decideAboutPeople),
 	"next_photos":     offerTool(works, "Gives you photos to describe, and says how. You hand in the results with submit_results.", nextPhotos),
-	"submit_results":  offerTool(worksAgain, "Stores what you have seen in the photos of a claim, and gives you the next ones.", submitResults),
+	"submit_results":  offerTool(works, "Stores what you have seen in the photos of a claim, and gives you the next ones.", submitResults),
 	"keep_photos":     offerTool(worksAgain, "Keeps the photos of a claim for longer, or gives them back.", keepPhotos),
 	"queue_status":    offerTool(looks, "Shows the queue of photos that wait for descriptions, and how far each entry is.", queueStatus),
 	"queue_photos":    offerTool(changes, "Has photos described by an AI model. Without expected, it only counts them and shows some.", queuePhotos),

@@ -101,6 +101,16 @@ func TestTheFaceProgramStaysUntilItFails(t *testing.T) {
 		t.Error("the process is still there after its crash")
 	}
 
+	// Somebody has given up while others used the program, which stays for them.
+	given, up := context.WithCancel(t.Context())
+	up()
+	if _, err := program.find(given, []rgb{plainRGB(40, 30, 7)}); !errors.Is(err, context.Canceled) {
+		t.Errorf("error of a search that nobody waits for = %v", err)
+	}
+	if find() != afterCrash {
+		t.Error("the process has ended because somebody gave up before their turn")
+	}
+
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	if _, err := program.find(ctx, []rgb{plainRGB(endlessWidth, 5, 0)}); !errors.Is(err, context.DeadlineExceeded) {
@@ -116,6 +126,39 @@ func TestTheFaceProgramStaysUntilItFails(t *testing.T) {
 	_, err = newFaceProgram(filepath.Join(t.TempDir(), "missing")).find(t.Context(), []rgb{plainRGB(4, 4, 0)})
 	if code, _, _ := ClassifyRenderError(err); code != "media.tool_unavailable" {
 		t.Errorf("a missing program is reported as %q: %v", code, err)
+	}
+}
+
+// An answer that comes when the time without questions is just over gives the program
+// another one.
+func TestTheFaceProgramStaysAfterALateAnswer(t *testing.T) {
+	t.Parallel()
+	command, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := NewModelProgram("faces", 500*time.Millisecond, command, "find", "model", "0.6")
+	t.Cleanup(program.Close)
+	process := func() float64 {
+		t.Helper()
+		found, err := faceProgram{program}.find(t.Context(), []rgb{plainRGB(40, 30, 7)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found[0][0][0]
+	}
+	first := process()
+	program.mutex.Lock() // as during a question
+	time.Sleep(700 * time.Millisecond)
+	program.rest()
+	program.mutex.Unlock()
+	time.Sleep(50 * time.Millisecond)
+	if process() != first {
+		t.Error("the program has ended right after an answer")
+	}
+	time.Sleep(900 * time.Millisecond)
+	if process() == first {
+		t.Error("the program does not end when nobody needs it")
 	}
 }
 
@@ -147,6 +190,7 @@ func TestDescribeFace(t *testing.T) {
 	}{
 		{"small face", face(500, 400, 60, 80, 0.9), image.Rect(500, 400, 560, 480), image.Rect(450, 360, 610, 520), 160},
 		{"close-up", face(300, 200, 400, 512, 0.9), image.Rect(300, 200, 700, 712), image.Rect(0, 0, 1000, 800), 500},
+		{"between pixels", face(300.1, 200.1, 256, 256, 0.9), image.Rect(300, 200, 556, 456), image.Rect(172, 72, 685, 585), 512},
 		{"at the edge", face(-40, 100, 100, 100, 0.9), image.Rect(0, 100, 60, 200), image.Rect(0, 50, 110, 250), 200},
 	} {
 		got, area := describeFace(test.face, 1000, 800)
@@ -296,9 +340,11 @@ func TestFacesAndPreviewsShareOneDecoding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	used := false
 	_, err = inspector.Inspect(t.Context(), InspectionSource{
 		Reader: source.Reader, Bytes: source.Bytes, SHA256: source.SHA256, Format: source.Format, KeepPixels: true,
 		Then: func(original Original) {
+			used = true
 			searched := false
 			err := renderer.FindFaces(t.Context(), original, func(faces []Face) error {
 				searched = len(faces) == 0
@@ -317,6 +363,9 @@ func TestFacesAndPreviewsShareOneDecoding(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !used {
+		t.Error("nobody could use the pixels of the check")
 	}
 	assertEmptyDirectory(t, root)
 }

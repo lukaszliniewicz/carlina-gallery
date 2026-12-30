@@ -10,6 +10,8 @@ export class Arrivals {
   #sources = $state.raw<SourceBinding[]>([]);
   /** From the last minutes, to tell how fast it goes. */
   #seen: { at: number; read: number }[] = [];
+  /** The folders for which that is counted */
+  #from = '';
   #announced = $state(false);
   /** About how long it takes, once that can be told. */
   minutes = $state<number>();
@@ -49,8 +51,10 @@ export class Arrivals {
     this.#announced = this.some && (this.#announced || this.looking || this.waiting >= worthSaying);
     const now = Date.now();
     const read = this.#moving.reduce((sum, { status }) => sum + status.photos + status.failed, 0);
-    // Without some photos, or with fewer than before, the pace has to be found out again.
-    if (!this.waiting || read < (this.#seen.at(-1)?.read ?? 0)) this.#seen = [];
+    const from = this.#moving.map(({ id }) => id).sort().join();
+    // Without some photos, with fewer than before or with those of another folder, the pace has to be found out again.
+    if (!this.waiting || from !== this.#from || read < (this.#seen.at(-1)?.read ?? 0)) this.#seen = [];
+    this.#from = from;
     this.#seen = [...this.#seen.filter(({ at }) => now - at <= 10 * minute), { at: now, read }];
     const [first] = this.#seen;
     this.minutes = now - first.at >= minute && read - first.read >= 5

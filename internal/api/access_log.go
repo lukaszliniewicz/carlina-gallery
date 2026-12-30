@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 )
 
 // statusClientClosedRequest is what the log shows for a request that the
@@ -38,7 +40,8 @@ func accessLog(logger *slog.Logger, next http.Handler) http.Handler {
 
 // errorFilter leaves out errors that only say that a request was given up.
 // Nothing is wrong then, and nobody waits for the answer. It also keeps the
-// address of the database and the name used there out of the log.
+// address of the database and the name used there out of the log, and what else
+// observability.Cause leaves out, such as the names of files.
 type errorFilter struct{ slog.Handler }
 
 func (handler errorFilter) Handle(ctx context.Context, record slog.Record) error {
@@ -50,6 +53,8 @@ func (handler errorFilter) Handle(ctx context.Context, record slog.Record) error
 			var connection *pgconn.ConnectError
 			if errors.As(err, &connection) {
 				attribute = slog.String(attribute.Key, "the database cannot be reached")
+			} else {
+				attribute = slog.String(attribute.Key, observability.Cause(err))
 			}
 		}
 		filtered.AddAttrs(attribute)

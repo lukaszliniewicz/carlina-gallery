@@ -42,6 +42,23 @@ describe('the next step in a new gallery', () => {
     expect(server.requests).toHaveLength(before);
   });
 
+  it('goes on to the latest one, however late another answer comes', async () => {
+    const [first, second] = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+    const answers = [first.promise, second.promise];
+    fakeServer({ [choices]: meanings(5000, 5000), [search]: { enabled: false, models: [] }, [faces]: () => answers.shift(), [people]: { users: [user(1, 'Ada')] } });
+    render(Next);
+    await vi.waitFor(() => expect(heading()).toBe('Find photos by what they show'));
+    const person = userEvent.setup();
+    await person.dblClick(screen.getByRole('button', { name: 'Not now' }));
+    second.resolve({ enabled: false });
+    await vi.waitFor(() => expect(heading()).toBe('Find people'));
+    await person.click(screen.getByRole('button', { name: 'Not now' }));
+    await vi.waitFor(() => expect(heading()).toBe('Let others in'));
+    first.resolve({ enabled: false });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(heading()).toBe('Let others in');
+  });
+
   it('leaves out what is done and what cannot be told, and asks later about that', async () => {
     const server = fakeServer({ [choices]: meanings(5000, 5000), [search]: { enabled: true, models: [{}] }, [faces]: () => status(404), [people]: { users: [user(1, 'Ada')] } });
     const page = render(Next);
@@ -75,6 +92,18 @@ describe('the next step in a new gallery', () => {
     render(Next);
     await vi.waitFor(() => expect(heading()).toBe('Find photos by what they show'));
     expect(localStorage.getItem('steps-behind')).toBe('previews');
+  });
+
+  // Near the end, because what the browser does not store is remembered until the page is loaded again.
+  it('goes on when the browser stores nothing', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('blocked', 'SecurityError'); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('blocked', 'SecurityError'); });
+    fakeServer({ [choices]: meanings(5000, 5000), [search]: { enabled: false, models: [] }, [faces]: { enabled: false } });
+    render(Next);
+    await vi.waitFor(() => expect(heading()).toBe('Find photos by what they show'));
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Not now' }));
+    await vi.waitFor(() => expect(heading()).toBe('Find people'));
+    vi.restoreAllMocks();
   });
 
   it('has nothing to say to others', async () => {

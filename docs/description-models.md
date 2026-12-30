@@ -42,8 +42,9 @@ the program under **Connected programs** and chooses **Describe photos**. In the
 > Describe photos from the queue of the gallery until it is empty.
 
 Several programs can work at the same time, and none gets the photos of another. If one
-stops, its photos are free for others after half an hour. A program with this choice sees
-only the photos that it is given. It cannot search, look at others or change anything else.
+stops, its photos are free for others after half an hour, or after up to two hours if it
+has asked for more time. A program with this choice sees only the photos that it is given.
+It cannot search, look at others or change anything else.
 
 ## What the model gets
 

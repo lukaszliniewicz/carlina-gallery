@@ -16,17 +16,20 @@ const key = 'steps-behind';
 /** Steps that are done, or that somebody does not want. They are not looked up again on this device. */
 function behind(): string[] {
   try {
-    return (localStorage.getItem(key) ?? '').split(' ');
+    return [...(localStorage.getItem(key) ?? '').split(' '), ...untilNextTime];
   } catch {
-    return [];
+    return untilNextTime;
   }
 }
+
+/** What the browser does not store is offered again when the gallery is opened anew. */
+let untilNextTime: Step[] = [];
 
 function leaveBehind(step: Step) {
   try {
     localStorage.setItem(key, [...new Set([...behind(), step])].filter(Boolean).join(' '));
   } catch {
-    // Without storage it is offered again next time.
+    untilNextTime = [...untilNextTime, step];
   }
 }
 
@@ -36,13 +39,16 @@ export class NextStep {
   /** Where it is done, and why it is worth it. */
   to = $state('');
   help = $state('');
+  /** How often somebody has looked for a step. Only the latest answer counts. */
+  #asked = 0;
 
   async find() {
+    const turn = ++this.#asked;
     const person = session.current;
     const library = person?.memberships.find(({ role }) => role === 'owner' || role === 'manager');
     if (person?.user.system_role !== 'admin' || !library) return;
     /** Where a step is done, or nothing if it has been done. */
-    const open: Record<Step, () => Promise<string | undefined>> = {
+    const open: Record<Step, () => Promise<{ to: string; help: string } | undefined>> = {
       // This is worth a question only while most previews are still to be made, and as long as there are many.
       previews: async () => {
         const meanings = await getMeanings();
@@ -51,35 +57,35 @@ export class NextStep {
         const now = await settingsRequest<Choice>('previews');
         const meaning = meanings.choices.find((one) => same(one, now));
         if (!meaning) return undefined;
-        this.help = t.steps.previews.help(fileSize(Number(meaning.bytes.toPrecision(2))), roughly(meaning.seconds / 60));
-        return '/settings/previews';
+        return { to: '/settings/previews', help: t.steps.previews.help(fileSize(Number(meaning.bytes.toPrecision(2))), roughly(meaning.seconds / 60)) };
       },
       search: async () => {
         const { enabled, models } = await ask<{ enabled: boolean; models: unknown[] }>(`/api/v1/libraries/${library.library_id}/search`);
-        return enabled ? undefined : models.length ? '/settings/library' : '/settings/ai';
+        return enabled ? undefined : { to: models.length ? '/settings/library' : '/settings/ai', help: t.steps.search.help };
       },
       faces: async () => {
         const { enabled } = await ask<{ enabled: boolean }>('/api/v1/admin/settings/faces');
-        return enabled ? undefined : '/settings/faces';
+        return enabled ? undefined : { to: '/settings/faces', help: t.steps.faces.help };
       },
-      family: async () => ((await listUsers()).users.length > 1 ? undefined : '/settings/accounts')
+      family: async () => ((await listUsers()).users.length > 1 ? undefined : { to: '/settings/accounts', help: t.steps.family.help })
     };
     const known = behind();
     for (const step of steps.filter((name) => !known.includes(name))) {
+      let found;
       try {
-        const to = await open[step]();
-        if (to) {
-          if (step !== 'previews') this.help = t.steps[step].help;
-          this.to = to;
-          this.step = step;
-          return;
-        }
-        leaveBehind(step);
+        found = await open[step]();
       } catch {
-        // It cannot be told now, so the next one has its turn.
+        continue; // It cannot be told now, so the next one has its turn.
       }
+      if (turn !== this.#asked) return;
+      if (found) {
+        ({ to: this.to, help: this.help } = found);
+        this.step = step;
+        return;
+      }
+      leaveBehind(step);
     }
-    this.step = undefined;
+    if (turn === this.#asked) this.step = undefined;
   }
 
   async notNow() {
