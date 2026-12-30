@@ -19,17 +19,27 @@
 
   let album = $state.raw<Album>();
   let failed = $state<'gone' | 'problem'>();
-  let editing = $state(false);
+  /** The album as it was when somebody opened its settings. What they write there stays while the page counts photos. */
+  let editing = $state.raw<Album>();
 
   $effect(() => keepTrying((signal) => albumOf(id, signal), (found) => (album = found), (why) => (failed = why)));
 
   const within = $derived(`?album=${id}${album?.order === 'hand' ? '&by-hand' : ''}`);
 
+  /** Ends the last question for the album, whose answer would be too old. */
+  let stop = () => {};
+  $effect(() => () => stop());
+
   /** Photos have come or gone since, so the period can be another one too. */
-  async function counted(photos: number) {
-    if (!album || photos === album.photos) return;
-    const now = await albumOf(id).catch(() => undefined);
-    if (now?.id === id) album = now;
+  function counted(photos: number) {
+    stop();
+    if (album && photos !== album.photos) stop = keepTrying((signal) => albumOf(id, signal), (now) => (album = now), () => {});
+  }
+
+  function saved(now: Album) {
+    stop();
+    album = now;
+    editing = undefined;
   }
 
   async function leave({ name }: Album) {
@@ -42,7 +52,7 @@
 {#snippet end()}
   {#if album?.may.change}
     {#if !album.smart}<a class="quiet-action" href="/?for={id}" title={t.albums.addPhotos}><Icon name="plus" /><span class="words">{t.albums.addPhotos}</span></a>{/if}
-    <button class="quiet-action" type="button" aria-label={t.albums.edit} title={t.albums.edit} onclick={() => (editing = true)}><Icon name="pencil" /></button>
+    <button class="quiet-action" type="button" aria-label={t.albums.edit} title={t.albums.edit} onclick={() => (editing = album)}><Icon name="pencil" /></button>
   {/if}
 {/snippet}
 
@@ -67,10 +77,8 @@
     />
   {/key}
   {#if editing}
-    {@const present = album}
-    <AlbumForm
-      album={present} onsaved={(saved) => { album = saved; editing = false; }} ondeleted={() => leave(present)} onclose={() => (editing = false)}
-    />
+    {@const present = editing}
+    <AlbumForm album={present} onsaved={saved} ondeleted={() => leave(present)} onclose={() => (editing = undefined)} />
   {/if}
 {:else}
   <Bar title={t.pages.albums} before={back} />

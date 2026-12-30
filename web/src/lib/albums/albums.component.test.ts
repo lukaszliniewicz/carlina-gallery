@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
 import { session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos, summary } from '../../test/photos';
@@ -88,6 +88,57 @@ describe('albums', () => {
     await refreshLists();
     await screen.findByText(/^3 photos, 26 – 28 June 2024/);
     page.unmount();
+  });
+
+  describe('while photos come or go', () => {
+    const fewer = album({ photos: 3, until: '2024-06-28' });
+
+    async function open() {
+      render(AlbumPage, { id: 'a' });
+      await screen.findByText(/^6 photos/);
+      await waitFor(() => expect(ids()).toHaveLength(6));
+      server.on('GET /api/v1/photos/months', { months: [summary('2024-06', june)], undated: { photos: 0, width: 0 } });
+    }
+
+    it('ask again for their number if there was no answer', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      await open();
+      server.on('GET /api/v1/albums/a', status(503));
+      await refreshLists();
+      await waitFor(() => expect(server.calls('GET /api/v1/albums/a')).toHaveLength(2));
+      server.on('GET /api/v1/albums/a', fewer);
+      await vi.advanceTimersByTimeAsync(5100);
+      expect(await screen.findByText(/^3 photos, 26 – 28 June 2024/)).toBeTruthy();
+    });
+
+    it('keep what somebody is writing about them', async () => {
+      const user = userEvent.setup();
+      await open();
+      await user.click(screen.getByRole('button', { name: 'Edit the album' }));
+      await user.type(screen.getByRole('textbox', { name: 'Name' }), ' and Sopot');
+      server.on('GET /api/v1/albums/a', fewer);
+      await refreshLists();
+      await screen.findByText(/^3 photos/);
+      expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Name' }).value).toBe('Hel and Sopot');
+    });
+
+    it('do not get their old name back from a late answer', async () => {
+      const user = userEvent.setup();
+      let answer = (_: Album) => {};
+      await open();
+      server.on('GET /api/v1/albums/a', () => new Promise((resolve) => (answer = resolve)));
+      await refreshLists();
+      await waitFor(() => expect(server.calls('GET /api/v1/albums/a')).toHaveLength(2));
+      server.on('PATCH /api/v1/albums/a', ({ body }: RecordedRequest) => ({ ...fewer, ...(body as Partial<Album>) }));
+      await user.click(screen.getByRole('button', { name: 'Edit the album' }));
+      await user.type(screen.getByRole('textbox', { name: 'Name' }), ' and Sopot');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      expect(await screen.findByRole('heading', { name: 'Hel and Sopot' })).toBeTruthy();
+      answer(fewer);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.getByRole('heading', { name: 'Hel and Sopot' })).toBeTruthy();
+    });
   });
 
   it('say who sees them, and what they fill themselves with', async () => {

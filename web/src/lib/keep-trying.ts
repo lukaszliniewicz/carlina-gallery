@@ -9,7 +9,9 @@ export function keepTrying<T>(
 ): () => void {
   const under = new AbortController();
   let again: ReturnType<typeof setTimeout> | undefined;
-  const attempt = () => load(under.signal).then(loaded, (error: unknown) => {
+  const attempt = () => load(under.signal).then((found) => {
+    if (!under.signal.aborted) loaded(found);
+  }, (error: unknown) => {
     if (under.signal.aborted) return;
     const gone = error instanceof APIError && [400, 404].includes(error.status);
     failed(gone ? 'gone' : 'problem');
