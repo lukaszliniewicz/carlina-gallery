@@ -358,6 +358,13 @@ func TestChangedJustBeforeTheMove(t *testing.T) {
 			t.Error("the photo is another one")
 		}
 	})
+	t.Run("a file that nobody could tell from another one", func(t *testing.T) {
+		g := inNextcloud(t, files)
+		photo := g.photo("in/a.jpg")
+		g.cloud.NoETag = func(name string) bool { return name == g.path("in/a.xmp") }
+		g.filed(to(g.at("to")), 0, 0, map[string]string{photo: "changed"}, photo)
+		g.wantFiles(files)
+	})
 	for name, change := range map[string]func(g *changing) error{
 		"a folder that moves":             func(g *changing) error { _, err := g.changeFolder(g.at("in"), "out", ""); return err },
 		"a folder that goes to the trash": func(g *changing) error { _, err := g.trashFolder(g.at("in"), 1, 1); return err },
@@ -578,6 +585,32 @@ func TestAFolderIsBackInTheTrashAfterTheLook(t *testing.T) {
 	g.wantFoldersInTrash("after the look", 1)
 	g.wantReason("take back once more", g.undo(trashed.Change), "done")
 	g.wantFiles(map[string]string{"in/a.jpg": "a", "b.jpg": "b"})
+}
+
+// Nextcloud takes a photo out of the trash first, and somebody puts another file in that
+// place before it goes on.
+func TestAnotherFileOnTheWayOutOfTheTrash(t *testing.T) {
+	g := inNextcloud(t, map[string]string{"in/a.jpg": "a", "b.jpg": "b"})
+	photo := g.photo("in/a.jpg")
+	if _, err := g.trashFolder(g.at("in"), 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	exchanged := false
+	g.cloud.Fault = func(request, name string) error {
+		if request == "stat" && name == "/a.jpg" && !exchanged {
+			exchanged = true
+			g.cloud.Move("/a.jpg", "/mine.jpg")
+			g.cloud.Put("/a.jpg", []byte("of somebody else"), time.Now())
+		}
+		return nil
+	}
+	g.move(photo, sourcemutation.Restore)
+	g.cloud.Fault = nil
+	g.wantState(photo, "active completed")
+	g.wantFiles(map[string]string{"in/a.jpg": "a", "b.jpg": "b"})
+	if all := g.cloud.ContentOf("", ""); !exchanged || all["a.jpg"] != "of somebody else" {
+		t.Errorf("the other file has moved: %v", all)
+	}
 }
 
 // What is in the trash of Nextcloud is deleted for good only there.

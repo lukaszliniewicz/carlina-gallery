@@ -33,6 +33,8 @@ type FakeNextcloud struct {
 	LeaveOut func(path string) bool
 	// Unreadable, if set, says what is in a listing without what one has to know.
 	Unreadable func(path string) bool
+	// NoETag, if set, says which files have none in an answer.
+	NoETag func(path string) bool
 	// KeepETags is a server that does not notice changes.
 	KeepETags bool
 
@@ -198,6 +200,9 @@ func (cloud *FakeNextcloud) entry(name string, file *fakeFile) nextcloud.DAVEntr
 		if folder := cloud.files[above]; folder != nil && folder.external {
 			entry.MountType, entry.Permissions = "external", "MRGDNV"
 		}
+	}
+	if cloud.NoETag != nil && cloud.NoETag(name) {
+		entry.ETag = ""
 	}
 	if !file.folder {
 		length, modifiedAt := int64(len(file.content)), file.modifiedAt

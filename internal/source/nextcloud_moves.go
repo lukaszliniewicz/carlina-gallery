@@ -408,6 +408,9 @@ func (cloud *changingCloud) place(ctx context.Context, from, to, mark string) er
 		return cloudRefuses(sourcemutation.Refused, err)
 	}
 	_, etag, isFile := strings.Cut(mark, " ")
+	if isFile && etag == "" {
+		return ErrChanged // Nextcloud would move whatever is there.
+	}
 	if !isFile {
 		if err := cloud.stays(ctx, from, mark); err != nil {
 			return err
@@ -496,6 +499,9 @@ func (cloud *changingCloud) bringTo(ctx context.Context, to, mark string) error 
 		return ErrChanged
 	}
 	there, err := cloud.look(ctx, place)
+	if err == nil && isAnother(there.mark(), mark) {
+		err = ErrChanged // Somebody was faster.
+	}
 	if err != nil {
 		return err
 	}

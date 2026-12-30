@@ -395,8 +395,8 @@ func (plan *photoPlan) group(ctx context.Context, id, folder, stem string, bySte
 		}
 		if other := err != nil || entry.IsCollection; other && !known {
 			continue // for example a folder with the name "a.xmp"
-		} else if other || known && file.ETag != entry.ETag {
-			group.reason = sourcemutation.FileChanged
+		} else if other || known && file.ETag != entry.ETag || entry.ETag == "" {
+			group.reason = sourcemutation.FileChanged // Without an ETag, nobody could tell later.
 		}
 		if file.Photo != "" {
 			group.photos = append(group.photos, file.Photo)
