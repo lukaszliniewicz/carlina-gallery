@@ -406,6 +406,19 @@ type Session struct {
 	RequestID string
 }
 
+// SignedIn gives somebody a session and returns its ID, for tests without a Gallery.
+func SignedIn(t testing.TB, pool *pgxpool.Pool, userID string) (sessionID string) {
+	t.Helper()
+	if err := pool.QueryRow(t.Context(), `
+		INSERT INTO carlina.sessions (user_id, token_hash, csrf_hash, auth_revision, idle_expires_at, absolute_expires_at)
+		SELECT user_id, encode(sha256(gen_random_uuid()::text::bytea), 'hex'), repeat('c', 64), auth_revision, now() + interval '1 hour', now() + interval '1 day'
+		FROM carlina.users WHERE user_id = $1::uuid
+		RETURNING session_id::text`, userID).Scan(&sessionID); err != nil {
+		t.Fatal(err)
+	}
+	return sessionID
+}
+
 // SignIn gives a user a session.
 func (gallery *Gallery) SignIn(t testing.TB, userID string) Session {
 	t.Helper()

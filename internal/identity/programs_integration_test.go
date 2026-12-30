@@ -30,7 +30,7 @@ func (test *accountsTest) wantKey(t *testing.T, what, key string, want bool) {
 
 func (test *accountsTest) allow(t *testing.T, user User, allowed bool) {
 	t.Helper()
-	if err := test.AllowPrograms(t.Context(), test.admin.ID, user.ID, allowed, "test"); err != nil {
+	if err := test.AllowPrograms(t.Context(), test.ada(t), user.ID, allowed, "test"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -158,7 +158,7 @@ func TestTheKeyOfAProgramEnds(t *testing.T) {
 	test.wantKey(t, "after they are allowed again", key, false)
 
 	_, key = test.connect(t, here, "Fifth", 90)
-	if err := test.DisableUser(t.Context(), test.admin.ID, test.bea.ID, "test"); err != nil {
+	if err := test.DisableUser(t.Context(), test.ada(t), test.bea.ID, "test"); err != nil {
 		t.Fatal(err)
 	}
 	test.wantKey(t, "of an account that is switched off", key, false)
@@ -198,7 +198,7 @@ func TestAnAdministratorMayAlwaysConnectPrograms(t *testing.T) {
 	}
 	test.allow(t, test.admin, false)
 	test.wantKey(t, "of an administrator", key, true)
-	if err := test.AllowPrograms(t.Context(), test.bea.ID, test.bea.ID, true, "test"); !errors.Is(err, ErrForbidden) {
+	if err := test.AllowPrograms(t.Context(), Session{User: test.bea}, test.bea.ID, true, "test"); !errors.Is(err, ErrForbidden) {
 		t.Errorf("Bea allows it herself: %v", err)
 	}
 	test.allow(t, test.bea, true)

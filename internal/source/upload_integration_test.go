@@ -73,19 +73,20 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	adminSession := identity.Session{ID: testsupport.SignedIn(t, pool, admin.ID), User: admin}
 	ownerPassword := []byte("source upload integration owner password")
-	owner, err := identities.CreateLocalUser(ctx, admin.ID, identity.CreateLocalUserInput{
+	owner, err := identities.CreateLocalUser(ctx, adminSession, identity.CreateLocalUserInput{
 		Username: "uploadowner", DisplayName: "Upload owner", Password: ownerPassword,
 	}, "source-upload-test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := identities.SetMembership(ctx, identity.Session{User: identity.User{ID: admin.ID}}, libraryID, owner.ID, identity.SetMembershipInput{
+	if _, err := identities.SetMembership(ctx, adminSession, libraryID, owner.ID, identity.SetMembershipInput{
 		Role: identity.MembershipRoleOwner,
 	}, "source-upload-test"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := identities.SetMembership(ctx, identity.Session{User: identity.User{ID: admin.ID}}, libraryID, admin.ID, identity.SetMembershipInput{
+	if _, err := identities.SetMembership(ctx, adminSession, libraryID, admin.ID, identity.SetMembershipInput{
 		Role: identity.MembershipRoleContributor,
 	}, "source-upload-test"); err != nil {
 		t.Fatal(err)
@@ -98,7 +99,7 @@ func TestTargetedNextcloudUploadReconciliationAgainstPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminSession, err := identities.ResolveSession(ctx, adminIssued.Token)
+	adminSession, err = identities.ResolveSession(ctx, adminIssued.Token)
 	if err != nil {
 		t.Fatal(err)
 	}

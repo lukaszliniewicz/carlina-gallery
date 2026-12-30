@@ -56,7 +56,7 @@ type Programs interface {
 	DisconnectProgram(ctx context.Context, session Session, id, requestID string) error
 	// AllowPrograms says whether a person may connect programs. If not, the keys
 	// that they have end.
-	AllowPrograms(ctx context.Context, actorUserID, userID string, allowed bool, requestID string) error
+	AllowPrograms(ctx context.Context, session Session, userID string, allowed bool, requestID string) error
 	// ResolveKey is ResolveSession for a program, which says what it is.
 	ResolveKey(ctx context.Context, key, client string) (Session, error)
 }
@@ -175,12 +175,12 @@ func (repository *Repository) DisconnectProgram(ctx context.Context, session Ses
 	})
 }
 
-func (repository *Repository) AllowPrograms(ctx context.Context, actorUserID, userID string, allowed bool, requestID string) error {
-	if !uuidPattern.MatchString(actorUserID) || !uuidPattern.MatchString(userID) {
+func (repository *Repository) AllowPrograms(ctx context.Context, session Session, userID string, allowed bool, requestID string) error {
+	if !uuidPattern.MatchString(session.User.ID) || !uuidPattern.MatchString(userID) {
 		return ErrInvalidInput
 	}
 	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		if err := repository.requireAdminLocked(ctx, transaction, actorUserID); err != nil {
+		if err := repository.requireAdminFor(ctx, transaction, session, userID); err != nil {
 			return err
 		}
 		var mayStill bool
@@ -198,7 +198,7 @@ func (repository *Repository) AllowPrograms(ctx context.Context, actorUserID, us
 				return err
 			}
 		}
-		return insertAudit(ctx, transaction, actorUserID, "", "identity.programs_allowed", "user", userID,
+		return insertAudit(ctx, transaction, session.User.ID, session.ID, "identity.programs_allowed", "user", userID,
 			"success", requestID, map[string]any{"allowed": allowed})
 	})
 }

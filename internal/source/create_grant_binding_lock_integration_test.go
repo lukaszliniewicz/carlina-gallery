@@ -62,7 +62,7 @@ func TestCreateGrantLocksCanonicalBindingsBeforeMembershipRevocation(t *testing.
 	defer cancelRevocation()
 	revocationResult := make(chan error, 1)
 	go func() {
-		revocationResult <- fixture.identities.RevokeMembership(revocationContext, identity.Session{User: identity.User{ID: fixture.adminID}},
+		revocationResult <- fixture.identities.RevokeMembership(revocationContext, fixture.admin,
 			fixture.libraryID, fixture.targetUserID, "grant-binding-lock-revoke")
 	}()
 	waitForCanonicalBindingWaits(t, ctx, pool, 2)
@@ -147,6 +147,7 @@ type createGrantBindingLockFixture struct {
 	sources      *Repository
 	session      identity.Session
 	adminID      string
+	admin        identity.Session
 	targetUserID string
 	libraryID    string
 	connectorID  string
@@ -196,6 +197,7 @@ func newCreateGrantBindingLockFixture(t *testing.T, ctx context.Context,
 	`, "grant-binding-lock-admin-"+suffix, "Grant binding lock admin "+suffix).Scan(&fixture.adminID); err != nil {
 		t.Fatal(err)
 	}
+	fixture.admin = identity.Session{ID: testsupport.SignedIn(t, pool, fixture.adminID), User: identity.User{ID: fixture.adminID}}
 	password := []byte("grant binding lock contributor password")
 	passwordHash, err := hasher.Hash(password)
 	if err != nil {

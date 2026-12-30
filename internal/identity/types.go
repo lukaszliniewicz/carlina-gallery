@@ -183,6 +183,6 @@ type Service interface {
 	RevokeSession(context.Context, Session, string, string) error
 	ListMemberships(context.Context, string) ([]Membership, error)
 	ListUsers(context.Context, string) ([]User, error)
-	CreateLocalUser(context.Context, string, CreateLocalUserInput, string) (User, error)
-	DisableUser(context.Context, string, string, string) error
+	CreateLocalUser(context.Context, Session, CreateLocalUserInput, string) (User, error)
+	DisableUser(context.Context, Session, string, string) error
 }

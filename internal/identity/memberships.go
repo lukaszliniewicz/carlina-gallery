@@ -102,7 +102,7 @@ func (repository *Repository) SetMembership(ctx context.Context, session Session
 		return Membership{}, fmt.Errorf("begin membership update: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	if err := repository.requireAdminLocked(ctx, transaction, actorUserID); err != nil {
+	if err := repository.requireAdminSession(ctx, transaction, session); err != nil {
 		return Membership{}, err
 	}
 	var libraryKey, libraryName string
@@ -199,7 +199,7 @@ func (repository *Repository) RevokeMembership(ctx context.Context, session Sess
 	if err := lockCanonicalNextcloudSourceBindings(ctx, transaction, targetUserID, libraryID); err != nil {
 		return err
 	}
-	if err := repository.requireAdminLocked(ctx, transaction, actorUserID); err != nil {
+	if err := repository.requireAdminSession(ctx, transaction, session); err != nil {
 		return err
 	}
 	var libraryName string

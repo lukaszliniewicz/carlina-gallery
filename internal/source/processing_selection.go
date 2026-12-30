@@ -62,7 +62,7 @@ func (repository *Repository) lockProcessingSelection(ctx context.Context, tx pg
 		WHERE session.session_id=$1::uuid AND actor.user_id=$2::uuid AND actor.state='active'
 		AND session.auth_revision=actor.auth_revision AND session.revoked_at IS NULL
 		AND session.idle_expires_at>$3 AND session.absolute_expires_at>$3
-		FOR SHARE OF session, actor`, session.ID, session.User.ID, repository.now().UTC()).Scan(&live)
+		FOR SHARE OF actor, session`, session.ID, session.User.ID, repository.now().UTC()).Scan(&live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return selectionAuthorization{}, ErrForbidden
 	}

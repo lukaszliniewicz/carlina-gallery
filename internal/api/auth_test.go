@@ -305,12 +305,12 @@ func (service *stubIdentityService) ListUsers(context.Context, string) ([]identi
 	return service.users, nil
 }
 
-func (service *stubIdentityService) CreateLocalUser(_ context.Context, _ string, input identity.CreateLocalUserInput, _ string) (identity.User, error) {
+func (service *stubIdentityService) CreateLocalUser(_ context.Context, _ identity.Session, input identity.CreateLocalUserInput, _ string) (identity.User, error) {
 	service.createCalls++
 	return identity.User{ID: authTestUUID(5), DisplayName: input.DisplayName, State: "active", SystemRole: input.SystemRole}, nil
 }
 
-func (service *stubIdentityService) DisableUser(context.Context, string, string, string) error {
+func (service *stubIdentityService) DisableUser(context.Context, identity.Session, string, string) error {
 	return nil
 }
 
