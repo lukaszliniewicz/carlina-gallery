@@ -382,6 +382,8 @@ export const settingsTexts = {
     retryProblem: 'The photos could not be tried again. Wait a moment and repeat it.',
     again: 'Make all previews again',
     againHelp: 'Only useful when previews look wrong, or when an update improves them. The present ones stay until the new ones are ready.',
+    /** Both are sizes, such as "15 GB". */
+    againSpace: (needed: string, free: string) => `The files from before stay on the disk for another week, so this takes about ${needed} more for a while. Only ${free} are free.`,
     againProblem: 'The previews could not be ordered. Try again.',
     loadProblem: 'The previews setting could not be loaded. Reload the page to try again.',
     problem: 'The choice could not be saved. Try again.'

@@ -380,6 +380,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
     retryProblem: 'Nie udało się ponowić próby. Odczekaj chwilę i spróbuj jeszcze raz.',
     again: 'Utwórz wszystkie podglądy od nowa',
     againHelp: 'Przydatne tylko wtedy, gdy podglądy wyglądają źle albo gdy poprawia je aktualizacja. Obecne pozostaną, dopóki nowe nie będą gotowe.',
+    againSpace: (needed, free) => `Dotychczasowe pliki zostaną na dysku jeszcze przez tydzień, więc przez ten czas potrzeba około ${needed} więcej. Wolne jest tylko ${free}.`,
     againProblem: 'Nie udało się zlecić podglądów. Spróbuj ponownie.',
     loadProblem: 'Nie udało się wczytać ustawień podglądów. Załaduj stronę ponownie.',
     problem: 'Nie udało się zapisać wyboru. Spróbuj ponownie.'

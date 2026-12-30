@@ -71,6 +71,22 @@ describe('the file of a photo', () => {
     expect(server.calls(changes)).toHaveLength(1);
   });
 
+  it('leads back to the photo that has moved, and not to the one that the viewer has gone on to', async () => {
+    await open({ folder: 'h' });
+    const [back, next] = [vi.fn(), vi.fn()];
+    const props = { question: 'folder' as const, list, count: 1, photos: [photo], onclose: vi.fn() };
+    const leave = () => void view.rerender({ target: { ...only(photos[1]), back: next } });
+    const view = render(Asking, { props: { ...props, target: { ...only(photo), leave, back } } });
+    const person = userEvent.setup();
+    await person.click(await screen.findByRole('button', { name: 'Older' }));
+    await person.click(await screen.findByRole('button', { name: 'Move to “Older”' }));
+    await vi.waitFor(() => expect(props.onclose).toHaveBeenCalledWith(true));
+    server.on('POST /api/v1/changes/c1/undo', { ...outcome, id: undefined });
+    message.actions[0].run();
+    await vi.waitFor(() => expect(back.mock.calls.length + next.mock.calls.length).toBe(1));
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it('stays in a list that has photos of many folders', async () => {
     await open({ folder: 'a', subfolders: true });
     const { person, dialog, onclose, leave } = ask('folder', photos);

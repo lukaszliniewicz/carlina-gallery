@@ -1,9 +1,8 @@
 <!-- What a choice costs and brings: space, time, and how fast a photo opens. -->
 <script lang="ts">
   import { roughly } from '../arrivals/duration';
-  import { fileSize } from '../photos/facts';
   import { locale, t } from '../text';
-  import { same, type Choice, type Meanings } from './api';
+  import { roughSize as size, same, type Choice, type Meanings } from './api';
 
   /** `now` is the choice that applies at present. */
   let { meanings, choice, now }: { meanings: Meanings; choice: Choice; now?: Choice } = $props();
@@ -16,8 +15,6 @@
   const seconds = (milliseconds: number) =>
     new Intl.NumberFormat(locale, { style: 'unit', unit: 'second', unitDisplay: 'long', maximumFractionDigits: 1, minimumFractionDigits: 1 })
       .format(milliseconds / 1000);
-  /** Two digits are enough for an estimate. */
-  const size = (bytes: number) => fileSize(Number(bytes.toPrecision(2)));
 </script>
 
 {#if chosen && meanings.photos}

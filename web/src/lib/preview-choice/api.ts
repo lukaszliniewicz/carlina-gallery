@@ -1,3 +1,4 @@
+import { fileSize } from '../photos/facts';
 import { settingsRequest } from '../settings-api';
 
 export const qualities = ['compact', 'balanced', 'fine'] as const;
@@ -26,6 +27,9 @@ export type Samples = {
 
 export const same = (one: Choice, other: Choice) =>
   one.format === other.format && one.quality === other.quality && one.large_in_advance === other.large_in_advance;
+
+/** Two digits are enough for an estimate. */
+export const roughSize = (bytes: number) => fileSize(Number(bytes.toPrecision(2)));
 
 export const getMeanings = () => settingsRequest<Meanings>('previews/choices');
 

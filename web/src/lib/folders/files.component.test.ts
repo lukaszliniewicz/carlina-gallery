@@ -153,6 +153,40 @@ describe('managing folders', () => {
     }
   });
 
+  it('says that a folder is gone that goes to the trash after somebody has closed the question', async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    server.on('POST /api/v1/folders/h/trash', () => status(409, { photos: 3, other_files: 0, folders: 1, error: { code: 'not_confirmed', message: '' } }));
+    const { person, dialog } = await choose('h', 'Move to the trash');
+    await dialog.findByText(/^With it go 3 photos/);
+    server.on('POST /api/v1/folders/h/trash', async () => { await promise; return { change: 'c4', photos: 3, other_files: 0 }; });
+    await person.click(dialog.getByRole('button', { name: 'Move to the trash' }));
+    await person.click(dialog.getByRole('button', { name: 'Cancel' }));
+    server.on('GET /api/v1/folders/h', status(404));
+    resolve();
+    expect(await screen.findByRole('heading', { name: 'This folder is not here' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
+    expect(goto).not.toHaveBeenCalled();
+
+    server.on('POST /api/v1/changes/c4/undo', outcome);
+    server.on('GET /api/v1/folders/h', hel);
+    await person.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(await screen.findByRole('link', { name: /^Beach/ })).toBeTruthy();
+  });
+
+  it('keeps what is in a folder while the server has a problem', async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    server.on('PATCH /api/v1/folders/h', async () => { await promise; return { folder: 'h', change: 'c5' }; });
+    const { person, dialog } = await choose('h', 'Rename');
+    await person.type(dialog.getByRole('textbox', { name: 'Name' }), ' 2');
+    await person.click(dialog.getByRole('button', { name: 'Rename' }));
+    await person.click(dialog.getByRole('button', { name: 'Cancel' }));
+    server.on('GET /api/v1/folders/h', status(503));
+    resolve();
+    await vi.waitFor(() => expect(message.text).toMatch(/Hel 2”/));
+    await vi.waitFor(() => expect(server.calls('GET /api/v1/folders/h')).toHaveLength(2));
+    expect(screen.getByRole('link', { name: /^Beach/ })).toBeTruthy();
+  });
+
   it('says what has gone wrong after somebody has closed the dialog', async () => {
     const { promise, resolve } = Promise.withResolvers<void>();
     server.on('PATCH /api/v1/folders/h', async () => { await promise; return status(409, { error: { code: 'name_taken', message: '' } }); });

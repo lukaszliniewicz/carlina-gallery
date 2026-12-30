@@ -39,11 +39,13 @@
     if (busy || !to) return;
     busy = true;
     const { id, name, path } = to;
+    // The viewer goes on to the next photo, which is not the one that comes back.
+    const moved = target;
     const photos: Target = {
-      which: () => target.which(), meant: () => target.meant(), leave: () => target.leave?.(), back: () => target.back?.(),
+      which: () => moved.which(), meant: () => moved.meant(), leave: () => moved.leave?.(), back: () => moved.back?.(),
       above: path.map((folder) => folder.id)
     };
-    if (await act(list, photos, [{ move: { to: id, number } }], (moved, along) => t.done.move(moved, name, along))) onclose(true);
+    if (await act(list, photos, [{ move: { to: id, number } }], (count, along) => t.done.move(count, name, along))) onclose(true);
     busy = false;
   }
 </script>
