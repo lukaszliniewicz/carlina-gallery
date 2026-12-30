@@ -56,8 +56,9 @@ func (err InputError) Error() string { return string(err) }
 //	{"trashed": true} for the trash, which is in no selection without this condition
 type Selection struct {
 	matches condition
-	// trash says that there is a condition about the trash.
-	trash bool
+	// trash says that there is a condition about the trash, and onlyTrash that all of
+	// the photos are in it.
+	trash, onlyTrash bool
 	// mine says that there is a condition about the favourites or the stars of the
 	// person who asks, so that everybody gets other photos.
 	mine bool
@@ -81,13 +82,19 @@ func ParseSelection(text string) (Selection, error) {
 	if err != nil {
 		return Selection{}, err
 	}
-	type part struct{ Album string }
+	type part struct {
+		Album   string
+		Trashed bool
+	}
 	var parts struct {
 		part
 		All []part
 	}
 	_ = json.Unmarshal([]byte(text), &parts) // it was valid just now
 	selection := Selection{matches: matches, trash: parser.trash, mine: parser.mine}
+	for _, part := range append(parts.All, parts.part) {
+		selection.onlyTrash = selection.onlyTrash || part.Trashed
+	}
 	for _, part := range append(parts.All, parts.part) {
 		if part.Album != "" && selection.album != "" {
 			selection.album = ""
@@ -103,7 +110,7 @@ func (selection Selection) fits(sort string) error {
 	if sort == "album" && selection.album == "" {
 		return InputError(`only the photos of one album have the order "album"`)
 	}
-	if sort == "trashed" && !selection.trash {
+	if sort == "trashed" && !selection.onlyTrash {
 		return InputError(`only the trash has the order "trashed"`)
 	}
 	return nil
@@ -227,7 +234,7 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 	case "favourite":
 		return parser.favourite(given)
 	case "rating":
-		return rating(given)
+		return parser.rating(given)
 	case "name":
 		return parser.withText(given, name, func(search *search, _ context.Context, text string) (string, error) {
 			parts := words(text)
@@ -439,7 +446,7 @@ func (parser *parser) favourite(given fields) (condition, error) {
 	return func(_ context.Context, search *search) (string, error) { return search.mine("mine.favorite"), nil }, nil
 }
 
-func rating(given fields) (condition, error) {
+func (parser *parser) rating(given fields) (condition, error) {
 	var value struct{ Min int }
 	if err := given.take("rating", &value); err != nil {
 		return nil, err
@@ -447,6 +454,7 @@ func rating(given fields) (condition, error) {
 	if value.Min < 1 || value.Min > 5 {
 		return nil, wrongValue("rating")
 	}
+	parser.mine = true
 	return func(_ context.Context, search *search) (string, error) {
 		stars := fmt.Sprintf(" >= %d", value.Min)
 		// Photos that this person has not rated have the stars of their file.

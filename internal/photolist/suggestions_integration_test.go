@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -144,20 +145,19 @@ func TestSuggestions(t *testing.T) {
 		{viewer, "", "tag", "", "tag Sea 3, tag Black Sea 2, tag Łódź 1"},
 		{viewer, "", "tag", `{"camera":"Canon EOS 5D"}`, "tag Black Sea 1"},
 		{viewer, "", "", `{"tag":"` + keyword(t, pool, "Sea") + `"}`,
-			"place Pomorskie 2, tag Black Sea 2, uploader " + person + " 1, camera Canon EOS 5D 2, date 2024 2, date July 2024 2, folder FOLDER 1, album Seaside 1"},
+			"place Pomorskie 2, tag Black Sea 2, camera Canon EOS 5D 2, date 2024 2, uploader " + person + " 1, album Seaside 1, place Poland 2, date July 2024 2, tag Łódź 1"},
 	} {
 		got := suggested(t, pool, test.userID, test.text, test.kind, test.within)
 		if test.text == "" && test.kind == "" {
-			// The first one of each kind, whatever they are.
-			var gotKinds, wantKinds []string
-			for _, one := range strings.Split(got, ", ") {
-				gotKinds = append(gotKinds, strings.Fields(one)[0])
+			// The first one of each kind and then the second ones, whatever they are.
+			kinds := func(list string) (kinds []string) {
+				for one := range strings.SplitSeq(list, ", ") {
+					kinds = append(kinds, strings.Fields(one)[0])
+				}
+				return kinds
 			}
-			for _, one := range strings.Split(test.want, ", ") {
-				wantKinds = append(wantKinds, strings.Fields(one)[0])
-			}
-			if len(gotKinds) != 9 || len(wantKinds) != 8 {
-				t.Errorf("without a text: %s", got)
+			if !slices.Equal(kinds(got), kinds(test.want)) {
+				t.Errorf("without a text: %s, want the kinds of %s", got, test.want)
 			}
 			continue
 		}

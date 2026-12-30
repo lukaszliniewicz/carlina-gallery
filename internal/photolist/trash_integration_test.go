@@ -67,8 +67,10 @@ func TestTheTrashIsAListOfItsOwn(t *testing.T) {
 	if found, err := repository.Album(t.Context(), gallery.UserID, album); err != nil || found.Photos != 1 || len(found.Cover) != 1 {
 		t.Errorf("album %+v, %v", found, err)
 	}
-	if _, err := repository.Page(t.Context(), gallery.UserID, photolist.Query{Sort: "trashed", Limit: 1}); err == nil {
-		t.Error("photos outside the trash have its order")
+	for _, text := range []string{``, `{"trashed":false}`, `{"any":[{"trashed":true},{"name":"kept"}]}`} {
+		if _, err := repository.Page(t.Context(), gallery.UserID, photolist.Query{Selection: selection(t, text), Sort: "trashed", Limit: 1}); err == nil {
+			t.Errorf("%q: photos outside the trash have its order", text)
+		}
 	}
 
 	// Everybody in the library sees the trash. Only some can take a photo out.
@@ -87,6 +89,32 @@ func TestTheTrashIsAListOfItsOwn(t *testing.T) {
 	}
 	if _, err := repository.Details(t.Context(), other, late.AssetID); !errors.Is(err, photolist.ErrNotFound) {
 		t.Errorf("somebody else gets the details: %v", err)
+	}
+}
+
+// The deletion can fail, so the photo is there until the file is gone.
+func TestAPhotoIsInTheTrashUntilItIsDeletedForGood(t *testing.T) {
+	pool, gallery := openGallery(t)
+	photo := gallery.AddPhoto(t, testsupport.Original{Name: "last.jpg"})
+	gallery.SetTrashed(t, photo.AssetID, true)
+	testsupport.Change(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, statement := range []string{
+			`SET LOCAL session_replication_role = replica`, `UPDATE carlina.assets SET state = 'purge_pending'`, `UPDATE carlina.blobs SET state = 'purge_pending'`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	testsupport.Relist(t, pool, photo.AssetID)
+	trash := selection(t, `{"trashed":true}`)
+	months, err := photolist.New(pool).Months(t.Context(), gallery.UserID, trash, "trashed")
+	if err != nil || len(months.Months) != 1 || months.Months[0].Photos != 1 {
+		t.Errorf("months %+v, %v", months, err)
+	}
+	if page := walk(t, pool, gallery.UserID, photolist.Query{Selection: trash, Sort: "trashed", Limit: 5}); !slices.Equal(ids(page), []string{photo.AssetID}) {
+		t.Errorf("the trash has %+v", page)
 	}
 }
 
@@ -138,10 +166,9 @@ func TestWhatBecameOfMovedPhotos(t *testing.T) {
 	repository := photolist.New(pool)
 	other := gallery.AddMember(t, "other", "contributor")
 	sessions := map[string]testsupport.Session{gallery.UserID: gallery.SignIn(t, gallery.UserID), other: gallery.SignIn(t, other)}
-	// move writes what a finished move leaves behind. Without a failure it goes on.
-	move := func(name, userID, operation, failure string, daysAgo int) string {
+	// moved writes what a finished move leaves behind. Without a failure it goes on.
+	moved := func(photo testsupport.Photo, userID, operation, failure string, daysAgo int) string {
 		t.Helper()
-		photo := gallery.AddPhoto(t, testsupport.Original{Name: name})
 		state := map[string]string{"trash": "trash_pending", "restore": "restore_pending", "trash failed": "active", "restore failed": "trashed"}
 		now := state[operation]
 		if failure != "" {
@@ -169,6 +196,10 @@ func TestWhatBecameOfMovedPhotos(t *testing.T) {
 		})
 		testsupport.Relist(t, pool, photo.AssetID)
 		return photo.AssetID
+	}
+	move := func(name, userID, operation, failure string, daysAgo int) string {
+		t.Helper()
+		return moved(gallery.AddPhoto(t, testsupport.Original{Name: name}), userID, operation, failure, daysAgo)
 	}
 	move("on its way.jpg", gallery.UserID, "trash", "", 0)
 	move("on its way back.jpg", gallery.UserID, "restore", "", 0)
@@ -207,6 +238,12 @@ func TestWhatBecameOfMovedPhotos(t *testing.T) {
 		return err
 	})
 	expect("moved again", 2, slices.Delete(slices.Clone(all), 3, 4)...)
+	// Many newer ones of a source that is gone by now do not take the place of those.
+	for range 100 {
+		moved(gallery.AddFolderPhoto(t, testsupport.Original{Name: "gone.jpg"}), gallery.UserID, "trash", "source.refused", 0)
+	}
+	testsupport.Exec(t, pool, `UPDATE carlina.source_bindings SET state = 'revoked'`)
+	expect("a source is gone", 2, slices.Delete(slices.Clone(all), 3, 4)...)
 	testsupport.Exec(t, pool, `UPDATE carlina.library_memberships SET state = 'revoked', revoked_at = now() WHERE user_id = $1::uuid`, gallery.UserID)
 	expect("the person has left", 0)
 }

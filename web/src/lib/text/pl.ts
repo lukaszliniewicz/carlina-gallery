@@ -1004,6 +1004,7 @@ export const pl: Text = {
     name: 'Znajdź album albo nazwij nowy',
     create: (name) => `Utwórz „${name}”`,
     shared: (library) => `Widoczny dla wszystkich w bibliotece ${library}`,
+    needed: 'Z tego albumu bierze zdjęcia inny album, który widzą wszyscy, więc nie może być tylko dla Ciebie.',
     none: 'Nie ma jeszcze albumów. Wpisz nazwę, aby utworzyć pierwszy.'
   },
 

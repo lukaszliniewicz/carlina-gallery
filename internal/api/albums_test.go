@@ -87,7 +87,7 @@ func TestAlbumsAreChangedAsAsked(t *testing.T) {
 			t.Errorf("%s %s: %d %s, asked for %q", test.method, test.address, response.Code, response.Body, changes.last)
 		}
 		for err, status := range map[error]int{
-			albums.ErrNotAllowed: http.StatusForbidden, photolist.ErrNotFound: http.StatusNotFound, photolist.InputError("too long"): http.StatusBadRequest,
+			albums.ErrNotAllowed: http.StatusForbidden, albums.ErrNeeded: http.StatusConflict, photolist.ErrNotFound: http.StatusNotFound, photolist.InputError("too long"): http.StatusBadRequest,
 		} {
 			if response := send(&stubAlbums{err: err}, true); response.Code != status {
 				t.Errorf("%s %s: %v gives %d", test.method, test.address, err, response.Code)

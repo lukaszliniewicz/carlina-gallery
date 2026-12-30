@@ -3,6 +3,7 @@ package photolist
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -51,6 +52,30 @@ func (box Box) contains(search *search) string {
 		search.argument(box.South), search.argument(box.North), search.argument(box.West), operator, search.argument(box.East))
 }
 
+// wholeCells is the box with the rest of the cells that it cuts through. There are
+// so many cells in each direction.
+func (box Box) wholeCells(cells float64) Box {
+	column := func(longitude float64) float64 { return math.Floor((longitude + 180) / 360 * cells) }
+	meridian := func(column float64) float64 { return min(180, column/cells*360-180) }
+	row := func(latitude float64) float64 {
+		latitude = max(-endOfMap, min(endOfMap, latitude))
+		return math.Floor((0.5 - math.Asinh(math.Tan(latitude*math.Pi/180))/(2*math.Pi)) * cells)
+	}
+	parallel := func(row float64) float64 { return math.Atan(math.Sinh(2*math.Pi*(0.5-row/cells))) * 180 / math.Pi }
+
+	whole := Box{West: meridian(column(box.West)), East: meridian(column(box.East) + 1), North: 90, South: -90}
+	if first := row(box.North); first > row(90) {
+		whole.North = parallel(first)
+	}
+	if last := row(box.South); last < row(-90) {
+		whole.South = parallel(last + 1)
+	}
+	if box.West > box.East && whole.West <= whole.East { // it goes round the whole world
+		whole.West, whole.East = -180, 180
+	}
+	return whole
+}
+
 type Map struct {
 	// Photos counts all in the box, also those that are in no group.
 	Photos int     `json:"photos"`
@@ -76,11 +101,14 @@ const (
 	// A cell has 80 pixels of a world that has 512 pixels and doubles with each zoom,
 	// as in the map of the pages.
 	cellsOfWorld = 512.0 / 80
+	// Web Mercator ends at this latitude, where the world is a square.
+	endOfMap = 85.05
 )
 
 // Map puts the photos in a box into groups, the largest first. The groups are fixed
-// cells of the world, so they stay the same while somebody moves the map. Whoever
-// only gets rounded positions gets groups of those.
+// cells of the world, and one at the edge of the box also has its photos outside, so
+// they stay the same while somebody moves the map. Whoever only gets rounded
+// positions gets groups of those.
 func (repository *Repository) Map(ctx context.Context, userID string, selection Selection, box Box, zoom int) (Map, error) {
 	if zoom < 0 || zoom > maximumZoom {
 		return Map{}, InputError(fmt.Sprintf("the zoom has to be from 0 to %d", maximumZoom))
@@ -91,21 +119,23 @@ func (repository *Repository) Map(ctx context.Context, userID string, selection 
 		if err != nil {
 			return err
 		}
-		inside, viewer, cells := box.contains(search), search.argument(userID), search.argument(cellsOfWorld*float64(int(1)<<zoom))
+		inWorld := cellsOfWorld * float64(int(1)<<zoom)
+		inside, near := box.contains(search), box.wholeCells(inWorld).contains(search)
+		viewer, cells, end := search.argument(userID), search.argument(inWorld), fmt.Sprint(endOfMap)
 		rows, _ := search.query(ctx, `
 			WITH located AS MATERIALIZED (
-				SELECT photo.asset_id, photo.taken_at, ST_X(shown.point) AS x, ST_Y(shown.point) AS y
+				SELECT photo.asset_id, photo.taken_at, ST_X(shown.point) AS x, ST_Y(shown.point) AS y, `+inside+` AS inside
 				FROM carlina.listed_photos AS photo
 				JOIN carlina.asset_locations AS location ON location.revision_id = photo.revision_id
 				JOIN carlina.library_memberships AS membership ON membership.library_id = location.library_id AND membership.user_id = `+viewer+`::uuid
 				CROSS JOIN LATERAL (SELECT `+shownPointSQL+` AS point) AS shown
-				WHERE `+search.where+` AND `+notHiddenSQL+` AND `+inside+`
+				WHERE `+search.where+` AND `+notHiddenSQL+` AND `+near+`
 			)
-			SELECT sum(count(*)) OVER ()::integer, count(*)::integer, avg(y), avg(x), min(x), min(y), max(x), max(y),
+			SELECT sum(count(*) FILTER (WHERE inside)) OVER ()::integer, count(*)::integer, avg(y), avg(x), min(x), min(y), max(x), max(y),
 				(array_agg(asset_id::text ORDER BY taken_at DESC, asset_id))[1]
 			FROM located
-			-- Web Mercator ends at 85.05 degrees, where the world is a square.
-			GROUP BY floor((x + 180) / 360 * `+cells+`), floor((0.5 - asinh(tan(radians(greatest(-85.05, least(85.05, y))))) / (2 * pi())) * `+cells+`)
+			GROUP BY floor((x + 180) / 360 * `+cells+`), floor((0.5 - asinh(tan(radians(greatest(-`+end+`, least(`+end+`, y))))) / (2 * pi())) * `+cells+`)
+			HAVING bool_or(inside)
 			ORDER BY count(*) DESC, min(x), min(y) LIMIT `+strconv.Itoa(maximumGroups))
 		var newest []string
 		var group Group

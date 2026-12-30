@@ -112,11 +112,11 @@ func parse(name string, given map[string]json.RawMessage) (kind, error) {
 		}
 		return nil, wrong
 	}
-	if len(given) > 1+len(extra) {
-		return nil, wrong
-	}
-	for name, value := range given {
-		if target := extra[name]; target != nil && strict(value, target) != nil {
+	for field, value := range given {
+		if field == name {
+			continue
+		}
+		if target, belongs := extra[field]; !belongs || strict(value, target) != nil {
 			return nil, wrong
 		}
 	}
@@ -229,7 +229,9 @@ func (placing *location) UnmarshalJSON(text []byte) error {
 	}
 	switch {
 	case given.Place != nil && given.Latitude == nil && given.Longitude == nil && !given.None:
-		placing.place = *given.Place
+		if placing.place = *given.Place; placing.place == 0 {
+			return errNoTown
+		}
 	case given.None && given.Place == nil && given.Latitude == nil && given.Longitude == nil:
 		placing.none = true
 	case given.Latitude != nil && given.Longitude != nil && given.Place == nil && !given.None:

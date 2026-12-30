@@ -465,7 +465,7 @@ func TestASmartAlbumFindsItsPhotos(t *testing.T) {
 		}
 	}
 	name, private := "The year", true
-	if err := repository.Change(t.Context(), person(t, pool, gallery.UserID), id, albums.Change{Name: &name, Order: &day, Private: &private}); err != nil {
+	if err := repository.Change(t.Context(), person(t, pool, gallery.UserID), inner, albums.Change{Name: &name, Order: &day, Private: &private}); err != nil {
 		t.Error(err)
 	}
 
@@ -503,6 +503,7 @@ func TestWhatASmartAlbumCannotBeMadeOf(t *testing.T) {
 	for selection, privately := range map[string]bool{
 		`{"favourite":"mine"}`:                   true,
 		`{"not":{"any":[{"favourite":"mine"}]}}`: true,
+		`{"rating":{"min":3}}`:                   true,
 		`{"album":"` + private + `"}`:            true,
 		`{"album":"` + theirs + `"}`:             false,
 		`{"album":"` + gallery.LibraryID + `"}`:  false,
@@ -527,6 +528,25 @@ func TestWhatASmartAlbumCannotBeMadeOf(t *testing.T) {
 				t.Errorf("%s is shared: %v", selection, err)
 			}
 		}
+	}
+
+	// Others would lose the photos of an album that they see.
+	sea := create(t, pool, gallery.UserID, albums.New{Name: "Sea", Library: gallery.LibraryID}, photo)
+	own := smart("Mine", gallery.LibraryID, `{"album":"`+sea+`"}`)
+	own.Private = true
+	create(t, pool, gallery.UserID, own)
+	hide := func(private bool) error {
+		return repository.Change(t.Context(), person(t, pool, gallery.UserID), sea, albums.Change{Private: &private})
+	}
+	if err := errors.Join(hide(true), hide(false)); err != nil {
+		t.Errorf("an album that only a private one is made from: %v", err)
+	}
+	made := create(t, pool, gallery.UserID, smart("Not the sea", gallery.LibraryID, `{"not":{"album":"`+strings.ToUpper(sea)+`"}}`))
+	if err := hide(true); !errors.Is(err, albums.ErrNeeded) || albumOf(t, pool, gallery.UserID, sea).Private {
+		t.Errorf("an album that one for the library is made from: %v", err)
+	}
+	if err := errors.Join(repository.Delete(t.Context(), person(t, pool, gallery.UserID), made), hide(true)); err != nil {
+		t.Errorf("after that one is gone: %v", err)
 	}
 
 	// Albums of albums that would never come to an end.

@@ -3,10 +3,13 @@
 package photochanges_test
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
@@ -69,6 +72,19 @@ func TestTheTrashAndTheWayBack(t *testing.T) {
 		t.Errorf("busy: %+v", busy)
 	}
 	is("trash_pending")
+
+	// Whoever wants a photo back while it is being deleted for good is told that it is gone.
+	f.SetTrashed(t, kept, true)
+	testsupport.Change(t, f.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`)
+		if err == nil {
+			_, err = tx.Exec(ctx, `UPDATE carlina.assets SET state = 'purge_pending' WHERE asset_id = $1::uuid`, kept)
+		}
+		return err
+	})
+	if late := f.apply(f.owner, `{"restore":true}`, kept); !slices.Equal(late.Refused, []photochanges.Refusal{{ID: kept, Reason: photochanges.Gone}}) {
+		t.Errorf("being deleted for good: %+v", late)
+	}
 }
 
 // An administrator can let the gallery change a folder. Then its photos are like those

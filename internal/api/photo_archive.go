@@ -146,7 +146,7 @@ func registerPhotoArchiveRoutes(mux *routes, dependencies Dependencies) {
 func sendArchive(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, session identity.Session, photos []photolist.Original) error {
 	receiver := &patientWriter{writer: writer, controller: http.NewResponseController(writer)}
 	archive := zip.NewWriter(receiver)
-	names := archiveNames{missingName: true}
+	names, buffer := archiveNames{missingName: 1}, make([]byte, transferChunkBytes)
 	var missing, withheld []string
 	for _, photo := range photos {
 		current, err := resolveOptionalSession(request, dependencies)
@@ -180,7 +180,7 @@ func sendArchive(writer http.ResponseWriter, request *http.Request, dependencies
 			original.Reader.Close() //nolint:errcheck
 			return err
 		}
-		sent, err := io.CopyBuffer(entry, onlyReader{original.Reader}, make([]byte, transferChunkBytes))
+		sent, err := io.CopyBuffer(entry, onlyReader{original.Reader}, buffer)
 		original.Reader.Close() //nolint:errcheck
 		if receiver.err != nil {
 			return receiver.err
@@ -233,8 +233,9 @@ func (receiver *patientWriter) Write(piece []byte) (int, error) {
 type onlyReader struct{ io.Reader }
 
 // archiveNames are the names in an archive, in lower case, because many systems
-// take a.jpg and A.JPG for the same file.
-type archiveNames map[string]bool
+// take a.jpg and A.JPG for the same file. Each has the last number that was added
+// to it for another file of that name.
+type archiveNames map[string]int
 
 func (names archiveNames) next(name string) string {
 	name = strings.Map(func(letter rune) rune {
@@ -246,11 +247,11 @@ func (names archiveNames) next(name string) string {
 	if strings.Trim(name, ". ") == "" {
 		name = "photo"
 	}
-	ending := path.Ext(name)
-	unique := name
-	for number := 2; names[strings.ToLower(unique)]; number++ {
-		unique = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ending), number, ending)
+	ending, wanted, unique := path.Ext(name), strings.ToLower(name), name
+	for names[strings.ToLower(unique)] > 0 {
+		names[wanted]++
+		unique = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ending), names[wanted], ending)
 	}
-	names[strings.ToLower(unique)] = true
+	names[strings.ToLower(unique)] = 1
 	return unique
 }

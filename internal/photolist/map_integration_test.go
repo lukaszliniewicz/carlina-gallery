@@ -97,7 +97,7 @@ func TestTheGroupsStayWhileTheMapMoves(t *testing.T) {
 		math.Abs(hel.Latitude-54.605) > 1e-9 || math.Abs(hel.Longitude-18.805) > 1e-9 {
 		t.Errorf("Hel is %+v", hel)
 	}
-	for _, box := range []string{"18.7,54,19,55", "18.80,54.60,18.81,54.61", "10,-90,18.9,90"} {
+	for _, box := range []string{"18.7,54,19,55", "18.80,54.60,18.81,54.61", "10,-90,18.9,90", "18.805,54,19,55", "18,54.605,19,55", "18.805,54.605,18.9,54.7"} {
 		if moved := mapOf(t, pool, gallery.UserID, "", box, 9); !slices.ContainsFunc(moved.Groups, func(group photolist.Group) bool { return reflect.DeepEqual(group, hel) }) {
 			t.Errorf("in %s Hel is %+v", box, moved)
 		}
@@ -114,6 +114,11 @@ func TestTheGroupsStayWhileTheMapMoves(t *testing.T) {
 		if found := mapOf(t, pool, gallery.UserID, test.within, test.box, 5); found.Photos != test.photos {
 			t.Errorf("%s %s: %+v", test.box, test.within, found)
 		}
+	}
+	// Round the world and nearly back, through one group at both ends.
+	round := mapOf(t, pool, gallery.UserID, "", "18.805,-90,18.79,90", 0)
+	if whole := mapOf(t, pool, gallery.UserID, "", "", 0); round.Photos != 5 || !reflect.DeepEqual(round.Groups, whole.Groups) {
+		t.Errorf("round the world %+v, want the groups of %+v", round, whole)
 	}
 	for _, box := range []string{"1,2,3", "1,2,3,4,5", "a,2,3,4", "NaN,2,3,4", "-181,2,3,4", "1,4,3,2", "1,2,3,91", " "} {
 		if _, err := photolist.ParseBox(box); err == nil {
