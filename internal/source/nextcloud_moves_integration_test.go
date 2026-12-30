@@ -825,13 +825,12 @@ func TestWhoMayChangeFilesInNextcloud(t *testing.T) {
 		_, err = g.sources.TrashFolder(t.Context(), session, folder, source.Confirmed{}, "test")
 		g.wantReason(name+" deletes a folder", err, folders)
 		result, err := g.changePhotos(t.Context(), session, `{"rename":{"name":"new"}}`, photo)
-		if got := ""; err != nil || len(result.Refused) > 0 {
-			if len(result.Refused) > 0 {
-				got = result.Refused[0].Reason
-			}
-			if err != nil || got != renames {
-				t.Errorf("%s renames a photo: %q, %v, want %q", name, got, err, renames)
-			}
+		got := ""
+		if len(result.Refused) > 0 {
+			got = result.Refused[0].Reason
+		}
+		if err != nil || got != renames {
+			t.Errorf("%s renames a photo: %q, %v, want %q", name, got, err, renames)
 		}
 		if _, err := g.changePhotos(t.Context(), session, to(target), photo); (err == nil) != (photos == "") {
 			t.Errorf("%s moves a photo: %v", name, err)
