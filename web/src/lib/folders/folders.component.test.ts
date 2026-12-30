@@ -1,6 +1,6 @@
 import { cleanup, render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
 import { session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos, summary } from '../../test/photos';
@@ -83,6 +83,24 @@ describe('folders', () => {
     expect((await screen.findByRole('navigation', { name: 'Folders above' })).textContent!.replace(/\s+/g, ' ').trim()).toBe('Photos/2024/Hel');
     await vi.waitFor(() => expect(server.calls('GET /api/v1/photos/months')[0]?.query.get('selection')).toBe('{"folder":"d"}'));
     expect(questionIn('?folder=d')).toEqual({ selection: { folder: 'd', subfolders: true } });
+  });
+
+  it('take photos also if the gallery could not say so at first', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    session.config = { ...session.config!, browser_upload_enabled: true };
+    const server = fakeServer({
+      'GET /api/v1/uploads/destinations': status(503), 'GET /api/v1/folders': status(503),
+      'GET /api/v1/folders/a': { id: 'a', name: 'Photos', path: [], folders: [{ id: 'd', name: 'Hel', photos: 1 }], photos: 0 }
+    });
+    render(FolderPage, { id: 'a' });
+    expect(await screen.findByRole('link', { name: /^Hel/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Upload/ })).toBeNull();
+    server.on('GET /api/v1/uploads/destinations', { destinations: [{ library: source.library, folder: 'a', name: 'Photos' }], limits: { max_bytes: 1, max_concurrency: 1 } });
+    server.on('GET /api/v1/folders', { folders: [source, { ...source, id: 'b' }] });
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(await screen.findByRole('button', { name: /Upload/ })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'All folders' })).toBeTruthy();
   });
 
   describe('that are left out', () => {
