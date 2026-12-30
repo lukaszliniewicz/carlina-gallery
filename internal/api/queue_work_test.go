@@ -159,6 +159,31 @@ func (gallery *halfGallery) OpenPreview(ctx context.Context, userID, id string, 
 	return gallery.wholeGallery.OpenPreview(ctx, userID, id, jxl)
 }
 
+// stuckQueue takes no photo back.
+type stuckQueue struct{ stubQueue }
+
+func (*stuckQueue) GiveBack(context.Context, queue.Worker, string, int, ...int) error {
+	return errors.New("the database is busy")
+}
+
+func TestAProgramGetsTheOtherPhotosInAnyCase(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		pictures []string
+		shown    int
+	}{
+		"one without a picture": {[]string{"m", "broken", "m"}, 2},
+		"none with a picture":   {[]string{"broken"}, 0},
+	} {
+		dependencies := mcpDependencies(identity.ScopeDescribe)
+		dependencies.Queue, dependencies.Gallery, dependencies.Now = &stuckQueue{stubQueue{batches: []queue.Batch{batchOf("Look.", test.pictures...)}}}, &halfGallery{}, time.Now
+		text, pictures, failed := use(t, connect(t, New(dependencies), authTestKey), "next_photos", map[string]any{"model": "flash"})
+		if failed != (test.shown == 0) || len(pictures) != test.shown {
+			t.Errorf("%s: %d pictures, failed %t: %s", name, len(pictures), failed, text)
+		}
+	}
+}
+
 func TestNobodyGetsAPhotoWithoutItsPicture(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
