@@ -75,6 +75,10 @@ export type Summary = { photos: number; bytes: number; tags: Common[]; albums: C
 export const summaryOf = (which: Which | { selection: Selection }, signal?: AbortSignal) =>
   ask<Summary>('/api/v1/photos/summary', { method: 'POST', body: which, signal });
 
+/** Those of the photos that are in a selection. */
+export const within = async (photos: string[], selection: Selection) =>
+  (await ask<{ photos: string[] }>('/api/v1/photos/within', { method: 'POST', body: { photos, selection } })).photos;
+
 /** The address of a ZIP file with the originals. It works once. */
 export const archive = (which: Which) =>
   ask<{ address?: string; photos: number; unavailable?: number; place_withheld?: number }>('/api/v1/photos/archive', { method: 'POST', body: which });

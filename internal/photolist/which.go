@@ -242,6 +242,34 @@ func (repository *Repository) Summary(ctx context.Context, userID string, which 
 	return summary, err
 }
 
+// Within returns those of the named photos that are in the selection and that the
+// person sees.
+func (repository *Repository) Within(ctx context.Context, userID string, which Which) ([]string, error) {
+	named, err := Which{Photos: which.Photos}.ids()
+	if err != nil {
+		return nil, err
+	}
+	selection, err := ParseSelection(string(which.Selection))
+	if err != nil {
+		return nil, err
+	}
+	var within []string
+	err = repository.read(ctx, func(transaction pgx.Tx) error {
+		search, err := newSearch(ctx, transaction, repository.Model, userID, selection)
+		if err != nil {
+			return err
+		}
+		rows, _ := search.query(ctx, `
+			SELECT photo.asset_id::text FROM carlina.listed_photos AS photo
+			WHERE photo.asset_id = ANY(`+search.argument(named)+`::uuid[]) AND `+search.where)
+		if within, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return fmt.Errorf("find photos in a selection: %w", err)
+		}
+		return nil
+	})
+	return within, err
+}
+
 // Libraries returns those of the photos that the person sees, with the role of the
 // person in each.
 func (repository *Repository) Libraries(ctx context.Context, userID string, ids []string) (map[string]string, error) {

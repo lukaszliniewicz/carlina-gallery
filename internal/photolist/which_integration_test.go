@@ -80,6 +80,27 @@ func TestASummaryIsWhatThePhotosHaveInCommon(t *testing.T) {
 			t.Errorf("%+v: %s, want %s", test.which, got, test.want)
 		}
 	}
+	for _, test := range []struct {
+		userID string
+		photos []string
+		within string
+		want   []string
+	}{
+		{gallery.UserID, append([]string{foreign, trashed}, ids...), "", ids},
+		{gallery.UserID, ids[1:], `{"any":[{"tag":"` + dog + `"},{"name":"2"}]}`, ids[2:3]},
+		{gallery.UserID, append(many[:9_999:9_999], ids[0]), `{"trashed":true}`, []string{trashed}},
+		{other.UserID, ids, `{"all":[]}`, []string{}},
+	} {
+		got, err := repository.Within(t.Context(), test.userID, photolist.Which{Photos: test.photos, Selection: json.RawMessage(test.within)})
+		if slices.Sort(got); err != nil || !slices.Equal(got, slices.Sorted(slices.Values(test.want))) {
+			t.Errorf("%d photos within %s: %v, %v, want %v", len(test.photos), test.within, got, err, test.want)
+		}
+	}
+	for _, which := range []photolist.Which{{}, {Photos: []string{"a"}}, {Photos: ids, Selection: json.RawMessage(`{"colour":"red"}`)}} {
+		if _, err := repository.Within(t.Context(), gallery.UserID, which); err == nil {
+			t.Errorf("%d photos within %s are accepted", len(which.Photos), which.Selection)
+		}
+	}
 	for _, which := range []photolist.Which{
 		{}, {Photos: []string{"a"}}, {Selection: json.RawMessage(`{"all":[]}`)}, selected(`{"colour":"red"}`, 1), {Photos: ids, Selection: json.RawMessage(`{"all":[]}`)},
 		{Photos: make([]string, 10_001)},
