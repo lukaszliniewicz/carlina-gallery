@@ -48,15 +48,15 @@ func putLocal(t *testing.T, g *gallery, name, content string, age int, fraction 
 	}
 }
 
-func changeOverCall(t *testing.T, g *gallery, onlyLook bool) (source.ChangeOverLook, source.Binding, error) {
+func changeOverCall(t *testing.T, g *gallery) (source.ChangeOverLook, source.Binding, error) {
 	t.Helper()
 	return g.sources.ChangeOver(t.Context(), g.session, g.nextcloud,
-		source.ChangeOverInput{RootID: "photos", Path: "/", OnlyLook: onlyLook}, "change-over")
+		source.ChangeOverInput{RootID: "photos", Path: "/"}, "change-over")
 }
 
 func mustChangeOver(t *testing.T, g *gallery) source.Binding {
 	t.Helper()
-	look, binding, err := changeOverCall(t, g, false)
+	look, binding, err := changeOverCall(t, g)
 	if err != nil {
 		t.Fatalf("change over: %v (look %+v)", err, look)
 	}
@@ -135,18 +135,18 @@ func TestChangeOverKeepsPhotosAndTheirDetails(t *testing.T) {
 		t.Fatal("the test has no previews before the change-over")
 	}
 
-	look, binding, err := changeOverCall(t, g, true)
+	look, binding, err := setDiskCopy(t, g, g.session, "photos", "/", true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if look != (source.ChangeOverLook{LookedAt: 2, Same: 2}) {
-		t.Fatalf("only_look = %+v", look)
+		t.Fatalf("the comparison = %+v", look)
 	}
 	if got := binding.Kind; got != "" {
-		t.Fatalf("only_look returned a binding of kind %q", got)
+		t.Fatalf("the comparison returned a binding of kind %q", got)
 	}
 	if count := number(t, g, `SELECT count(*) FROM carlina.source_bindings WHERE kind = 'nextcloud_dav' AND state = 'active'`); count != 1 {
-		t.Fatal("only_look changed the source")
+		t.Fatal("the comparison changed the source")
 	}
 
 	binding = mustChangeOver(t, g)
@@ -154,7 +154,7 @@ func TestChangeOverKeepsPhotosAndTheirDetails(t *testing.T) {
 		binding.RootPath != "/" || binding.ID != g.nextcloud {
 		t.Fatalf("binding after change-over = %+v", binding)
 	}
-	if look, binding, err = changeOverCall(t, g, false); !errors.Is(err, source.ErrConflict) || binding.ID != "" || look.LookedAt != 0 {
+	if look, binding, err = changeOverCall(t, g); !errors.Is(err, source.ErrConflict) || binding.ID != "" || look.LookedAt != 0 {
 		t.Fatalf("a second change-over = %+v, %+v, %v", look, binding, err)
 	}
 	g.cloud.Requests()
@@ -234,7 +234,7 @@ func TestChangeOverOneFileDiffersAndOneIsMissing(t *testing.T) {
 		t.Fatalf("photos before = %v", before)
 	}
 
-	look, _, err := changeOverCall(t, g, false)
+	look, _, err := changeOverCall(t, g)
 	if err == nil || !errors.Is(err, source.ErrNotTheSame) {
 		t.Fatalf("change-over with a missing and a different file = %+v, %v", look, err)
 	}
@@ -277,7 +277,7 @@ func TestChangeOverOneFileDiffersAndOneIsMissing(t *testing.T) {
 		t.Fatalf("photos before = %d", len(before2))
 	}
 	importsBefore := number(t, g2, `SELECT count(*) FROM carlina.source_materializations`)
-	look2, _, err := changeOverCall(t, g2, false)
+	look2, _, err := changeOverCall(t, g2)
 	if err != nil {
 		t.Fatalf("two differences in 200 files: %+v, %v", look2, err)
 	}
@@ -322,14 +322,14 @@ func TestChangeOverRefusesFoldersThatAreNotTheSame(t *testing.T) {
 	g.save(t, "cloud:a.jpg", "a", 0)
 	putLocal(t, g, "other.jpg", "a", 0, 0)
 	g.work(t)
-	look, _, err := changeOverCall(t, g, false)
+	look, _, err := changeOverCall(t, g)
 	if !errors.Is(err, source.ErrNotTheSame) || look.Missing != 1 || look.LookedAt != 1 {
 		t.Fatalf("wrong folder = %+v, %v", look, err)
 	}
-	// only_look still says what it found.
-	look, binding, err := changeOverCall(t, g, true)
+	// Comparing without changing anything still says what it found.
+	look, binding, err := setDiskCopy(t, g, g.session, "photos", "/", true)
 	if err != nil || look.LookedAt != 1 || look.Missing != 1 || binding.ID != "" {
-		t.Fatalf("only_look on a wrong folder = %+v, %+v, %v", look, binding, err)
+		t.Fatalf("the comparison on a wrong folder = %+v, %+v, %v", look, binding, err)
 	}
 	// Something that is not a readable file counts as missing.
 	g2 := newGallery(t)
@@ -341,14 +341,14 @@ func TestChangeOverRefusesFoldersThatAreNotTheSame(t *testing.T) {
 		t.Fatal(err)
 	}
 	g2.work(t)
-	look, _, err = changeOverCall(t, g2, true)
+	look, _, err = setDiskCopy(t, g2, g2.session, "photos", "/", true)
 	if err != nil || look.LookedAt != 2 || look.Missing != 1 || look.Different != 0 || look.Same != 1 {
 		t.Fatalf("unreadable file = %+v, %v", look, err)
 	}
 	// An empty source cannot be compared.
 	g3 := newGallery(t)
 	readyForChangeOver(t, g3)
-	if _, _, err := changeOverCall(t, g3, false); !errors.Is(err, source.ErrNothingToCompare) {
+	if _, _, err := changeOverCall(t, g3); !errors.Is(err, source.ErrNothingToCompare) {
 		t.Fatalf("empty source = %v", err)
 	}
 }
@@ -388,7 +388,7 @@ func TestChangeOverNeedsAdministratorOwnerAndOwnAccount(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := changeOverCall(t, g, false); !errors.Is(err, source.ErrForbidden) {
+	if _, _, err := changeOverCall(t, g); !errors.Is(err, source.ErrForbidden) {
 		t.Fatalf("somebody else's Nextcloud = %v", err)
 	}
 	if count := number(t, g, `SELECT count(*) FROM carlina.source_bindings WHERE kind = 'nextcloud_dav' AND state = 'active'`); count != 1 {
@@ -414,19 +414,19 @@ func TestChangeOverRefusesOpenWorkAndTrashWithRestorableFiles(t *testing.T) {
 		RETURNING move_id::text`, g.nextcloud, g.session.User.ID, g.session.ID).Scan(&moveID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := changeOverCall(t, g, false); !errors.Is(err, source.ErrStillBusy) {
+	if _, _, err := changeOverCall(t, g); !errors.Is(err, source.ErrStillBusy) {
 		t.Fatalf("open move = %v", err)
 	}
 	g.exec(t, `DELETE FROM carlina.file_moves WHERE move_id = $1::uuid`, moveID)
 	// A file still in the Nextcloud trash.
 	g.setTrashed(t, fileID, true)
-	if _, _, err := changeOverCall(t, g, false); !errors.Is(err, source.ErrTrashNotEmpty) {
+	if _, _, err := changeOverCall(t, g); !errors.Is(err, source.ErrTrashNotEmpty) {
 		t.Fatalf("trash with a file = %v", err)
 	}
 	g.setTrashed(t, fileID, false)
 	// A folder in the trash.
 	g.exec(t, `UPDATE carlina.source_folders SET in_trash = TRUE WHERE source_binding_id = $1::uuid AND parent_id IS NULL`, g.nextcloud)
-	if _, _, err := changeOverCall(t, g, false); !errors.Is(err, source.ErrTrashNotEmpty) {
+	if _, _, err := changeOverCall(t, g); !errors.Is(err, source.ErrTrashNotEmpty) {
 		t.Fatalf("folder in the trash = %v", err)
 	}
 	if count := number(t, g, `SELECT count(*) FROM carlina.source_bindings WHERE kind = 'nextcloud_dav' AND state = 'active'`); count != 1 {
@@ -458,12 +458,12 @@ func TestChangeOverUnusableNames(t *testing.T) {
 		g.nextcloud, g.library)
 	g.work(t)
 	// The compare sample does not include missing or trashed files.
-	look, _, err := changeOverCall(t, g, true)
+	look, _, err := setDiskCopy(t, g, g.session, "photos", "/", true)
 	if err != nil || look.LookedAt != 2 || look.Same != 2 {
-		t.Fatalf("only_look = %+v, %v", look, err)
+		t.Fatalf("the comparison = %+v, %v", look, err)
 	}
 	var unusable *source.UnusableNamesError
-	if _, _, err := changeOverCall(t, g, false); !errors.As(err, &unusable) || unusable.Files != 1 {
+	if _, _, err := changeOverCall(t, g); !errors.As(err, &unusable) || unusable.Files != 1 {
 		t.Fatalf("unusable names = %v, want one file", err)
 	}
 	if count := number(t, g, `SELECT count(*) FROM carlina.source_bindings WHERE kind = 'nextcloud_dav' AND state = 'active'`); count != 1 {
@@ -543,7 +543,7 @@ func TestChangeOverOldScanWritesNothing(t *testing.T) {
 	var before string
 	var changeErr error
 	g.duringScan(g.nextcloud, 3, func() {
-		look, _, err := changeOverCall(t, g.gallery, false)
+		look, _, err := changeOverCall(t, g.gallery)
 		if err != nil {
 			changeErr = fmt.Errorf("change over: %w (look %+v)", err, look)
 			return

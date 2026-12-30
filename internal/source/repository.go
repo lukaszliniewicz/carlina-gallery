@@ -97,11 +97,41 @@ func (repository *Repository) listBindings(ctx context.Context, session identity
 		if err := addNextcloudFolders(ctx, transaction, session.User.ID, bindings); err != nil {
 			return nil, err
 		}
+		if err := addDiskCopies(ctx, transaction, session.User.ID, bindings); err != nil {
+			return nil, err
+		}
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit source binding listing: %w", err)
 	}
 	return bindings, nil
+}
+
+// addDiskCopies says which Nextcloud sources read their files from a folder on
+// this server too. Only somebody who may change that sees it.
+func addDiskCopies(ctx context.Context, transaction pgx.Tx, userID string, bindings []Binding) error {
+	rows, _ := transaction.Query(ctx, `
+		SELECT binding.source_binding_id::text, binding.disk_root_reference, binding.disk_path
+		FROM carlina.source_bindings AS binding
+		JOIN carlina.library_memberships AS member
+		  ON member.library_id = binding.library_id AND member.user_id = $1::uuid
+		JOIN carlina.users AS person ON person.user_id = member.user_id
+		WHERE binding.kind = 'nextcloud_dav' AND binding.state = 'active'
+		  AND binding.disk_root_reference IS NOT NULL AND binding.disk_path IS NOT NULL
+		  AND member.state = 'active' AND member.role IN ($2, $3) AND person.system_role = $4
+		ORDER BY binding.source_binding_id`, userID, identity.MembershipRoleOwner, identity.MembershipRoleManager,
+		identity.SystemRoleAdmin)
+	var sourceID, rootID, path string
+	if _, err := pgx.ForEachRow(rows, []any{&sourceID, &rootID, &path}, func() error {
+		if index := slices.IndexFunc(bindings, func(binding Binding) bool { return binding.ID == sourceID }); index >= 0 {
+			// ListBindings replaces the root reference with its configured label.
+			bindings[index].DiskCopy = &DiskCopy{RootLabel: rootID, Path: path}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("look for disk copies of sources: %w", err)
+	}
+	return nil
 }
 
 // addNextcloudFolders says which Nextcloud folder shows the same files as a folder

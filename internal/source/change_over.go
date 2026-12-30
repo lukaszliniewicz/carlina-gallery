@@ -81,6 +81,14 @@ func usableLocalObjectPath(place string) bool {
 func (repository *Repository) preauthorizeChangeOver(ctx context.Context, session identity.Session,
 	bindingID string,
 ) (changeOverAuthority, error) {
+	return repository.preauthorizeNextcloudFolder(ctx, session, bindingID, true)
+}
+
+// preauthorizeNextcloudFolder checks an administrator who looks after a Nextcloud
+// source. Only a change-over needs the Nextcloud account to be their own.
+func (repository *Repository) preauthorizeNextcloudFolder(ctx context.Context, session identity.Session,
+	bindingID string, ownAccount bool,
+) (changeOverAuthority, error) {
 	var authority changeOverAuthority
 	if !uuidPattern.MatchString(bindingID) {
 		return authority, ErrInvalidInput
@@ -113,7 +121,7 @@ func (repository *Repository) preauthorizeChangeOver(ctx context.Context, sessio
 		return changeOverAuthority{}, ErrNotFound
 	}
 	if kind != "nextcloud_dav" {
-		return changeOverAuthority{}, fmt.Errorf("%w: only a folder in Nextcloud can be changed over", ErrConflict)
+		return changeOverAuthority{}, fmt.Errorf("%w: only a source in Nextcloud can do this", ErrConflict)
 	}
 	var systemRole, membershipRole string
 	err = tx.QueryRow(ctx, `
@@ -157,15 +165,79 @@ func (repository *Repository) preauthorizeChangeOver(ctx context.Context, sessio
 	if grantState != "active" || changedOver != nil {
 		return changeOverAuthority{}, ErrConflict
 	}
-	if authority.CreatedBy != session.User.ID || connectorOwner != session.User.ID ||
-		provider != "nextcloud" || connectorState == "revoked" {
+	if provider != "nextcloud" || connectorState == "revoked" ||
+		(ownAccount && (authority.CreatedBy != session.User.ID || connectorOwner != session.User.ID)) {
 		return changeOverAuthority{}, ErrForbidden
 	}
 	return authority, nil
 }
 
-func (coordinator *Coordinator) compareChangeOver(ctx context.Context, authority changeOverAuthority,
-	rootID, newRoot string, folder *localFolder,
+// normalizeChosenFolder checks the name of a configured root and the folder
+// below it before anyone opens anything on the disk.
+func normalizeChosenFolder(rootID, inputPath string) (string, string, error) {
+	rootID = strings.TrimSpace(rootID)
+	if !localRootIDPattern.MatchString(rootID) {
+		return "", "", ErrInvalidInput
+	}
+	canonical, err := NormalizeLocalSourcePath(inputPath)
+	if err != nil || canonical != inputPath {
+		return "", "", ErrInvalidInput
+	}
+	return rootID, canonical, nil
+}
+
+type chosenFolder struct {
+	root     LocalRoot
+	folder   *localFolder
+	identity string
+}
+
+func (chosen *chosenFolder) Close() {
+	if chosen.folder != nil {
+		chosen.folder.Close()
+	}
+}
+
+func (coordinator *Coordinator) openChosenFolder(rootID, canonical string) (chosenFolder, error) {
+	if coordinator.localRoots == nil {
+		return chosenFolder{}, ErrNotFound
+	}
+	root, ok := coordinator.localRoots.Root(rootID)
+	if !ok || root.ID != rootID {
+		return chosenFolder{}, ErrNotFound
+	}
+	folder, err := coordinator.localRoots.openFolder(rootID, canonical)
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrLocalUnsafe) || errors.Is(err, ErrLocalPath) {
+		return chosenFolder{}, ErrNotFound
+	}
+	if err != nil {
+		return chosenFolder{}, fmt.Errorf("open the chosen folder: %w", err)
+	}
+	return chosenFolder{root: root, folder: folder, identity: folder.identity}, nil
+}
+
+// verifyChosenFolder makes sure the folder is still the same one after a
+// comparison, before anything is saved.
+func (coordinator *Coordinator) verifyChosenFolder(rootID, canonical, identity string) error {
+	again, err := coordinator.openChosenFolder(rootID, canonical)
+	if err != nil {
+		return ErrNotFound
+	}
+	defer again.Close()
+	if again.identity != identity {
+		return ErrConflict
+	}
+	return nil
+}
+
+// foldersDifferTooMuch refuses a folder in which more than one in a hundred
+// files are missing or different.
+func foldersDifferTooMuch(look ChangeOverLook) bool {
+	return (look.Missing+look.Different)*100 > look.LookedAt
+}
+
+func (coordinator *Coordinator) compareSourceFolder(ctx context.Context, bindingID, oldRoot, newRoot string,
+	folder *localFolder,
 ) (ChangeOverLook, error) {
 	var look ChangeOverLook
 	if coordinator.localRoots == nil || folder == nil {
@@ -183,7 +255,7 @@ func (coordinator *Coordinator) compareChangeOver(ctx context.Context, authority
 		FROM files
 		WHERE total <= $2 OR number = 0 OR (number * $2 / total) <> ((number - 1) * $2 / total)
 		ORDER BY number
-		LIMIT $2`, authority.BindingID, changeOverSampleLimit)
+		LIMIT $2`, bindingID, changeOverSampleLimit)
 	if err != nil {
 		return look, fmt.Errorf("choose files to compare: %w", err)
 	}
@@ -200,7 +272,7 @@ func (coordinator *Coordinator) compareChangeOver(ctx context.Context, authority
 	}
 	look.LookedAt = len(samples)
 	for _, sample := range samples {
-		mapped, mapErr := changeOverPath(authority.OldRoot, newRoot, sample.Path)
+		mapped, mapErr := changeOverPath(oldRoot, newRoot, sample.Path)
 		if mapErr != nil {
 			look.Missing++
 			continue
@@ -224,8 +296,7 @@ func (coordinator *Coordinator) compareChangeOver(ctx context.Context, authority
 }
 
 // ChangeOver turns a Nextcloud folder into a folder on this server, keeping the
-// source, its files and its photos. With input.OnlyLook, nothing changes and the
-// answer says what the comparison found.
+// source, its files and its photos. The answer also says what the comparison found.
 func (coordinator *Coordinator) ChangeOver(ctx context.Context, session identity.Session, bindingID string,
 	input ChangeOverInput, requestID string,
 ) (ChangeOverLook, Binding, error) {
@@ -235,41 +306,24 @@ func (coordinator *Coordinator) ChangeOver(ctx context.Context, session identity
 	if err != nil {
 		return look, noBinding, err
 	}
-	rootID := strings.TrimSpace(input.RootID)
-	if !localRootIDPattern.MatchString(rootID) {
-		return look, noBinding, ErrInvalidInput
-	}
-	canonical, err := NormalizeLocalSourcePath(input.Path)
-	if err != nil || canonical != input.Path {
-		return look, noBinding, ErrInvalidInput
-	}
-	if !input.OnlyLook && authority.HasRestorableTrash {
-		return look, noBinding, ErrTrashNotEmpty
-	}
-	if coordinator.localRoots == nil {
-		return look, noBinding, ErrNotFound
-	}
-	root, ok := coordinator.localRoots.Root(rootID)
-	if !ok || root.ID != rootID {
-		return look, noBinding, ErrNotFound
-	}
-	folder, err := coordinator.localRoots.openFolder(rootID, canonical)
-	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrLocalUnsafe) || errors.Is(err, ErrLocalPath) {
-		return look, noBinding, ErrNotFound
-	}
-	if err != nil {
-		return look, noBinding, fmt.Errorf("open the chosen folder: %w", err)
-	}
-	defer folder.Close()
-	folderIdentity := folder.identity
-	look, err = coordinator.compareChangeOver(ctx, authority, rootID, canonical, folder)
+	rootID, canonical, err := normalizeChosenFolder(input.RootID, input.Path)
 	if err != nil {
 		return look, noBinding, err
 	}
-	if input.OnlyLook {
-		return look, noBinding, nil
+	if authority.HasRestorableTrash {
+		return look, noBinding, ErrTrashNotEmpty
 	}
-	if (look.Missing+look.Different)*100 > look.LookedAt {
+	chosen, err := coordinator.openChosenFolder(rootID, canonical)
+	if err != nil {
+		return look, noBinding, err
+	}
+	defer chosen.Close()
+	folderIdentity := chosen.identity
+	look, err = coordinator.compareSourceFolder(ctx, authority.BindingID, authority.OldRoot, canonical, chosen.folder)
+	if err != nil {
+		return look, noBinding, err
+	}
+	if foldersDifferTooMuch(look) {
 		return look, noBinding, ErrNotTheSame
 	}
 	err = pgx.BeginFunc(ctx, coordinator.repository.pool, func(tx pgx.Tx) error {
@@ -368,14 +422,8 @@ func (coordinator *Coordinator) ChangeOver(ctx context.Context, session identity
 		}); err != nil {
 			return err
 		}
-		again, err := coordinator.localRoots.openFolder(rootID, canonical)
-		if err != nil {
-			return ErrNotFound
-		}
-		againIdentity := again.identity
-		again.Close()
-		if againIdentity != folderIdentity {
-			return ErrConflict
+		if err := coordinator.verifyChosenFolder(rootID, canonical, folderIdentity); err != nil {
+			return err
 		}
 		var busy bool
 		if err := tx.QueryRow(ctx, `
@@ -442,6 +490,7 @@ func (coordinator *Coordinator) ChangeOver(ctx context.Context, session identity
 		if _, err := tx.Exec(ctx, `
 			UPDATE carlina.source_bindings
 			SET state = 'active', kind = 'local_readonly', nextcloud_source_grant_id = NULL,
+				disk_root_reference = NULL, disk_path = NULL,
 				root_reference = $2, local_root_path = $3, local_folder_identity = $4,
 				may_change = FALSE, authority_revision = authority_revision + 1, updated_at = clock_timestamp(),
 				next_scan_at = clock_timestamp(), full_check_at = NULL,
@@ -540,7 +589,7 @@ func (coordinator *Coordinator) ChangeOver(ctx context.Context, session identity
 			return err
 		}
 		binding.seenBy(session.User.ID)
-		binding.RootLabel = root.Label
+		binding.RootLabel = chosen.root.Label
 		noBinding = binding
 		return nil
 	})

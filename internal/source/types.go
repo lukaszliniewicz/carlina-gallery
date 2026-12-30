@@ -44,9 +44,16 @@ func (err *UnusableNamesError) Error() string {
 	return fmt.Sprintf("%d files have names that cannot be used on this server", err.Files)
 }
 
-// ChangeOverInput asks that a Nextcloud folder be read from a folder on this
-// server from now on. OnlyLook asks how it would go without changing anything.
+// ChangeOverInput names the folder on this server from which a Nextcloud source
+// is read from now on.
 type ChangeOverInput struct {
+	RootID string `json:"root_id"`
+	Path   string `json:"path"`
+}
+
+// DiskCopyInput names the folder on this server with the same files as a Nextcloud
+// source. OnlyLook asks what the comparison found without saving anything.
+type DiskCopyInput struct {
 	RootID   string `json:"root_id"`
 	Path     string `json:"path"`
 	OnlyLook bool   `json:"only_look"`
@@ -98,17 +105,27 @@ type Binding struct {
 	AlsoIn []string `json:"also_in,omitempty"`
 	// NextcloudFolder is there if Nextcloud shows the same folder and hears of changes.
 	// Only somebody who decides about MayChange sees it.
-	NextcloudFolder   *NextcloudFolder `json:"nextcloud_folder,omitempty"`
-	Revision          int64            `json:"revision"`
-	AuthorityRevision int64            `json:"authority_revision"`
-	CreatedAt         time.Time        `json:"created_at"`
-	UpdatedAt         time.Time        `json:"updated_at"`
-	Status            Status           `json:"status"`
+	NextcloudFolder *NextcloudFolder `json:"nextcloud_folder,omitempty"`
+	// DiskCopy is there if this Nextcloud source reads the same files from a folder
+	// on this server. Only somebody who may change it sees it.
+	DiskCopy          *DiskCopy `json:"disk_copy,omitempty"`
+	Revision          int64     `json:"revision"`
+	AuthorityRevision int64     `json:"authority_revision"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+	Status            Status    `json:"status"`
 	// Yours is true for the person who added the source. Only they see names of
 	// files that were left out or failed.
 	Yours bool `json:"yours"`
 
 	createdBy string
+}
+
+// DiskCopy says which folder on this server holds the same files as a Nextcloud
+// source. RootLabel is the name of the configured root, never its host path.
+type DiskCopy struct {
+	RootLabel string `json:"root_label"`
+	Path      string `json:"path"`
 }
 
 // NextcloudFolder says which folder of a Nextcloud account shows the same files as
@@ -481,6 +498,8 @@ type Service interface {
 	ListBindings(context.Context, identity.Session) ([]Binding, error)
 	CreateLocalBinding(context.Context, identity.Session, CreateLocalBindingInput, string) (CreateBindingResult, error)
 	ChangeOver(context.Context, identity.Session, string, ChangeOverInput, string) (ChangeOverLook, Binding, error)
+	SetDiskCopy(context.Context, identity.Session, string, DiskCopyInput, string) (ChangeOverLook, Binding, error)
+	ClearDiskCopy(context.Context, identity.Session, string, string) (Binding, error)
 	RevokeBinding(context.Context, identity.Session, string, string) error
 	SetMayChange(ctx context.Context, session identity.Session, bindingID string, mayChange bool, requestID string) (Binding, error)
 	SetNextcloudFolder(ctx context.Context, session identity.Session, bindingID, connectorAccountID, path, requestID string) (Binding, error)

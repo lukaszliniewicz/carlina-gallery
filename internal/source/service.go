@@ -273,6 +273,15 @@ func (coordinator *Coordinator) ListBindings(ctx context.Context, session identi
 				bindings[index].RootLabel = root.Label
 			}
 		}
+		if disk := bindings[index].DiskCopy; disk != nil {
+			label := ""
+			if coordinator.localRoots != nil {
+				if root, ok := coordinator.localRoots.Root(disk.RootLabel); ok {
+					label = root.Label
+				}
+			}
+			disk.RootLabel = label
+		}
 	}
 	return bindings, nil
 }
@@ -875,6 +884,9 @@ func (coordinator *Coordinator) OpenOriginal(ctx context.Context, session identi
 	}
 	if err != nil {
 		return Original{}, fmt.Errorf("%w: %w", ErrRemote, err)
+	}
+	if file := coordinator.openDiskCopy(ctx, target.sourceAccess, target.Path, target.Bytes, target.ModifiedAt); file != nil {
+		return localOriginalAnswer(target, file, input.Method, normalizedRange)
 	}
 
 	remoteContext, cancelRemote := context.WithTimeout(ctx, coordinator.originalTimeout)

@@ -69,7 +69,7 @@ func TestChangeOverOldImportWritesNothing(t *testing.T) {
 	var changeErr error
 	var afterChangeOver string
 	g.before("FOR UPDATE OF binding", func() {
-		look, _, err := changeOverCall(t, g.gallery, false)
+		look, _, err := changeOverCall(t, g.gallery)
 		if err != nil {
 			changeErr = fmt.Errorf("change over: %w (look %+v)", err, look)
 			return
@@ -557,7 +557,7 @@ func TestChangeOverChecksTheSessionAgain(t *testing.T) {
 		g.exec(t, `UPDATE carlina.sessions SET revoked_at = clock_timestamp(), revocation_reason = 'test' WHERE session_id = $1::uuid`, g.session.ID)
 		revoked = true
 	})
-	look, binding, err := changeOverCall(t, g.gallery, false)
+	look, binding, err := changeOverCall(t, g.gallery)
 	g.before("", nil)
 	if !revoked {
 		t.Fatal("the change-over did not compare the folder")

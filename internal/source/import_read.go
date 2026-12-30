@@ -48,6 +48,8 @@ type sourceAccess struct {
 	Kind              string
 	RootReference     string
 	FolderPath        string
+	DiskRootReference string
+	DiskPath          string
 	RootIdentity      string
 	GrantID           string
 	ConnectorID       string
@@ -61,6 +63,7 @@ func (access sourceAccess) chosen() string { return cmp.Or(access.FolderPath, ac
 
 const (
 	sourceAccessColumns = `source.kind, source.root_reference, COALESCE(source.local_root_path, ''),
+			COALESCE(source.disk_root_reference, ''), COALESCE(source.disk_path, ''),
 			COALESCE((SELECT root.external_id FROM carlina.source_folders AS root
 				WHERE root.source_binding_id = source.source_binding_id AND root.parent_id IS NULL), source.local_folder_identity),
 			COALESCE(source.nextcloud_source_grant_id::text, ''),
@@ -73,7 +76,8 @@ const (
 )
 
 func (access *sourceAccess) columns() []any {
-	return []any{&access.Kind, &access.RootReference, &access.FolderPath, &access.RootIdentity, &access.GrantID,
+	return []any{&access.Kind, &access.RootReference, &access.FolderPath,
+		&access.DiskRootReference, &access.DiskPath, &access.RootIdentity, &access.GrantID,
 		&access.ConnectorID, &access.ConnectorUpdated, &access.CanonicalUserID, &access.AuthorityRevision}
 }
 
@@ -202,7 +206,17 @@ func (coordinator *Coordinator) openImportTarget(ctx context.Context, lease jobs
 		original.Body = &importedFile{ReadCloser: file}
 		return original, nil
 	}
-	body, binding, err := coordinator.openNextcloudFile(ctx, target)
+	credential, binding, err := coordinator.sourceCredential(ctx, target.sourceAccess)
+	defer clearBytes(credential.AppPassword)
+	if err != nil {
+		return original, err
+	}
+	if file := coordinator.openDiskCopy(ctx, target.sourceAccess, target.Path, target.Bytes, target.ModifiedAt); file != nil {
+		original.Body = &importedFile{ReadCloser: file}
+		original.Publication = NextcloudPublication{binding: binding}
+		return original, nil
+	}
+	body, err := coordinator.openNextcloudFileWithCredential(ctx, target, credential, binding)
 	if err != nil {
 		return original, err
 	}
@@ -210,17 +224,15 @@ func (coordinator *Coordinator) openImportTarget(ctx context.Context, lease jobs
 	return original, nil
 }
 
-// openNextcloudFile waits for a free connection. Closing the body gives it back.
-func (coordinator *Coordinator) openNextcloudFile(ctx context.Context, target importTarget) (io.ReadCloser, nextcloudBinding, error) {
-	credential, binding, err := coordinator.sourceCredential(ctx, target.sourceAccess)
-	defer clearBytes(credential.AppPassword)
-	if err != nil {
-		return nil, nil, err
-	}
+// openNextcloudFileWithCredential waits for a free connection to read the file
+// from WebDAV. Closing the body gives it back.
+func (coordinator *Coordinator) openNextcloudFileWithCredential(ctx context.Context, target importTarget,
+	credential identity.ConnectorCredential, binding nextcloudBinding,
+) (io.ReadCloser, error) {
 	remoteContext, cancelRemote := context.WithTimeout(ctx, coordinator.originalTimeout)
 	if err := coordinator.acquireRemote(remoteContext); err != nil {
 		cancelRemote()
-		return nil, nil, sourceFault(err)
+		return nil, sourceFault(err)
 	}
 	release := newOriginalRelease(cancelRemote, coordinator.releaseRemote)
 	reader := davBindingReader{client: binding.DAV(), user: target.CanonicalUserID,
@@ -230,18 +242,18 @@ func (coordinator *Coordinator) openNextcloudFile(ctx context.Context, target im
 	if err != nil {
 		release()
 		if errors.Is(err, nextcloud.ErrUnauthorized) {
-			return nil, nil, coordinator.passwordRejected(ctx, target.sourceAccess, binding)
+			return nil, coordinator.passwordRejected(ctx, target.sourceAccess, binding)
 		}
-		return nil, nil, sourceFault(err)
+		return nil, sourceFault(err)
 	}
 	body := &originalReadCloser{ReadCloser: response.Body, release: release,
 		stopRelease: context.AfterFunc(remoteContext, release)}
 	if response.StatusCode != http.StatusOK || response.ContentLength != target.Bytes ||
 		!sameModified(target.ModifiedAt, response.ModifiedAt) {
 		_ = body.Close()
-		return nil, nil, &ImportFault{Code: FailedChanged, cause: ErrChanged}
+		return nil, &ImportFault{Code: FailedChanged, cause: ErrChanged}
 	}
-	return body, binding, nil
+	return body, nil
 }
 
 // passwordRejected records that Nextcloud refused an app password, so that its

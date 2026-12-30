@@ -20,45 +20,33 @@ func TestChangingASourceOverFromNextcloud(t *testing.T) {
 	sourceID := authTestUUID(9)
 	endpoint := "/api/v1/sources/" + sourceID + "/change-over"
 	service := &stubSourceService{
-		changeOverLook:    source.ChangeOverLook{LookedAt: 4, Same: 3, Missing: 1},
 		changeOverBinding: source.Binding{ID: sourceID, Kind: "local_readonly", RootReference: "photos", RootPath: "/"},
 	}
 	handler := sourceTestHandler(authenticatedStub(identity.SystemRoleAdmin), service)
 
-	look := httptest.NewRecorder()
-	handler.ServeHTTP(look, authenticatedRequest(http.MethodPost, endpoint, `{"root_id":"photos","path":"/","only_look":true}`, true))
-	if look.Code != http.StatusOK {
-		t.Fatalf("only_look status=%d body=%s", look.Code, look.Body.String())
-	}
-	var looked map[string]any
-	if err := json.Unmarshal(look.Body.Bytes(), &looked); err != nil {
-		t.Fatal(err)
-	}
-	if len(looked) != 4 || looked["looked_at"] != float64(4) || looked["same"] != float64(3) ||
-		looked["missing"] != float64(1) || looked["different"] != float64(0) {
-		t.Fatalf("only_look answer = %s", look.Body.String())
-	}
-	if service.changeOverCalls != 1 || service.changeOverBindingID != sourceID ||
-		!service.changeOverInput.OnlyLook || service.changeOverInput.RootID != "photos" || service.changeOverInput.Path != "/" {
-		t.Fatalf("only_look call = id %s input %+v calls %d", service.changeOverBindingID, service.changeOverInput, service.changeOverCalls)
-	}
-
 	changed := httptest.NewRecorder()
 	handler.ServeHTTP(changed, authenticatedRequest(http.MethodPost, endpoint, `{"root_id":"photos","path":"/"}`, true))
 	if changed.Code != http.StatusOK || !strings.Contains(changed.Body.String(), `"id":"`+sourceID+`"`) ||
-		!strings.Contains(changed.Body.String(), `"kind":"local_readonly"`) || service.changeOverInput.OnlyLook {
-		t.Fatalf("change-over status=%d body=%s input=%+v", changed.Code, changed.Body.String(), service.changeOverInput)
+		!strings.Contains(changed.Body.String(), `"kind":"local_readonly"`) {
+		t.Fatalf("change-over status=%d body=%s", changed.Code, changed.Body.String())
+	}
+	if want := (source.ChangeOverInput{RootID: "photos", Path: "/"}); service.changeOverCalls != 1 ||
+		service.changeOverBindingID != sourceID || service.changeOverInput != want {
+		t.Fatalf("change-over of %s with %+v, %d calls", service.changeOverBindingID, service.changeOverInput, service.changeOverCalls)
 	}
 
 	withoutCSRF := httptest.NewRecorder()
 	handler.ServeHTTP(withoutCSRF, authenticatedRequest(http.MethodPost, endpoint, `{"root_id":"photos","path":"/"}`, false))
-	if withoutCSRF.Code != http.StatusForbidden || service.changeOverCalls != 2 {
+	if withoutCSRF.Code != http.StatusForbidden || service.changeOverCalls != 1 {
 		t.Fatalf("without CSRF status=%d calls=%d", withoutCSRF.Code, service.changeOverCalls)
 	}
-	invalid := httptest.NewRecorder()
-	handler.ServeHTTP(invalid, authenticatedRequest(http.MethodPost, endpoint, `{"root_id":"photos"}`, true))
-	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), "invalid_source_input") {
-		t.Fatalf("invalid body status=%d body=%s", invalid.Code, invalid.Body.String())
+	// Comparing has its own address, so that nobody changes a folder over who only wanted to look.
+	for _, body := range []string{`{"root_id":"photos"}`, `{"root_id":"photos","path":"/","only_look":true}`} {
+		invalid := httptest.NewRecorder()
+		handler.ServeHTTP(invalid, authenticatedRequest(http.MethodPost, endpoint, body, true))
+		if invalid.Code != http.StatusBadRequest || service.changeOverCalls != 1 {
+			t.Fatalf("%s = %d %s, %d calls", body, invalid.Code, invalid.Body.String(), service.changeOverCalls)
+		}
 	}
 }
 

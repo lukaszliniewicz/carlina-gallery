@@ -43,7 +43,7 @@ func changeOverWith(t *testing.T, g *changing, operation func() error) (changeEr
 	changing.Add(1)
 	go func() {
 		defer changing.Done()
-		look, _, err := changeOverCall(t, g.gallery, false)
+		look, _, err := changeOverCall(t, g.gallery)
 		if err != nil {
 			changeErr = err
 			_ = look
@@ -70,43 +70,57 @@ func changeOverWith(t *testing.T, g *changing, operation func() error) (changeEr
 }
 
 // Whatever ends the sessions of a person locks their account first and other things
-// later, so a change-over that waits for the account must not hold the source yet.
-func TestChangeOverLocksTheAccountBeforeTheSource(t *testing.T) {
-	g := changeOverBase(t)
-	ending, err := g.pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ending.Rollback(t.Context()) //nolint:errcheck
-	if _, err := ending.Exec(t.Context(), `SELECT FROM carlina.users WHERE user_id = $1::uuid FOR UPDATE`, g.session.User.ID); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, _, err := changeOverCall(t, g.gallery, false)
-		done <- err
-	}()
-	waits := func() bool {
-		return number(t, g.gallery, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) > 0
-	}
-	for limit := time.Now().Add(10 * time.Second); !waits(); time.Sleep(20 * time.Millisecond) {
-		select {
-		case err := <-done:
-			t.Fatalf("the change-over did not wait for the account: %v", err)
-		default:
-		}
-		if time.Now().After(limit) {
-			t.Fatal("the change-over does not reach the account")
-		}
-	}
-	if _, err := ending.Exec(t.Context(), `SELECT FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR UPDATE NOWAIT`, g.nextcloud); err != nil {
-		t.Errorf("the change-over holds the source while it waits for the account: %v", err)
-	}
-	if err := ending.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatalf("change-over = %v", err)
+// later, so whoever waits for the account must not hold the source yet.
+func TestTheAccountIsLockedBeforeTheSource(t *testing.T) {
+	for name, change := range map[string]func(*changing) error{
+		"change-over": func(g *changing) error {
+			_, _, err := changeOverCall(t, g.gallery)
+			return err
+		},
+		"reading from the disk": func(g *changing) error {
+			_, _, err := setDiskCopy(t, g.gallery, g.session, "photos", "/", false)
+			return err
+		},
+		"no longer reading from the disk": func(g *changing) error {
+			_, err := clearDiskCopy(t, g.gallery, g.session)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := changeOverBase(t)
+			ending, err := g.pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ending.Rollback(t.Context()) //nolint:errcheck
+			if _, err := ending.Exec(t.Context(), `SELECT FROM carlina.users WHERE user_id = $1::uuid FOR UPDATE`, g.session.User.ID); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- change(g) }()
+			waits := func() bool {
+				return number(t, g.gallery, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) > 0
+			}
+			for limit := time.Now().Add(10 * time.Second); !waits(); time.Sleep(20 * time.Millisecond) {
+				select {
+				case err := <-done:
+					t.Fatalf("it did not wait for the account: %v", err)
+				default:
+				}
+				if time.Now().After(limit) {
+					t.Fatal("it does not reach the account")
+				}
+			}
+			if _, err := ending.Exec(t.Context(), `SELECT FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR UPDATE NOWAIT`, g.nextcloud); err != nil {
+				t.Errorf("it holds the source while it waits for the account: %v", err)
+			}
+			if err := ending.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
