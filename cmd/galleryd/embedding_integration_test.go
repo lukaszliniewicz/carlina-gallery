@@ -53,7 +53,7 @@ func TestARunningGalleryUsesAProviderThatAnotherProcessConnects(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(dependencies.Close)
-	fixture, err := testsupport.NewSchema54Fixture(ctx, dependencies.pool, testsupport.Schema54Suffix("provider"))
+	fixture, err := testsupport.NewLibraryFixture(ctx, dependencies.pool, testsupport.LibrarySuffix("provider"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -283,7 +283,7 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture, err := testsupport.NewSchema54Fixture(ctx, pool, testsupport.Schema54Suffix("forget"))
+	fixture, err := testsupport.NewLibraryFixture(ctx, pool, testsupport.LibrarySuffix("forget"))
 	if err != nil {
 		t.Fatal(err)
 	}

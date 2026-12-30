@@ -97,7 +97,7 @@ func TestAttachSourceCacheSharesReadOnlyAuthorityWitnesses(t *testing.T) {
 
 func TestInspectionPublicationLocksLibraryBeforeVisibilityEpoch(t *testing.T) {
 	ctx, pool := openCatalogDatabase(t)
-	fixture, err := testsupport.NewSchema54Fixture(ctx, pool, "inspection-library-lock")
+	fixture, err := testsupport.NewLibraryFixture(ctx, pool, "inspection-library-lock")
 	if err != nil {
 		t.Fatal(err)
 	}
