@@ -174,6 +174,12 @@ func TestSuggestions(t *testing.T) {
 			t.Errorf("%q in %q within %s: %s, want %s", test.text, test.kind, test.within, got, test.want)
 		}
 	}
+	// Also when there are too many to look at each of them.
+	for text, unused := range map[string]bool{"a": true, "": false} {
+		if got := suggested(t, pool, viewer, text, "tag", ""); strings.Contains(got+",", " 0,") != unused {
+			t.Errorf("%q in all tags: %s", text, got)
+		}
+	}
 	for words, want := range map[string]string{
 		"poland": "0 1", "USA": "", "july": "0 1 2", `"lipca 2023"`: "2", "summer 2024": "0 1", "2023": "2", "jul": "", "december": "",
 		"seaside": "1", "search": "", "fujifilm": "0", "canon lato": "1 2", person: "", "zoom": "",
