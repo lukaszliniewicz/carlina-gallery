@@ -543,6 +543,16 @@ func TestASearchThatEndsAfterTheDeletionKeepsNothing(t *testing.T) {
 		t.Fatalf("publish = %v, want ErrGone", err)
 	}
 	f.expect(t, faces.Status{})
+
+	// The next search can be through before this one ends.
+	f.switchOn(t, true)
+	f.maintain(t)
+	f.runAll(t)
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Faces: 2})
+	if err := f.faces.Publish(t.Context(), job.CurrentLease(), work.Work, nil); !errors.Is(err, jobs.ErrCancellationRequested) {
+		t.Errorf("publish after the next search = %v, want ErrCancellationRequested", err)
+	}
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Faces: 2})
 }
 
 // A search that fails for good after that does not keep its photo from the next one.
