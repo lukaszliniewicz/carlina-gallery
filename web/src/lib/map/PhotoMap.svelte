@@ -8,9 +8,10 @@
 
 <script lang="ts">
   import type { Map as WorldMap, Marker } from 'maplibre-gl';
+  import workerAddress from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
   import { mount, onMount, unmount } from 'svelte';
   import { getAppearance } from '../appearance';
-  import { MAPLIBRE_WORKER_URL, OPEN_FREE_MAP_STYLE } from '../maps';
+  import { OPEN_FREE_MAP_STYLE } from '../maps';
   import { t } from '../text';
   import { around, boxOnScreen, groupsIn, type Box, type Group } from './api';
   import Pin from './Pin.svelte';
@@ -106,7 +107,7 @@
       ]);
       const area = camera ? undefined : around((await groupsIn(0, undefined, signal)).groups);
       if (signal.aborted) return;
-      setWorkerUrl(MAPLIBRE_WORKER_URL);
+      setWorkerUrl(workerAddress);
       MarkerOf = One;
       map = new World({
         container: place, style: dark && style === OPEN_FREE_MAP_STYLE ? style.replace('liberty', 'dark') : style,

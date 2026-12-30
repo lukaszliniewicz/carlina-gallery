@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
@@ -31,29 +30,7 @@ export default defineConfig({
       },
       // The same source gives the same files, and an open page notices when it is out of date.
       version: { name: process.env.CARLINA_RELEASE_REVISION || 'development' }
-    }),
-    {
-      name: 'carlina-maplibre-worker',
-      apply: 'build',
-      generateBundle() {
-        for (const [fileName, sourcePath] of [
-          [
-            'vendor/maplibre-gl-worker-6.4.1.mjs',
-            './node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs'
-          ],
-          [
-            'vendor/maplibre-gl-shared.mjs',
-            './node_modules/maplibre-gl/dist/maplibre-gl-shared.mjs'
-          ]
-        ] as const) {
-          this.emitFile({
-            type: 'asset',
-            fileName,
-            source: readFileSync(new URL(sourcePath, import.meta.url))
-          });
-        }
-      }
-    }
+    })
   ],
   build: { license: { fileName: 'licences.md' } },
   server: {

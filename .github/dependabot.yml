@@ -10,6 +10,8 @@ updates:
   - package-ecosystem: npm
     directories: [/web, /dev]
     schedule: { interval: monthly }
+    # These describe the Node.js that runs here, see .nvmrc.
+    ignore: [{ dependency-name: "@types/node", update-types: [version-update:semver-major] }]
     groups: { web: { update-types: [minor, patch] } }
   - package-ecosystem: docker
     directories: [/, /docker]
