@@ -28,7 +28,38 @@ var (
 	// able to distinguish cache state or authorization details.
 	ErrDirectoryBrowseCursor   = errors.New("source directory browse cursor is invalid or stale")
 	ErrDirectoryBrowseTooLarge = errors.New("source directory browse result exceeds the configured cache limit")
+	ErrStillBusy               = errors.New("source is still busy")
+	ErrTrashNotEmpty           = errors.New("the trash of the source is not empty")
+	ErrNotTheSame              = errors.New("the folder does not hold the same files")
+	ErrNothingToCompare        = errors.New("the source knows no file to compare")
 )
+
+// UnusableNamesError says how many active files have names that a local folder
+// cannot keep. It deliberately contains no names or paths.
+type UnusableNamesError struct {
+	Files int
+}
+
+func (err *UnusableNamesError) Error() string {
+	return fmt.Sprintf("%d files have names that cannot be used on this server", err.Files)
+}
+
+// ChangeOverInput asks that a Nextcloud folder be read from a folder on this
+// server from now on. OnlyLook asks how it would go without changing anything.
+type ChangeOverInput struct {
+	RootID   string `json:"root_id"`
+	Path     string `json:"path"`
+	OnlyLook bool   `json:"only_look"`
+}
+
+// ChangeOverLook is what the comparison of a Nextcloud folder with a folder on
+// this server found. LookedAt is the number of files that were compared.
+type ChangeOverLook struct {
+	LookedAt  int `json:"looked_at"`
+	Same      int `json:"same"`
+	Missing   int `json:"missing"`
+	Different int `json:"different"`
+}
 
 // RangeError carries the discovered object size needed for an RFC 9110
 // unsatisfied Content-Range response.
@@ -449,6 +480,7 @@ type Service interface {
 	RevokeGrant(context.Context, identity.Session, string, string) error
 	ListBindings(context.Context, identity.Session) ([]Binding, error)
 	CreateLocalBinding(context.Context, identity.Session, CreateLocalBindingInput, string) (CreateBindingResult, error)
+	ChangeOver(context.Context, identity.Session, string, ChangeOverInput, string) (ChangeOverLook, Binding, error)
 	RevokeBinding(context.Context, identity.Session, string, string) error
 	SetMayChange(ctx context.Context, session identity.Session, bindingID string, mayChange bool, requestID string) (Binding, error)
 	SetNextcloudFolder(ctx context.Context, session identity.Session, bindingID, connectorAccountID, path, requestID string) (Binding, error)

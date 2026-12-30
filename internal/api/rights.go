@@ -180,8 +180,9 @@ var rights = map[string]right{
 	"DELETE /api/v1/gallery/assets/{assetID}/deep-zoom/cache":                      {closed: otherwise},
 	"POST /api/v1/uploads/{uploadID}/cancel":                                       {closed: otherwise},
 
-	"DELETE /api/v1/admin/settings/faces": {closed: forGood},
-	"PATCH /api/v1/sources/{sourceID}":    {closed: touching},
+	"DELETE /api/v1/admin/settings/faces":         {closed: forGood},
+	"PATCH /api/v1/sources/{sourceID}":            {closed: touching},
+	"POST /api/v1/sources/{sourceID}/change-over": {closed: touching},
 
 	"POST /api/v1/folders":                  {closed: arranging},
 	"PATCH /api/v1/folders/{folderID}":      {closed: arranging},

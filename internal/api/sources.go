@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
@@ -170,6 +171,47 @@ func registerSourceRoutes(mux *routes, dependencies Dependencies) {
 		binding, err := dependencies.Sources.SetMayChange(request.Context(), session, request.PathValue("sourceID"), *body.MayChange, requestID(request))
 		if err != nil {
 			writeSourceError(writer, request, dependencies, "set whether a folder may change", err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, binding)
+	})
+
+	mux.HandleFunc("POST /api/v1/sources/{sourceID}/change-over", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		if !requireSourceService(writer, request, dependencies) {
+			return
+		}
+		session, ok := requireSession(writer, request, dependencies)
+		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
+			return
+		}
+		var body struct {
+			RootID   string `json:"root_id"`
+			Path     string `json:"path"`
+			OnlyLook bool   `json:"only_look"`
+		}
+		if !decodeIdentityJSON(writer, request, &body) {
+			return
+		}
+		if strings.TrimSpace(body.RootID) == "" || body.Path == "" {
+			writeError(writer, request, http.StatusBadRequest, "invalid_source_input", "say which folder on this server holds the same files")
+			return
+		}
+		// Many files take a minute, and this goes on if nobody waits for the answer any more.
+		_ = http.NewResponseController(writer).SetWriteDeadline(time.Now().Add(maximumChangeTime + time.Minute))
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), maximumChangeTime)
+		defer cancel()
+		look, binding, err := dependencies.Sources.ChangeOver(ctx, session,
+			request.PathValue("sourceID"), source.ChangeOverInput{RootID: body.RootID, Path: body.Path, OnlyLook: body.OnlyLook},
+			requestID(request))
+		if err != nil {
+			if !writeChangeOverError(writer, request, err) {
+				writeSourceError(writer, request, dependencies, "change a source over", err)
+			}
+			return
+		}
+		if body.OnlyLook {
+			writeJSON(writer, http.StatusOK, look)
 			return
 		}
 		writeJSON(writer, http.StatusOK, binding)
@@ -356,6 +398,31 @@ func safeSourceOriginalMediaType(filename, value string) string {
 func requireSourceService(writer http.ResponseWriter, request *http.Request, dependencies Dependencies) bool {
 	if dependencies.Identity == nil || dependencies.Sources == nil {
 		writeError(writer, request, http.StatusServiceUnavailable, "sources_unavailable", "external source management is not configured")
+		return false
+	}
+	return true
+}
+
+func writeChangeOverError(writer http.ResponseWriter, request *http.Request, err error) bool {
+	var unusable *source.UnusableNamesError
+	switch {
+	case errors.As(err, &unusable):
+		writeJSON(writer, http.StatusConflict, map[string]any{
+			"files": unusable.Files,
+			"error": map[string]any{
+				"code": "unusable_names", "message": "some files have names that cannot be used on this server",
+				"request_id": requestID(request),
+			},
+		})
+	case errors.Is(err, source.ErrStillBusy):
+		writeError(writer, request, http.StatusConflict, "still_busy", "something in the source is still under way")
+	case errors.Is(err, source.ErrTrashNotEmpty):
+		writeError(writer, request, http.StatusConflict, "trash_not_empty", "the trash of the source still holds files that can be restored")
+	case errors.Is(err, source.ErrNotTheSame):
+		writeError(writer, request, http.StatusConflict, "not_the_same", "the folder on this server does not hold the same files")
+	case errors.Is(err, source.ErrNothingToCompare):
+		writeError(writer, request, http.StatusConflict, "nothing_to_compare", "the source knows no file to compare")
+	default:
 		return false
 	}
 	return true

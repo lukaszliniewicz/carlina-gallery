@@ -45,14 +45,15 @@ type SourceInputOriginal struct {
 
 // sourceAccess is where a source is and what it takes to read from it.
 type sourceAccess struct {
-	Kind             string
-	RootReference    string
-	FolderPath       string
-	RootIdentity     string
-	GrantID          string
-	ConnectorID      string
-	ConnectorUpdated time.Time
-	CanonicalUserID  string
+	Kind              string
+	RootReference     string
+	FolderPath        string
+	RootIdentity      string
+	GrantID           string
+	ConnectorID       string
+	ConnectorUpdated  time.Time
+	CanonicalUserID   string
+	AuthorityRevision int64
 }
 
 // chosen is the path of the folder that somebody has chosen.
@@ -64,7 +65,8 @@ const (
 				WHERE root.source_binding_id = source.source_binding_id AND root.parent_id IS NULL), source.local_folder_identity),
 			COALESCE(source.nextcloud_source_grant_id::text, ''),
 			COALESCE(account.connector_account_id::text, ''),
-			COALESCE(account.updated_at, 'epoch'), COALESCE(account.external_subject, '')`
+			COALESCE(account.updated_at, 'epoch'), COALESCE(account.external_subject, ''),
+			source.authority_revision`
 	sourceAccessJoins = `
 		LEFT JOIN carlina.source_grants AS source_grant ON source_grant.source_grant_id = source.nextcloud_source_grant_id
 		LEFT JOIN carlina.connector_accounts AS account ON account.connector_account_id = source_grant.connector_account_id`
@@ -72,7 +74,7 @@ const (
 
 func (access *sourceAccess) columns() []any {
 	return []any{&access.Kind, &access.RootReference, &access.FolderPath, &access.RootIdentity, &access.GrantID,
-		&access.ConnectorID, &access.ConnectorUpdated, &access.CanonicalUserID}
+		&access.ConnectorID, &access.ConnectorUpdated, &access.CanonicalUserID, &access.AuthorityRevision}
 }
 
 // importTarget is a file that a job may read.
