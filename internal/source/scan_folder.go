@@ -528,7 +528,8 @@ func (scan *scan) writeFolders(ctx context.Context, tx pgx.Tx, parent scanFolder
 //   - the photo that was at this path with the same size and time, for example on
 //     a new disk or after a backup was restored;
 //   - the photo that was at this path, with new content, if its own file is gone:
-//     many programs save by writing another file;
+//     many programs save by writing another file. After an upload there can be two,
+//     and then it is the later one;
 //   - a new photo.
 func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, files []found, listed map[string]bool,
 	listedAt time.Time, last bool) (held, moving bool, err error) {
@@ -553,7 +554,7 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 				SELECT * FROM carlina.source_objects
 				WHERE source_binding_id = $1::uuid AND path = found.path OFFSET 0) AS known
 		) AS file
-		ORDER BY file.state = 'active' DESC, file.missing_at DESC, file.source_object_id`, pgx.QueryExecModeCacheDescribe, scan.sourceID, identities, paths)
+		ORDER BY file.state = 'active' DESC, file.missing_at DESC, file.updated_at DESC, file.source_object_id`, pgx.QueryExecModeCacheDescribe, scan.sourceID, identities, paths)
 	if err != nil {
 		return false, false, err
 	}

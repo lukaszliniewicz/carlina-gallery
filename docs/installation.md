@@ -205,13 +205,22 @@ Carlina-Signature: t=1798472175,v1=SIGNATURE
 ```
 
 The signature is the HMAC-SHA256 of the time, a dot and the message exactly as it arrived.
-In a shell you would check it like this:
+Refuse messages with another signature, and those whose time is more than a few minutes away
+from yours. In Python you would check it like this:
 
-```sh
-printf '%s' "$time.$message" | openssl dgst -sha256 -hmac "$secret" -r
+```python
+import hashlib, hmac, pathlib, time
+
+secret = pathlib.Path("webhook-secret").read_text("utf-8").strip().encode()
+
+def is_from_the_gallery(header: str, message: bytes) -> bool:
+    signed = dict(part.split("=", 1) for part in header.split(","))
+    expected = hmac.new(secret, signed["t"].encode() + b"." + message, hashlib.sha256)
+    return hmac.compare_digest(signed["v1"], expected.hexdigest()) and abs(time.time() - int(signed["t"])) < 300
 ```
 
-Refuse messages whose time is more than a few minutes away from yours.
+Keep the secret in a file that only this program can read. Other users of the computer can
+see what is on a command line.
 
 Any answer from 200 to 299 is a success. Otherwise the gallery tries again with growing
 pauses and gives up after a day. It does not follow redirects. An address that starts with

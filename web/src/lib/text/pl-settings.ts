@@ -191,7 +191,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
     another: 'Wybierz inny folder',
     stop: 'Nie informuj już Nextcloud',
     question: (folder) => `Który folder w Nextcloud to „${folder}”?`,
-    compares: 'Galeria porównuje kilka zdjęć, więc nie da się pomylić folderu.',
+    compares: 'Galeria najpierw porówna kilka zdjęć, żeby łatwiej było uniknąć pomyłki.',
     account: 'Konto',
     take: (folder) => `Wybierz „${folder}”`,
     comparing: 'Porównywanie…',

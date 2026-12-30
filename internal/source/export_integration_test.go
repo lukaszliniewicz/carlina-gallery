@@ -4,6 +4,8 @@ package source
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +76,18 @@ func WatchAtMost(t *testing.T, folders int) {
 			return 0, unix.ENOSPC
 		}
 		return watch, err
+	}
+	t.Cleanup(func() { addWatch = before })
+}
+
+// ForbidWatching lets nobody watch this folder, as if the gallery could not read it.
+func ForbidWatching(t *testing.T, folder string) {
+	before := addWatch
+	addWatch = func(fd int, path string, mask uint32) (int, error) {
+		if opened, err := os.Readlink(path); err != nil || opened == folder {
+			return 0, errors.Join(err, unix.EACCES)
+		}
+		return before(fd, path, mask)
 	}
 	t.Cleanup(func() { addWatch = before })
 }

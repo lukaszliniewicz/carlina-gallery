@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -29,6 +30,7 @@ const (
 	topic = "change_hook"
 	// maximumAddress leaves room in the purpose of the secret.
 	maximumAddress = 480
+	// Both count characters, as the page does.
 	shortestSecret = 16
 	longestSecret  = 256
 	answerTimeout  = 10 * time.Second
@@ -89,7 +91,7 @@ func (hook *Hook) Save(ctx context.Context, actor settings.Actor, address, secre
 	if err := checkAddress(address); err != nil {
 		return HookState{}, err
 	}
-	if address != "" && secret != "" && (len(secret) < shortestSecret || len(secret) > longestSecret) {
+	if length := utf8.RuneCountInString(secret); address != "" && secret != "" && (length < shortestSecret || length > longestSecret) {
 		return HookState{}, ErrInvalidSecret
 	}
 	if err := settings.NewRecords(hook.pool).Change(ctx, actor, topic, func(ctx context.Context, tx pgx.Tx, current []byte) (any, error) {
@@ -127,25 +129,24 @@ func (hook *Hook) Save(ctx context.Context, actor settings.Actor, address, secre
 	return hook.State(ctx)
 }
 
+// try holds no connection to the database while it waits for the answer.
 func (hook *Hook) try(ctx context.Context) error {
-	connection, err := hook.pool.Acquire(ctx)
-	if err != nil {
-		return fmt.Errorf("connect to try an address: %w", err)
-	}
-	defer connection.Release()
-	var listenerID string
-	err = connection.QueryRow(ctx, `SELECT listener_id::text FROM carlina.change_listeners WHERE source_binding_id IS NULL`).Scan(&listenerID)
+	var to listener
+	err := hook.pool.QueryRow(ctx, `
+		SELECT listener.listener_id::text, setting.value->>'address', listener.secret_nonce, listener.secret_ciphertext
+		FROM carlina.change_listeners AS listener JOIN carlina.settings AS setting ON setting.topic = $1
+		WHERE listener.source_binding_id IS NULL`, topic).Scan(&to.ID, &to.Address, &to.Nonce, &to.Ciphertext)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read the address for changes: %w", err)
 	}
-	problem := hook.send(ctx, nil)
+	problem := hook.send(ctx, to, nil)
 	if _, known := errors.AsType[*Problem](problem); problem != nil && !known {
 		return problem
 	}
-	return record(ctx, connection, listenerID, problem, nil)
+	return record(ctx, hook.pool, to, problem, nil)
 }
 
 func checkAddress(address string) error {
@@ -171,16 +172,8 @@ type toldChange struct {
 }
 
 // send makes one request. Nobody hears what the answer says.
-func (hook *Hook) send(ctx context.Context, unheard []unheardChange) error {
-	var address string
-	var nonce, ciphertext []byte
-	if err := hook.pool.QueryRow(ctx, `
-		SELECT setting.value->>'address', listener.secret_nonce, listener.secret_ciphertext
-		FROM carlina.change_listeners AS listener JOIN carlina.settings AS setting ON setting.topic = $1
-		WHERE listener.source_binding_id IS NULL`, topic).Scan(&address, &nonce, &ciphertext); err != nil {
-		return fmt.Errorf("read the address for changes: %w", err)
-	}
-	secret, err := hook.cipher.Open(credentialpurpose.ChangeHook(address), nonce, ciphertext)
+func (hook *Hook) send(ctx context.Context, to listener, unheard []unheardChange) error {
+	secret, err := hook.cipher.Open(credentialpurpose.ChangeHook(to.Address), to.Nonce, to.Ciphertext)
 	if err != nil {
 		return fmt.Errorf("decrypt the secret for changes: %w", err)
 	}
@@ -194,7 +187,7 @@ func (hook *Hook) send(ctx context.Context, unheard []unheardChange) error {
 	if err != nil {
 		return fmt.Errorf("encode changes: %w", err)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, to.Address, bytes.NewReader(body))
 	if err != nil {
 		return &Problem{Reason: Unreachable}
 	}

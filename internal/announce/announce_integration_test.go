@@ -145,13 +145,54 @@ func (cloud *blockingNextcloud) LookAtChanges(ctx context.Context, _ announce.Ne
 	return nil
 }
 
+// atLock calls these around the question whether another process tells somebody already.
+type atLock struct{ before, after func() }
+
+type atLockKey struct{}
+
+func (lock atLock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if !strings.Contains(query.SQL, "pg_try_advisory_lock") {
+		return ctx
+	}
+	if lock.before != nil {
+		lock.before()
+	}
+	return context.WithValue(ctx, atLockKey{}, true)
+}
+
+func (lock atLock) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if lock.after != nil && ctx.Value(atLockKey{}) != nil {
+		lock.after()
+	}
+}
+
+// anotherPool connects to the same database again.
+func (f announceFixture) anotherPool(t *testing.T, tracer pgx.QueryTracer, connections int32) *pgxpool.Pool {
+	t.Helper()
+	config := f.pool.Config()
+	config.ConnConfig.Tracer, config.MaxConns, config.MinConns = tracer, connections, 0
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
 func TestTellerDoesNotSpinWhileAnotherWorkerTells(t *testing.T) {
 	f := newAnnounceFixture(t)
 	listener := f.addNextcloudListener(t, "/Cloud")
 	f.addChange(t, listener, "/a.jpg", "/b.jpg")
 	cloud := &blockingNextcloud{started: make(chan struct{}), release: make(chan struct{})}
 	first := announce.NewTeller(f.pool, f.cipher, cloud, func(string) string { return "Photos" })
-	second := announce.NewTeller(f.pool, f.cipher, cloud, func(string) string { return "Photos" })
+	refused := make(chan time.Time, 1)
+	pool := f.anotherPool(t, atLock{after: func() {
+		select {
+		case refused <- time.Now():
+		default:
+		}
+	}}, 4)
+	second := announce.NewTeller(pool, f.cipher, cloud, func(string) string { return "Photos" })
 	firstDone := make(chan error, 1)
 	go func() { firstDone <- first.Run(t.Context(), time.Millisecond, true, &strings.Builder{}) }()
 	select {
@@ -161,9 +202,13 @@ func TestTellerDoesNotSpinWhileAnotherWorkerTells(t *testing.T) {
 	}
 	const poll = 500 * time.Millisecond
 	secondDone := make(chan error, 1)
-	started := time.Now()
 	go func() { secondDone <- second.Run(t.Context(), poll, true, &strings.Builder{}) }()
-	time.Sleep(100 * time.Millisecond)
+	var asked time.Time
+	select {
+	case asked = <-refused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second teller did not ask whether it is alone")
+	}
 	close(cloud.release)
 	if err := <-firstDone; err != nil {
 		t.Fatal(err)
@@ -171,11 +216,103 @@ func TestTellerDoesNotSpinWhileAnotherWorkerTells(t *testing.T) {
 	if err := <-secondDone; err != nil {
 		t.Fatal(err)
 	}
-	if elapsed := time.Since(started); elapsed < 300*time.Millisecond {
+	if elapsed := time.Since(asked); elapsed < poll {
 		t.Fatalf("the second teller returned after %s, while the listener was locked", elapsed)
 	}
 	if cloud.calls.Load() != 1 {
 		t.Fatalf("LookAtChanges called %d times, want 1", cloud.calls.Load())
+	}
+}
+
+// Both workers find out that somebody is due, and only then one of them tries in vain.
+func TestAnotherWorkerWaitsAfterAFailureToo(t *testing.T) {
+	f := newAnnounceFixture(t)
+	f.addChange(t, f.addNextcloudListener(t, "/Cloud"), "/a.jpg", "/b.jpg")
+	cloud := &scriptedNextcloud{problem: &announce.Problem{Reason: announce.Unreachable}}
+	folderName := func(string) string { return "Photos" }
+	var once sync.Once
+	pool := f.anotherPool(t, atLock{before: func() {
+		once.Do(func() {
+			if err := announce.NewTeller(f.pool, f.cipher, cloud, folderName).Run(t.Context(), time.Millisecond, true, io.Discard); err != nil {
+				t.Error(err)
+			}
+		})
+	}}, 4)
+	if err := announce.NewTeller(pool, f.cipher, cloud, folderName).Run(t.Context(), time.Millisecond, true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if cloud.calls != 1 || f.countUnheard(t) != 1 {
+		t.Fatalf("Nextcloud was asked %d times and %d changes wait, want 1 of each", cloud.calls, f.countUnheard(t))
+	}
+}
+
+// Somebody chooses another folder in Nextcloud while the gallery still asks about the first.
+func TestAnotherFolderHearsWhatTheFirstOneHasHeard(t *testing.T) {
+	for name, problem := range map[string]error{"it works": nil, "it does not work": &announce.Problem{Reason: announce.Unreachable}} {
+		t.Run(name, func(t *testing.T) {
+			f := newAnnounceFixture(t)
+			listener := f.addNextcloudListener(t, "/Cloud")
+			f.addChange(t, listener, "/a.jpg", "/b.jpg")
+			cloud := &scriptedNextcloud{problem: problem, block: make(chan struct{}), started: make(chan struct{}), once: true}
+			teller := announce.NewTeller(f.pool, f.cipher, cloud, func(string) string { return "Photos" })
+			done := make(chan error, 1)
+			go func() { done <- teller.Run(t.Context(), time.Millisecond, true, io.Discard) }()
+			select {
+			case <-cloud.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the teller did not start")
+			}
+			f.exec(t, `UPDATE carlina.change_listeners SET nextcloud_path = '/Other' WHERE listener_id = $1::uuid`, listener)
+			cloud.mutex.Lock()
+			cloud.problem = nil
+			cloud.mutex.Unlock()
+			close(cloud.block)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if len(cloud.folders) != 2 || cloud.folders[1].Path != "/Other" || f.countUnheard(t) != 0 {
+				t.Fatalf("Nextcloud was asked about %v, and %d changes wait", cloud.folders, f.countUnheard(t))
+			}
+			if problem, failures, _, worked := f.listenerState(t, listener); problem != "" || failures != 0 || worked == nil {
+				t.Fatalf("the other folder has the problem %q after %d failures, and worked at %v", problem, failures, worked)
+			}
+		})
+	}
+}
+
+// The answer of an address that is not the one any more says nothing about the new one.
+func TestALateAnswerSaysNothingAboutAnotherAddress(t *testing.T) {
+	f := newAnnounceFixture(t)
+	hook := announce.NewHook(f.pool, f.cipher, func(string) string { return "Photos" })
+	actor := settings.Actor{UserID: f.session.User.ID, SessionID: f.session.ID, RequestID: "test"}
+	good := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer good.Close()
+	late := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		if state, err := hook.Save(t.Context(), actor, good.URL, "another secret of somebody"); err != nil || state.Problem != "" {
+			t.Errorf("save the other address: %+v, %v", state, err)
+		}
+		http.Error(writer, "no", http.StatusInternalServerError)
+	}))
+	defer late.Close()
+	if _, err := hook.Save(t.Context(), actor, late.URL, "0123456789abcdef"); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := hook.State(t.Context()); err != nil || state.Address != good.URL || state.Problem != "" || state.WorkedAt == nil {
+		t.Fatalf("the state is %+v, %v", state, err)
+	}
+}
+
+// Several administrators can save at once, so a request must not wait for a second connection.
+func TestSavingAnAddressNeedsOneConnection(t *testing.T) {
+	f := newAnnounceFixture(t)
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	hook := announce.NewHook(f.anotherPool(t, nil, 1), f.cipher, func(string) string { return "Photos" })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	actor := settings.Actor{UserID: f.session.User.ID, SessionID: f.session.ID, RequestID: "test"}
+	if state, err := hook.Save(ctx, actor, server.URL, "0123456789abcdef"); err != nil || state.WorkedAt == nil {
+		t.Fatalf("Save() = %+v, %v", state, err)
 	}
 }
 
@@ -527,6 +664,18 @@ func TestHookSecretIsBoundToItsAddress(t *testing.T) {
 	var count int
 	if err := f.pool.QueryRow(t.Context(), `SELECT count(*) FROM carlina.change_listeners WHERE source_binding_id IS NULL`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("listeners after ending the hook: %d, %v", count, err)
+	}
+}
+
+func TestTheLengthOfASecretIsInCharacters(t *testing.T) {
+	f := newAnnounceFixture(t)
+	hook := announce.NewHook(f.pool, f.cipher, func(string) string { return "Photos" })
+	actor := settings.Actor{UserID: f.session.User.ID, SessionID: f.session.ID, RequestID: "test"}
+	for length, valid := range map[int]bool{15: false, 16: true, 256: true, 257: false} {
+		_, err := hook.Save(t.Context(), actor, "http://127.0.0.1:1/", strings.Repeat("ą", length))
+		if valid && err != nil || !valid && !errors.Is(err, announce.ErrInvalidSecret) {
+			t.Errorf("a secret of %d characters: %v", length, err)
+		}
 	}
 }
 

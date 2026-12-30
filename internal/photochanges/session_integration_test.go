@@ -40,7 +40,16 @@ func TestARequestLocksTheAccountBeforeItsSession(t *testing.T) {
 			go func() {
 				request <- pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { return hold(t.Context(), tx) })
 			}()
+			deadline := time.Now().Add(15 * time.Second)
 			for waiting := false; !waiting; time.Sleep(5 * time.Millisecond) {
+				select {
+				case err := <-request:
+					t.Fatalf("the request has not waited for the account: %v", err)
+				default:
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the request neither waits nor ends")
+				}
 				if err := f.pool.QueryRow(t.Context(), `
 					SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
 					t.Fatal(err)

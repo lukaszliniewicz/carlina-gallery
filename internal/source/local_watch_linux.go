@@ -4,7 +4,6 @@ package source
 
 import (
 	"encoding/binary"
-	"errors"
 	"os"
 	"strings"
 	"time"
@@ -45,7 +44,8 @@ func watchFolders(report func()) (*folderWatches, error) {
 func (watches *folderWatches) close() { _ = watches.events.Close() }
 
 // add watches a folder, or goes on with it. A folder that cannot be opened is a matter
-// for whoever lists it. An error means that the system allows no more.
+// for whoever lists it. An error means that the gallery may not read this one, or that the
+// system allows no more.
 func (watches *folderWatches) add(folder *localFolder, path string) error {
 	fd, err := folder.openInside(path, unix.O_PATH|unix.O_DIRECTORY)
 	if err != nil {
@@ -53,9 +53,6 @@ func (watches *folderWatches) add(folder *localFolder, path string) error {
 	}
 	defer unix.Close(fd) //nolint:errcheck
 	watch, err := addWatch(watches.fd, openedPath(fd), watchedChanges|unix.IN_ONLYDIR)
-	if errors.Is(err, unix.EACCES) {
-		return nil
-	}
 	if err == nil {
 		watches.looked[watch] = watches.scan
 	}

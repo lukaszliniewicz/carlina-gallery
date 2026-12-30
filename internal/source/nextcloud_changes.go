@@ -128,7 +128,7 @@ func (coordinator *Coordinator) LookAtChanges(ctx context.Context, link announce
 	defer coordinator.releaseRemote()
 
 	mapped := make([]lookChange, 0, len(changes))
-	toPaths := map[string]bool{}
+	there := map[string]bool{} // at the end, whether each name should be there
 	parents := make([]string, 0, 2*len(changes))
 	seenParents := map[string]bool{}
 	addParent := func(folder string) {
@@ -142,13 +142,14 @@ func (coordinator *Coordinator) LookAtChanges(ctx context.Context, link announce
 		if change.From != "" {
 			if remote, err := accountPathForLocal(link.Path, link.LocalPath, change.From); err == nil {
 				mappedChange.from = remote
+				there[remote] = false
 				addParent(path.Dir(remote))
 			}
 		}
 		if change.To != "" {
 			if remote, err := accountPathForLocal(link.Path, link.LocalPath, change.To); err == nil {
 				mappedChange.to = remote
-				toPaths[remote] = true
+				there[remote] = true
 				addParent(path.Dir(remote))
 			}
 		}
@@ -174,7 +175,7 @@ func (coordinator *Coordinator) LookAtChanges(ctx context.Context, link announce
 	}
 	oldNamesStay := false
 	for _, change := range mapped {
-		if change.from == "" || toPaths[change.from] {
+		if change.from == "" || there[change.from] {
 			continue
 		}
 		if listing, listed := look.listings[path.Dir(change.from)]; listed && listing.err == nil && listing.paths[change.from] {

@@ -272,6 +272,22 @@ func TestTooManyFoldersToWatch(t *testing.T) {
 	g.soon("without watches", "/a.jpg /c.jpg /trip/b.jpg")
 }
 
+// If the gallery may not read a folder, the one above says when that changes. Above the
+// whole source there is none, so then only frequent scans can find it out.
+func TestAFolderThatNobodyMayWatch(t *testing.T) {
+	for folder, unnoticed := range map[string]string{"": "10", "trip": "0"} {
+		g := newChanging(t)
+		g.write("a.jpg", "a")
+		g.write("trip/b.jpg", "b")
+		source.ForbidWatching(t, filepath.Join(g.folder, folder))
+		stop := g.startLooking()
+		g.soon("at the start", "/a.jpg /trip/b.jpg")
+		g.settled()
+		g.wantUnnoticed(unnoticed)
+		stop()
+	}
+}
+
 func TestADriveThatComesBack(t *testing.T) {
 	for _, place := range []bool{false, true} {
 		g := newChanging(t)
