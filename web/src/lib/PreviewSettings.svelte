@@ -29,7 +29,7 @@
     if (!now || same(choice, now)) choice = choiceOf(current);
     now = choiceOf(current);
     // Photos arrive, and the disk gets full, while the page is open.
-    if (Date.now() - explained > 60_000 || (current.photos && meanings?.photos === 0)) void explain();
+    if (answered === turns && (Date.now() - explained > 60_000 || (current.photos && meanings?.photos === 0))) void explain();
   });
   const status = $derived(setting.status);
   const changed = $derived(!!now && !same(choice, now));
@@ -43,13 +43,17 @@
   /** When the page last asked for the numbers. */
   let explained = 0;
   let turns = 0;
+  /** The last turn with an answer. Until then, the page does not ask again by itself. */
+  let answered = 0;
 
   // Without these numbers one can choose all the same.
   async function explain() {
     const turn = ++turns;
     explained = Date.now();
     const found = await getMeanings().catch(() => meanings);
-    if (turn === turns) meanings = found;
+    if (turn !== turns) return;
+    meanings = found;
+    answered = turn;
   }
 
   onMount(() => {

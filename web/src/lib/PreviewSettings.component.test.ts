@@ -114,6 +114,19 @@ describe('preview settings', () => {
     vi.useRealTimers();
   });
 
+  it('waits for slow numbers before it asks for them again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { server } = await show({}, { photos: 0, ready: 0 });
+    await vi.advanceTimersByTimeAsync(10);
+    const { promise, resolve } = Promise.withResolvers<Meanings>();
+    server.on(`GET ${path}/choices`, () => promise);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(server.calls(`GET ${path}/choices`)).toHaveLength(2);
+    resolve(meanings());
+    expect(await screen.findByText('For your 100,000 photos')).toBeTruthy();
+    vi.useRealTimers();
+  });
+
   it('does not warn when there is space for both', async () => {
     await show({ others: 50_000 }, { free_bytes: 10e9 });
     await screen.findByText('For your 100,000 photos');
