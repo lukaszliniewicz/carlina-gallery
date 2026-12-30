@@ -3,13 +3,13 @@
   import { goto } from '$app/navigation';
   import Back from '../frame/Back.svelte';
   import Bar from '../frame/Bar.svelte';
-  import { keepTrying } from '../keep-trying';
   import Photos from '../photos/Photos.svelte';
   import { questionIn } from '../photos/question';
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
   import { personOf, type Group } from './api';
+  import { keepUp } from './doing';
   import FacePicture from './FacePicture.svelte';
   import PersonForm from './PersonForm.svelte';
 
@@ -19,9 +19,11 @@
   let failed = $state<'gone' | 'problem'>();
   let editing = $state(false);
 
-  $effect(() => keepTrying((signal) => personOf(id, signal), (found) => (person = found), (why) => (failed = why)));
+  $effect(() => keepUp((signal) => personOf(id, signal), (found) => {
+    person = found;
+    failed = undefined;
+  }, (why) => (failed = why)));
 
-  const refresh = () => personOf(id).then((found) => (person = found), () => {});
   const within = $derived(`?person=${id}`);
   const may = $derived(person && session.mayChange(person.library));
 </script>
@@ -33,6 +35,7 @@
 
 {#snippet about()}
   {#if person}
+    {#if failed === 'problem'}<p class="form-message error" role="alert">{t.common.tryingAgain}</p>{/if}
     <div class="about">
       <span class="face"><FacePicture face={person.cover} /></span>
       <p>{t.photos.count(person.photos)}{#if person.hidden}<br />{t.people.isHidden}{/if}</p>
@@ -44,10 +47,10 @@
 
 {#if person}
   <Photos
-    question={questionIn(within)} {within} {person} title={person.name || t.people.unnamed} above={about} before={back} {end} onperson={refresh}
+    question={questionIn(within)} {within} {person} title={person.name || t.people.unnamed} above={about} before={back} {end}
     none={t.people.noPhotos} noneHelp={t.people.noPhotosHelp}
   />
-  {#if editing}<PersonForm {person} onchange={refresh} onjoin={(other) => void goto(`/people/${other.id}`, { replaceState: true })} onclose={() => (editing = false)} />{/if}
+  {#if editing}<PersonForm {person} onjoin={(other) => void goto(`/people/${other.id}`, { replaceState: true })} onclose={() => (editing = false)} />{/if}
 {:else}
   <Bar title={t.pages.people} before={back} />
   {#if failed === 'gone'}<main><h2>{t.people.gone}</h2><p>{t.people.goneHelp}</p></main>

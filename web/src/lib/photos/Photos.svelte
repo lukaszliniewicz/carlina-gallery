@@ -24,7 +24,7 @@
   import Picked from './Picked.svelte';
   import Timeline from './Timeline.svelte';
 
-  let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, above, arrivals, album, person, collect, before, end, onperson, oncount }: {
+  let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, above, arrivals, album, person, collect, before, end, oncount }: {
     question?: Question;
     /** The same question in the address of an opened photo, so that its arrows lead through these photos. */
     within?: string;
@@ -44,8 +44,6 @@
     album?: Album;
     /** These are the photos with somebody, who can be taken out of some of them. */
     person?: Person;
-    /** Something about this person has changed. */
-    onperson?: () => void;
     /** The album for which photos are being chosen here. Nothing else can be done with them then. */
     collect?: Album;
     /** How many photos there are now, when that has changed. */
@@ -128,7 +126,7 @@
 
 <!-- On the page of a person, a search goes on with their photos. -->
 <Bar title={heading} search={search || !!person} {before} children={end} />
-<Picked {list} {chosen} title={heading} {album} {person} {onperson} {collect} bind:placing onend={() => place()} />
+<Picked {list} {chosen} title={heading} {album} {person} {collect} bind:placing onend={() => place()} />
 <main>
   {#if conditions.length}
     <Labels {conditions} onall={list.total ? () => chosen.all() : undefined} onkeep={list.total && !collect ? () => (keeping = true) : undefined} />

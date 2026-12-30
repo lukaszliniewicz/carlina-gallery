@@ -1,12 +1,37 @@
 import { APIError } from '../auth';
+import { keepTrying } from '../keep-trying';
 import { refreshLists } from '../photos/list.svelte';
 import { t } from '../text';
 import { message } from '../ui/message.svelte';
 import { takeBack, type Done } from './api';
 
-/** Does something about a person and says what came of it, with the way back. `then` brings the page up to date. */
-export async function make(work: () => Promise<Done>, said: string, then: () => unknown = () => {}): Promise<boolean> {
-  const after = () => Promise.all([then(), refreshLists()]);
+const pages = new Set<() => unknown>();
+
+/** Calls `refresh` after each change of a person. The way back may be taken on another page than the change itself. */
+export function whenPeopleChange(refresh: () => unknown): () => void {
+  pages.add(refresh);
+  return () => void pages.delete(refresh);
+}
+
+/** Like `keepTrying`, and loads again after each change of a person. */
+export function keepUp<T>(...what: Parameters<typeof keepTrying<T>>): () => void {
+  let stop = keepTrying(...what);
+  const forget = whenPeopleChange(() => {
+    stop();
+    stop = keepTrying(...what);
+  });
+  return () => {
+    forget();
+    stop();
+  };
+}
+
+/** Does something about a person and says what came of it, with the way back. */
+export async function make(work: () => Promise<Done>, said: string): Promise<boolean> {
+  const after = () => {
+    for (const refresh of pages) refresh();
+    return refreshLists();
+  };
   try {
     const { undo } = await work();
     message.say(said, {

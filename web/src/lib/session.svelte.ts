@@ -26,6 +26,8 @@ class Session {
   /** The gallery has signed the person out, so they should learn why they see the sign-in page. */
   expired = $state(false);
   private opening?: Promise<void>;
+  /** How often the session has been read again. Only the latest answer counts. */
+  private asked = 0;
   /** The session that is being ended. Somebody can have signed in again before that is done. */
   private leaving?: { token: string; done: Promise<void> };
 
@@ -82,8 +84,11 @@ class Session {
 
   /** After something has changed what this person may do. */
   async refresh() {
+    const turn = ++this.asked;
+    const id = this.current?.session.id;
     const found = await getSession().catch(() => undefined);
-    if (found?.authenticated && this.phase === 'signed in') this.signedIn(found);
+    // Somebody can have signed in again before the answer came.
+    if (found?.authenticated && turn === this.asked && this.current && this.current.session.id === id) this.signedIn(found);
   }
 
   /** After something has changed what this gallery can do. */

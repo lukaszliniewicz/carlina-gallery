@@ -2,12 +2,11 @@
 <script lang="ts">
   import Back from '../frame/Back.svelte';
   import Bar from '../frame/Bar.svelte';
-  import { keepTrying } from '../keep-trying';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
   import Toast from '../ui/Toast.svelte';
   import { personOf, sort, unsure, type Face, type Group } from './api';
-  import { make } from './doing';
+  import { keepUp, make } from './doing';
   import FacePicture from './FacePicture.svelte';
 
   let { id }: { id: string } = $props();
@@ -18,6 +17,7 @@
   let faces = $state.raw<Face[]>([]);
   let wrong = $state.raw<string[]>([]);
   let failed = $state<'gone' | 'problem'>();
+  /** Until the next faces are here, so that nobody answers twice for the same ones. */
   let busy = $state(false);
 
   const load = (signal?: AbortSignal) => Promise.all([personOf(id, signal), unsure(id, some, signal)]);
@@ -27,9 +27,10 @@
     faces = found;
     wrong = [];
     failed = undefined;
+    busy = false;
   }
 
-  $effect(() => keepTrying(load, loaded, (why) => (failed = why)));
+  $effect(() => keepUp(load, loaded, (why) => (failed = why)));
 
   const right = $derived(faces.length - wrong.length);
 
@@ -37,9 +38,7 @@
   async function save({ id: now, name }: Group) {
     busy = true;
     const are = faces.map(({ id }) => id).filter((face) => !wrong.includes(face));
-    const refresh = () => load().then(loaded, () => (failed = 'problem'));
-    await make(() => sort(now, { are, are_not: wrong }), t.people.checked(faces.length, name), refresh);
-    busy = false;
+    if (!(await make(() => sort(now, { are, are_not: wrong }), t.people.checked(faces.length, name)))) busy = false;
     window.scrollTo({ top: 0 });
   }
 </script>
@@ -57,7 +56,7 @@
         {@const no = wrong.includes(face.id)}
         <li>
           <button
-            class={{ no }} type="button" aria-label={t.people.face(index + 1)} aria-pressed={!no}
+            class={{ no }} type="button" aria-label={t.people.face(index + 1)} aria-pressed={!no} disabled={busy}
             onclick={() => (wrong = no ? wrong.filter((other) => other !== face.id) : [...wrong, face.id])}
           ><FacePicture {face} />{#if no}<span><Icon name="close" /></span>{/if}</button>
         </li>

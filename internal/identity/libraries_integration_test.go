@@ -125,6 +125,17 @@ func TestEverybodyCanHaveALibraryOfTheirOwn(t *testing.T) {
 	if got := len(libraries(benID)); got != 1 {
 		t.Errorf("Ben has %d libraries after all this, want 1", got)
 	}
+
+	// Somebody can sign out while the new name is still on its way.
+	if err := repository.RevokeSession(t.Context(), anna, "user_logout", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.RenameLibrary(t.Context(), anna, id, "Too late", "test"); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Errorf("rename a library after signing out: %v", err)
+	}
+	if got := libraries(annaID); !slices.Contains(got, "mine owner") {
+		t.Errorf("Anna has %q after signing out", got)
+	}
 }
 
 func create(t *testing.T, repository *identity.Repository, session identity.Session, name, ownerID string, language ...string) error {

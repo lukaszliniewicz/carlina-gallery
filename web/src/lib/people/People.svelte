@@ -1,56 +1,67 @@
 <!-- Everybody who has a name, and the groups of faces that still need one. -->
 <script lang="ts">
+  import { untrack } from 'svelte';
   import Bar from '../frame/Bar.svelte';
-  import { keepTrying } from '../keep-trying';
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Toast from '../ui/Toast.svelte';
   import { message } from '../ui/message.svelte';
   import { decide, everybody, others, type Group, type People, type Person } from './api';
-  import { make } from './doing';
+  import { keepUp, make } from './doing';
   import Doubt from './Doubt.svelte';
   import FacePicture from './FacePicture.svelte';
   import Naming from './Naming.svelte';
 
   type More = 'small' | 'hidden';
+  type Opened = Partial<Record<More, { groups: Group[]; next?: string }>>;
 
   let known = $state.raw<People>();
   let problem = $state(false);
   /** The groups that are getting names, from the chosen one on */
   let naming = $state.raw<Group[]>();
   /** What is not on the page at first, as far as somebody has asked for it */
-  let more = $state.raw<Partial<Record<More, { groups: Group[]; next?: string }>>>({});
+  let more = $state.raw<Opened>({});
   let later = $state.raw<string[]>([]);
   let busy = $state(false);
+  let loading = $state(false);
 
   const doubt = $derived(known?.doubts.find(({ id }) => !later.includes(id)));
   /** With several libraries, it matters in which one somebody is. */
   const several = $derived(new Set(known?.people.map(({ library }) => library)).size > 1);
   const libraryOf = ({ library }: Person) => session.current?.memberships.find(({ library_id }) => library_id === library)?.library_name;
 
-  const loaded = (found: People) => {
-    known = found;
-    problem = false;
-  };
-  $effect(() => keepTrying(everybody, loaded, () => (problem = true)));
-
-  async function refresh() {
-    try {
-      const open = Object.keys(more) as More[];
-      const [found, lists] = await Promise.all([everybody(), Promise.all(open.map(async (which) => [which, await others(which)] as const))]);
-      loaded(found);
-      more = Object.fromEntries(lists);
-    } catch {
-      problem = true;
+  /** As many as somebody has already asked for, which can be several pages. */
+  async function asBefore(which: More, count: number, signal: AbortSignal) {
+    let { groups, next } = await others(which, undefined, signal);
+    while (next && groups.length < count) {
+      const page = await others(which, next, signal);
+      groups = [...groups, ...page.groups];
+      next = page.next;
     }
+    return { groups, next };
   }
+
+  async function load(signal: AbortSignal) {
+    loading = true;
+    const open = untrack(() => Object.entries(more)) as [More, { groups: Group[] }][];
+    const lists = open.map(async ([which, { groups }]) => [which, await asBefore(which, groups.length, signal)] as const);
+    const [found, opened] = await Promise.all([everybody(signal), Promise.all(lists)]);
+    return { found, opened: Object.fromEntries(opened) as Opened };
+  }
+
+  $effect(() => keepUp(load, ({ found, opened }) => {
+    known = found;
+    more = opened;
+    problem = loading = false;
+  }, () => (problem = true)));
 
   async function show(which: More) {
     const present = more[which];
     busy = true;
     try {
       const { groups, next } = await others(which, present?.next);
-      more = { ...more, [which]: { groups: [...(present?.groups ?? []), ...groups], next } };
+      // Everything can have been loaded again in the meantime.
+      if (more[which] === present) more = { ...more, [which]: { groups: [...(present?.groups ?? []), ...groups], next } };
     } catch {
       message.say(t.common.loadProblem);
     }
@@ -61,7 +72,7 @@
     if (!doubt) return;
     const { id, one, other } = doubt;
     busy = true;
-    if (await make(() => decide(id, same), !same ? t.people.apart : t.people.joined(one.name || other.name || t.people.unnamed), refresh)) later = [...later, id];
+    if (await make(() => decide(id, same), !same ? t.people.apart : t.people.joined(one.name || other.name || t.people.unnamed))) later = [...later, id];
     busy = false;
   }
 </script>
@@ -98,18 +109,18 @@
     {/if}
     {#if more.small}{@render unnamed(more.small.groups)}{/if}
     {#if known.small && (!more.small || more.small.next)}
-      <button class="quiet-action more" type="button" disabled={busy} onclick={() => show('small')}>{more.small ? t.people.more : t.people.small(known.small)}</button>
+      <button class="quiet-action more" type="button" disabled={busy || loading} onclick={() => show('small')}>{more.small ? t.people.more : t.people.small(known.small)}</button>
     {/if}
     {#if more.hidden}
       <header><h2>{t.people.hiddenOnes}</h2></header>
       <ul>{#each more.hidden.groups as person (person.id)}<li><a href="/people/{person.id}" aria-label={person.name ? undefined : t.people.unnamed}>{@render who(person)}</a></li>{/each}</ul>
     {/if}
     {#if known.hidden && (!more.hidden || more.hidden.next)}
-      <button class="quiet-action more" type="button" disabled={busy} onclick={() => show('hidden')}>{more.hidden ? t.people.more : t.people.showHidden(known.hidden)}</button>
+      <button class="quiet-action more" type="button" disabled={busy || loading} onclick={() => show('hidden')}>{more.hidden ? t.people.more : t.people.showHidden(known.hidden)}</button>
     {/if}
   {/if}
 </main>
-{#if naming}<Naming groups={naming} onchange={refresh} onclose={() => (naming = undefined)} />{:else}<Toast />{/if}
+{#if naming}<Naming groups={naming} onclose={() => (naming = undefined)} />{:else}<Toast />{/if}
 
 <style>
   main {

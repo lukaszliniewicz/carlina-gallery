@@ -121,6 +121,9 @@ describe('doing something with photos', () => {
     server.on('POST /api/v1/photos/archive', { photos: 3, place_withheld: 3 });
     await download(three);
     expect(message.text).toBe('You cannot download these files, because they say exactly where the photos were taken.');
+    server.on('POST /api/v1/photos/archive', { photos: 3, unavailable: 1, place_withheld: 2 });
+    await download(three);
+    expect(message.text).toMatch(/not available now \(1\).*exactly where the photos were taken \(2\)/);
     expect(click).toHaveBeenCalledOnce();
     server.on('POST /api/v1/photos/archive', { address: '/zip', photos: 3, place_withheld: 1 });
     await download(three);

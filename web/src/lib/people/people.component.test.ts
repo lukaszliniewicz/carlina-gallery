@@ -1,8 +1,10 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { createRawSnippet } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import Layout from '../../routes/(gallery)/people/+layout.svelte';
 import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
-import { library, session as signedIn } from '../../test/fixtures';
+import { config, library, session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos, summary } from '../../test/photos';
 import type { Details } from '../photos/api';
 import { session } from '../session.svelte';
@@ -102,6 +104,65 @@ describe('the page with all people', () => {
     expect(await screen.findByRole('link', { name: /Postman/ })).toBeTruthy();
   });
 
+  it('keeps all that somebody has asked for when a name is given', async () => {
+    const small = ['s1', 's2', 's3'].map((id, index) => somebody(id, '', { photos: 6 - index }));
+    let left = small;
+    server.on('GET /api/v1/people', answer({ groups: [], small: 3 }));
+    server.on('GET /api/v1/people/others', ({ query }: RecordedRequest) => {
+      const at = left.findIndex(({ id }) => id === query.get('after')) + 1;
+      return { groups: left.slice(at, at + 1), ...(at + 1 < left.length && { next: left[at].id }) };
+    });
+    server.on('PATCH /api/v1/people/s1', () => {
+      left = small.slice(1);
+      return { undo: 'u' };
+    });
+    render(PeoplePage);
+    await user.click(await button('Show 3 more, with only one or two faces'));
+    for (const photos of [6, 5]) {
+      await button(new RegExp(`${photos} photos. Who is this`));
+      await user.click(await button('Show more'));
+    }
+    await user.click(await button(/6 photos. Who is this/));
+    await user.type(screen.getByLabelText('Name'), 'Jan{Enter}');
+    await waitFor(() => expect(screen.queryByRole('button', { name: /6 photos. Who is this/ })).toBeNull());
+    for (const photos of [5, 4]) expect(await button(new RegExp(`${photos} photos. Who is this`))).toBeTruthy();
+  });
+
+  it('tries again by itself when it could not be loaded after a change', async () => {
+    const other = somebody('x', '', { photos: 3 });
+    server.on('GET /api/v1/people', answer({ doubts: [{ id: 'd1', one: anna, other }] }));
+    server.on('POST /api/v1/people/doubts/d1', { undo: 'u' });
+    render(PeoplePage);
+    await screen.findByRole('region', { name: 'Is this the same person?' });
+    server.on('GET /api/v1/people', status(503));
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const quick = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      await quick.click(screen.getByRole('button', { name: 'Yes' }));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(screen.getByRole('alert').textContent).toContain('tries again');
+      server.on('GET /api/v1/people', answer({ people: [{ ...anna, photos: 43 }] }));
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(screen.getByRole('link', { name: /43 photos/ })).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(server.calls('POST /api/v1/people/doubts/d1')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is only there while the gallery looks for people', () => {
+    const children = createRawSnippet(() => ({ render: () => '<p>Everybody</p>' }));
+    session.config = { ...config, people: false };
+    const page = render(Layout, { children });
+    expect(screen.getByText('This gallery does not look for people in the photos.')).toBeTruthy();
+    expect(screen.queryByText('Everybody')).toBeNull();
+    page.unmount();
+    session.config = { ...config, people: true };
+    render(Layout, { children });
+    expect(screen.getByText('Everybody')).toBeTruthy();
+  });
+
   it('says when nobody has been found yet, and how many photos are still to be searched', async () => {
     server.on('GET /api/v1/people', answer({ people: [], groups: [], unsearched: 1200 }));
     render(PeoplePage);
@@ -143,6 +204,49 @@ describe('the page of a person', () => {
     expect(server.calls('POST /api/v1/people/anna/join')[0].body).toEqual({ person: 'jan' });
   });
 
+  it('shows the other person as before when somebody takes that back there', async () => {
+    let jan = somebody('jan', 'Jan', { photos: 52 });
+    server.on('GET /api/v1/people', answer({ people: [anna, jan] }));
+    server.on('GET /api/v1/people/jan', () => jan);
+    server.on('POST /api/v1/people/anna/join', { undo: 'u' });
+    server.on('POST /api/v1/people/undo/u', () => {
+      jan = { ...jan, photos: 12 };
+      return status(204);
+    });
+    const page = render(PersonPage, { id: 'anna' });
+    await user.click(await button('Change the name'));
+    await user.clear(screen.getByLabelText('Name'));
+    await user.type(screen.getByLabelText('Name'), 'Jan');
+    await user.click(await button('Same person'));
+    await waitFor(() => expect(message.text).toBe('All photos are together now: Jan'));
+    page.unmount();
+    render(PersonPage, { id: 'jan' });
+    expect(await screen.findByText('52 photos')).toBeTruthy();
+    await user.click(await button('Undo'));
+    expect(await screen.findByText('12 photos')).toBeTruthy();
+  });
+
+  it('gets the new name also when it cannot be loaded at first', async () => {
+    server.on('PATCH /api/v1/people/anna', { undo: 'u' });
+    render(PersonPage, { id: 'anna' });
+    await user.click(await button('Change the name'));
+    await user.type(screen.getByLabelText('Name'), ' Maria');
+    server.on('GET /api/v1/people/anna', status(503));
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const quick = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      await quick.click(screen.getByRole('button', { name: 'Save' }));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(screen.getByRole('alert').textContent).toContain('tries again');
+      server.on('GET /api/v1/people/anna', { ...anna, name: 'Anna Maria' });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(screen.getByRole('heading', { name: 'Anna Maria' })).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('changes nothing for somebody who only looks', async () => {
     session.signedIn(signedIn({ memberships: [{ ...library, role: 'viewer' }] }));
     render(PersonPage, { id: 'anna' });
@@ -170,6 +274,30 @@ describe('checking faces', () => {
     await user.click(await button('1 is not Anna, 2 are'));
     expect(await screen.findByRole('heading', { name: 'All faces are checked' })).toBeTruthy();
     expect(server.calls('POST /api/v1/people/anna/faces')[0].body).toEqual({ are: ['a', 'c'], are_not: ['b'] });
+  });
+
+  it('waits for the next faces, also when they do not come at once', async () => {
+    window.scrollTo = vi.fn();
+    server.on('GET /api/v1/people/anna/faces', { faces: ['a', 'b'].map(face) });
+    server.on('POST /api/v1/people/anna/faces', { undo: 'u' });
+    render(Check, { id: 'anna' });
+    await button('All 2 are Anna');
+    server.on('GET /api/v1/people/anna/faces', status(503));
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const quick = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      await quick.click(screen.getByRole('button', { name: 'All 2 are Anna' }));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(screen.getByRole('alert').textContent).toContain('tries again');
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'All 2 are Anna' }).disabled).toBe(true);
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Face 1' }).disabled).toBe(true);
+      server.on('GET /api/v1/people/anna/faces', { faces: ['c'].map(face) });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'This is Anna' }).disabled).toBe(false);
+      expect(server.calls('POST /api/v1/people/anna/faces')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('goes on with the person into whom somebody was joined', async () => {

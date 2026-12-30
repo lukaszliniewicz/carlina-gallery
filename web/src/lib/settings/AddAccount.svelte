@@ -30,7 +30,10 @@
   function freeName(wanted: string) {
     const taken = libraries.map((library) => library.name.toLowerCase());
     let free = wanted;
-    for (let number = 2; taken.includes(free.toLowerCase()); number++) free = `${wanted} ${number}`;
+    for (let number = 2; taken.includes(free.toLowerCase()); number++) {
+      const end = ` ${number}`;
+      free = [...wanted].slice(0, 200 - end.length).join('') + end; // The gallery takes no longer ones.
+    }
     return free;
   }
 

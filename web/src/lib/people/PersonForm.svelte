@@ -7,9 +7,8 @@
   import { alike, make } from './doing';
   import NameField from './NameField.svelte';
 
-  let { person, onchange, onjoin, onclose }: {
+  let { person, onjoin, onclose }: {
     person: Person;
-    onchange: () => unknown;
     /** All photos are now with another one. */
     onjoin: (other: Person) => void;
     onclose: () => void;
@@ -36,7 +35,7 @@
     const what = { ...(name !== person.name && { name }), ...(hidden !== person.hidden && { hidden }) };
     if (other) {
       if (await make(() => join(person.id, other.id), t.people.joined(other.name))) onjoin(other);
-    } else if (!Object.keys(what).length || (await make(() => change(person.id, what), t.common.saved, onchange))) onclose();
+    } else if (!Object.keys(what).length || (await make(() => change(person.id, what), t.common.saved))) onclose();
     busy = false;
   }
 </script>

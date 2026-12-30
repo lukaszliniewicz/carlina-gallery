@@ -750,6 +750,7 @@ export const pl: Text = {
   },
 
   people: {
+    off: 'Ta galeria nie szuka osób na zdjęciach.',
     none: 'Nikogo jeszcze nie znaleziono',
     noneHelp: 'Galeria przegląda w tle wszystkie zdjęcia, zaczynając od najnowszych. Osoby pojawią się tutaj, gdy znajdzie tę samą twarz kilka razy.',
     unsearched: (photos) => `Zdjęcia, na których galeria jeszcze nie szukała twarzy: ${number(photos)}. Kogoś może tu więc brakować.`,
@@ -909,6 +910,8 @@ export const pl: Text = {
     withoutPlaces: (missing, all) =>
       `Pobrany plik nie zawiera części tych zdjęć (${number(missing)} z ${number(all)}). Ich pliki podają dokładne miejsce, a tutaj go nie widzisz.`,
     allPlaces: 'Nie możesz pobrać tych plików, bo podają dokładne miejsce zrobienia zdjęć.',
+    noneToDownload: (outOfReach, withPlaces) =>
+      `Nie możesz pobrać tych plików. Część jest w folderze, który jest teraz niedostępny (${number(outOfReach)}), a pozostałe podają dokładne miejsce zrobienia zdjęć (${number(withPlaces)}).`,
     otherNumber: 'W międzyczasie dodano lub usunięto zdjęcia. Spójrz jeszcze raz na ich liczbę i dopiero spróbuj ponownie.',
     tooMany: (most) => `Pojedynczo można zaznaczyć najwyżej ${most}. Zaznacz zamiast tego wszystkie albo mniej.`,
     refused: {
