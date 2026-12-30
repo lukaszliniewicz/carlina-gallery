@@ -335,15 +335,18 @@ func (cloud *changingCloud) MakeFolder(ctx context.Context, place string) (Local
 	}
 	// If the answer was lost, the folder can be there all the same.
 	made, lookErr := cloud.look(ctx, place)
-	if lookErr == nil && made.IsCollection {
+	switch {
+	case lookErr == nil && made.IsCollection:
 		return made, nil
+	case err == nil && !errors.Is(lookErr, ErrNotFound):
+		err = cloudRefuses(sourcemutation.NoAnswer, lookErr) // It is there, and a scan finds it.
 	}
 	return LocalEntry{}, cmp.Or(err, lookErr)
 }
 
 // RemoveFolder lets an empty folder go to the trash, because Nextcloud cannot delete one
 // only if it is empty. If somebody has saved something in there at the last moment, it
-// comes back.
+// comes back. If it cannot, it stays in the trash with that, and a scan has to look.
 func (cloud *changingCloud) RemoveFolder(ctx context.Context, place string) error {
 	cloud.forget()
 	there, err := cloud.At(ctx, place)
@@ -360,10 +363,12 @@ func (cloud *changingCloud) RemoveFolder(ctx context.Context, place string) erro
 	if err := cloud.Move(ctx, place, inTrash, there.mark()); err != nil {
 		return err
 	}
-	if err := empty(inTrash); err != nil {
-		return cmp.Or(cloud.Move(ctx, inTrash, place, there.mark()), err)
+	if err = empty(inTrash); err != nil {
+		if stays := cloud.Move(ctx, inTrash, place, there.mark()); stays != nil {
+			return cloudRefuses(sourcemutation.NoAnswer, stays)
+		}
 	}
-	return nil
+	return err
 }
 
 // PlaceInTrash has a number if a photo that was in the same folder before still has the
@@ -408,6 +413,9 @@ func (cloud *changingCloud) place(ctx context.Context, from, to, mark string) er
 		return cloudRefuses(sourcemutation.Refused, err)
 	}
 	_, etag, isFile := strings.Cut(mark, " ")
+	if isFile && etag == "" {
+		return ErrChanged // Nextcloud would move whatever is there.
+	}
 	if !isFile {
 		if err := cloud.stays(ctx, from, mark); err != nil {
 			return err
@@ -496,6 +504,9 @@ func (cloud *changingCloud) bringTo(ctx context.Context, to, mark string) error 
 		return ErrChanged
 	}
 	there, err := cloud.look(ctx, place)
+	if err == nil && isAnother(there.mark(), mark) {
+		err = ErrChanged // Somebody was faster.
+	}
 	if err != nil {
 		return err
 	}
@@ -588,14 +599,19 @@ func (photo *photoInCloudTrash) Look(ctx context.Context, place, _ string) (stri
 }
 
 func (photo *photoInCloudTrash) Move(ctx context.Context, from, to, _ string) error {
-	if err := photo.makeFolders(ctx, path.Dir(to)); err != nil {
+	if err := photo.makeFolders(ctx, path.Dir(to)); hasNoAnswer(err) {
+		return cloudRefuses(sourcemutation.Unreachable, err) // That was not about the photo.
+	} else if err != nil {
 		return err
 	}
 	find := func() (nextcloud.DAVTrashEntry, error) { return photo.find(ctx, from) }
 	err := cannotChange(photo.outOfTrash(ctx, to, photo.identity, find))
+	if hasNoAnswer(err) {
+		return fmt.Errorf("%w: %s", sourcemutation.ErrMayStillMove, err) //nolint:errorlint
+	}
 	if _, refused := errors.AsType[*CannotChange](err); refused {
 		// Whoever says why a photo cannot move says that it is where it was.
-		if _, left := find(); left != nil || hasNoAnswer(err) {
+		if _, left := find(); left != nil {
 			return fmt.Errorf("a photo has not come all the way out of the trash: %s", err) //nolint:errorlint
 		}
 	}

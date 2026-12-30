@@ -238,7 +238,11 @@ func TestNextcloudRefuses(t *testing.T) {
 				g.wantReason("make a folder", err, "folder_"+test.want)
 				_, err = g.trashFolder(folder, 1, 1)
 				g.wantReason("delete a folder", err, "folder_"+test.want)
-				g.filed(to(g.at("to")), 0, 0, map[string]string{photoOf(g, photos["in/a.jpg"]): test.want}, photoOf(g, photos["in/a.jpg"]))
+				reason := test.want
+				if reason == "unreachable" {
+					reason = "no_answer" // The photo has moved, and only its other file has not.
+				}
+				g.filed(to(g.at("to")), 0, 0, map[string]string{photoOf(g, photos["in/a.jpg"]): reason}, photoOf(g, photos["in/a.jpg"]))
 			} else if state := g.text(`SELECT state FROM carlina.connector_accounts`); state == "active" {
 				t.Error("nobody is asked for another password")
 			}
@@ -357,6 +361,13 @@ func TestChangedJustBeforeTheMove(t *testing.T) {
 		if g.photo("in/a.jpg") != photo {
 			t.Error("the photo is another one")
 		}
+	})
+	t.Run("a file that nobody could tell from another one", func(t *testing.T) {
+		g := inNextcloud(t, files)
+		photo := g.photo("in/a.jpg")
+		g.cloud.NoETag = func(name string) bool { return name == g.path("in/a.xmp") }
+		g.filed(to(g.at("to")), 0, 0, map[string]string{photo: "changed"}, photo)
+		g.wantFiles(files)
 	})
 	for name, change := range map[string]func(g *changing) error{
 		"a folder that moves":             func(g *changing) error { _, err := g.changeFolder(g.at("in"), "out", ""); return err },
@@ -513,12 +524,241 @@ func TestPhotosInAFolderInTheTrash(t *testing.T) {
 	g.wantState(a, "active completed")
 	g.wantFiles(map[string]string{"in/deep/b.jpg": "b", "d.jpg": "d", "in/a.jpg": "another", "in/a (2).jpg": "a", trash + "in/deep/c.jpg": "c"})
 
+	// Nextcloud does not say that something in there is a folder.
+	g.cloud.Unreadable = func(name string) bool { return path.Base(name) == "deep" }
+	g.checkTrash()
+	g.wantEmptied(c, false)
+	g.cloud.Unreadable = nil
+
 	g.cloud.EmptyTrash()
 	g.checkTrash()
 	g.wantEmptied(c, true)
 	if folders := number(t, g.gallery, `SELECT count(*) FROM carlina.source_folders WHERE in_trash`); folders != 0 {
 		t.Errorf("the gallery still knows %d folders in the trash", folders)
 	}
+}
+
+// A folder without photos is forgotten as well when it is not in the trash any more.
+func TestAFolderWithoutPhotosLeavesTheTrash(t *testing.T) {
+	g := inNextcloud(t, map[string]string{"in/notes.txt": "written", "b.jpg": "b"})
+	if _, err := g.trashFolder(g.at("in"), 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	g.wantFoldersInTrash("in the trash", 1)
+	g.checkTrash()
+	g.wantFoldersInTrash("still there", 1)
+	g.cloud.EmptyTrash()
+	g.checkTrash()
+	g.wantFoldersInTrash("deleted for good", 0)
+}
+
+func (g *changing) wantFoldersInTrash(when string, want int) {
+	g.Helper()
+	if folders := number(g.T, g.gallery, `SELECT count(*) FROM carlina.source_folders WHERE in_trash`); folders != want {
+		g.Fatalf("%s: the gallery knows %d folders in the trash, want %d", when, folders, want)
+	}
+}
+
+// A folder is not in the trash when a scan looks, and in there again before the scan writes
+// down what it has seen.
+func TestAFolderIsBackInTheTrashAfterTheLook(t *testing.T) {
+	g := inNextcloud(t, map[string]string{"in/a.jpg": "a", "b.jpg": "b"})
+	trashed, err := g.trashFolder(g.at("in"), 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := false
+	g.cloud.Fault = func(request, _ string) error {
+		if request != "trash" {
+			return nil
+		}
+		g.cloud.Fault = nil
+		g.wantReason("take back", g.undo(trashed.Change), "done")
+		g.before("SELECT FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR UPDATE", func() {
+			again = true
+			if trashed, err = g.trashFolder(g.at("in"), 1, 0); err != nil {
+				t.Error(err)
+			}
+		})
+		return nil
+	}
+	g.checkTrash()
+	if !again {
+		t.Fatal("the folder did not go to the trash again")
+	}
+	g.wantFoldersInTrash("after the look", 1)
+	g.wantReason("take back once more", g.undo(trashed.Change), "done")
+	g.wantFiles(map[string]string{"in/a.jpg": "a", "b.jpg": "b"})
+}
+
+// Nextcloud takes a photo out of the trash first, and somebody puts another file in that
+// place before it goes on.
+func TestAnotherFileOnTheWayOutOfTheTrash(t *testing.T) {
+	g := inNextcloud(t, map[string]string{"in/a.jpg": "a", "b.jpg": "b"})
+	photo := g.photo("in/a.jpg")
+	if _, err := g.trashFolder(g.at("in"), 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	exchanged := false
+	g.cloud.Fault = func(request, name string) error {
+		if request == "stat" && name == "/a.jpg" && !exchanged {
+			exchanged = true
+			g.cloud.Move("/a.jpg", "/mine.jpg")
+			g.cloud.Put("/a.jpg", []byte("of somebody else"), time.Now())
+		}
+		return nil
+	}
+	g.move(photo, sourcemutation.Restore)
+	g.cloud.Fault = nil
+	g.wantState(photo, "active completed")
+	g.wantFiles(map[string]string{"in/a.jpg": "a", "b.jpg": "b"})
+	if all := g.cloud.ContentOf("", ""); !exchanged || all["a.jpg"] != "of somebody else" {
+		t.Errorf("the other file has moved: %v", all)
+	}
+}
+
+// Nobody hears whether Nextcloud has taken a photo out of the trash. It can still do that
+// later, so the photo keeps the place where it is to go. A refusal is certain.
+func TestARestoreWithoutAnAnswer(t *testing.T) {
+	files := map[string]string{"in/a.jpg": "a", "b.jpg": "b"}
+	begin := func(t *testing.T, answer func(do func() error) error) (g *changing, photo string, attempt func()) {
+		g = inNextcloud(t, files)
+		photo = g.photo("in/a.jpg")
+		if _, err := g.trashFolder(g.at("in"), 1, 0); err != nil {
+			t.Fatal(err)
+		}
+		g.cloud.Answer = func(request, _ string, do func() error) error {
+			if request == "restore" {
+				return answer(do)
+			}
+			return do()
+		}
+		g.begin(photo, sourcemutation.Restore)
+		return g, photo, func() {
+			t.Helper()
+			g.later(t)
+			if _, err := g.worker.RunOnce(t.Context(), 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	place := `SELECT COALESCE(moving_to, '') FROM carlina.source_objects JOIN carlina.source_assets USING (source_object_id) WHERE asset_id = $1::uuid`
+	for name, happens := range map[string]bool{"done after some looks": true, "never done": false} {
+		t.Run(name, func(t *testing.T) {
+			var late func() error
+			g, photo, attempt := begin(t, func(do func() error) error { late = do; return errLost })
+			for range 7 { // More often than a job may fail.
+				attempt()
+				if to := g.text(place, photo); to != g.path("in/a.jpg") {
+					t.Fatalf("the place of the photo is %q", to)
+				}
+			}
+			g.wantState(photo, "restore_pending requested")
+			if happens {
+				if err := late(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g.cloud.Answer = nil
+			attempt()
+			g.wantState(photo, "active completed")
+			g.wantFiles(files)
+		})
+	}
+	t.Run("refused", func(t *testing.T) {
+		g, photo, attempt := begin(t, func(func() error) error { return nextcloud.ErrDAVForbidden })
+		attempt()
+		g.wantState(photo, "trashed rolled_back source.refused")
+		if to := g.text(place, photo); to != "" {
+			t.Errorf("the photo keeps the place %q", to)
+		}
+	})
+	t.Run("only its folder has no answer", func(t *testing.T) {
+		g, photo, attempt := begin(t, func(do func() error) error { return do() })
+		g.cloud.Answer = func(string, string, func() error) error { return errLost }
+		attempt()
+		g.wantState(photo, "trashed rolled_back source.unreachable")
+	})
+}
+
+// The gallery makes or removes a folder, and then Nextcloud does not say what has become of
+// it. A scan finds out.
+func TestAFolderThatNobodySees(t *testing.T) {
+	soon := `SELECT (next_scan_at <= clock_timestamp())::text FROM carlina.source_bindings WHERE source_binding_id = $1::uuid`
+	wantScan := func(g *changing, what string, err error) {
+		g.Helper()
+		g.wantReason(what, err, "folder_no_answer")
+		if due := g.text(soon, g.source); due != "true" {
+			g.Errorf("%s: a scan is due: %s", what, due)
+		}
+	}
+	t.Run("a new one", func(t *testing.T) {
+		g := inNextcloud(t, map[string]string{"a.jpg": "a"})
+		g.exec(t, `UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp() + interval '1 hour'`)
+		made := false
+		g.cloud.Answer = func(_, _ string, do func() error) error { made = true; return do() }
+		g.cloud.Fault = func(string, string) error {
+			if made {
+				return errLost
+			}
+			return nil
+		}
+		_, err := g.sources.MakeFolder(t.Context(), g.session, g.at(""), "new", "test")
+		wantScan(g, "make a folder", err)
+		g.cloud.Answer, g.cloud.Fault = nil, nil
+		g.work(t)
+		g.at("new")
+	})
+	t.Run("one with a file from the last moment", func(t *testing.T) {
+		g := inNextcloud(t, map[string]string{"a.jpg": "a"})
+		made := g.made(g.sources.MakeFolder(t.Context(), g.session, g.at(""), "new", "test"))
+		g.exec(t, `UPDATE carlina.source_bindings SET next_scan_at = clock_timestamp() + interval '1 hour'`)
+		g.cloud.Answer = func(request, _ string, do func() error) error {
+			if request == "restore" {
+				return nextcloud.ErrDAVForbidden
+			}
+			g.write("new/late.txt", "late")
+			return do()
+		}
+		wantScan(g, "take back the folder", g.undo(made.Change))
+		g.cloud.Answer = nil
+		g.wantFiles(map[string]string{"a.jpg": "a", trash + "new/late.txt": "late"})
+	})
+}
+
+// Somebody disconnects their account while nobody knows what becomes of a photo, and then
+// somebody else connects it. For the gallery the files are the same, so nothing else happens
+// to the photo, and a scan of the other person finds out where it is.
+func TestTheAccountBelongsToSomebodyElseMeanwhile(t *testing.T) {
+	g := inNextcloud(t, map[string]string{"in/a.jpg": "a", "to/b.jpg": "b"})
+	photo := g.photo("in/a.jpg")
+	g.cloud.Answer = func(_, _ string, _ func() error) error { return errLost }
+	g.filed(to(g.at("to")), 0, 0, map[string]string{photo: "no_answer"}, photo)
+	g.cloud.Answer = nil
+	if err := g.people.RevokeNextcloudConnector(t.Context(), g.session, g.account, "test"); err != nil {
+		t.Fatal(err)
+	}
+	friend := g.person(t, "friend", "admin", "owner")
+	account, err := source.SignInForTest(t, g.pool, g.people, friend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if account == g.account {
+		t.Fatal("the account is still that of the first person")
+	}
+	added, err := g.sources.CreateGrant(t.Context(), friend, source.CreateGrantInput{ConnectorAccountID: account, LibraryID: g.library, RootPath: cloudFolder}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moving := `SELECT carlina.is_moving($1::uuid, $2)::text`
+	for _, place := range []string{"in/a.jpg", "to/a.jpg"} {
+		if is := g.text(moving, added.Grant.ID, g.path(place)); is != "true" {
+			t.Errorf("for the other person, %s is moving: %s", place, is)
+		}
+	}
+	g.overdue()
+	g.scan(t)
+	g.wantOpenMoves("after a scan of the other person", 0)
 }
 
 // What is in the trash of Nextcloud is deleted for good only there.
@@ -585,13 +825,12 @@ func TestWhoMayChangeFilesInNextcloud(t *testing.T) {
 		_, err = g.sources.TrashFolder(t.Context(), session, folder, source.Confirmed{}, "test")
 		g.wantReason(name+" deletes a folder", err, folders)
 		result, err := g.changePhotos(t.Context(), session, `{"rename":{"name":"new"}}`, photo)
-		if got := ""; err != nil || len(result.Refused) > 0 {
-			if len(result.Refused) > 0 {
-				got = result.Refused[0].Reason
-			}
-			if err != nil || got != renames {
-				t.Errorf("%s renames a photo: %q, %v, want %q", name, got, err, renames)
-			}
+		got := ""
+		if len(result.Refused) > 0 {
+			got = result.Refused[0].Reason
+		}
+		if err != nil || got != renames {
+			t.Errorf("%s renames a photo: %q, %v, want %q", name, got, err, renames)
 		}
 		if _, err := g.changePhotos(t.Context(), session, to(target), photo); (err == nil) != (photos == "") {
 			t.Errorf("%s moves a photo: %v", name, err)

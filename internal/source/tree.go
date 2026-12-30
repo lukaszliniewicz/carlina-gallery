@@ -220,6 +220,7 @@ func (tree *nextcloudTree) trash(ctx context.Context, folders []string) (identit
 		}
 		if err := tree.walkTrash(ctx, able, entry.Href, func(_ string, inside nextcloud.DAVEntry) error {
 			add(inside.FileID)
+			certain = certain && !inside.Unreadable && !inside.BadName // It can be a folder.
 			return nil
 		}); err != nil {
 			return nil, false, err

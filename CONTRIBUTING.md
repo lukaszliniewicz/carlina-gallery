@@ -27,7 +27,7 @@ pgvector and PostGIS, holds the catalogue and the job queue.
 | `internal/previews`, `internal/faces` | Which photos have their previews, which were searched for faces, the vectors of these faces, and which files can go |
 | `internal/people` | Whose these faces are: the job that sorts them, what somebody says about them, and the way back |
 | `internal/search`, `internal/providers` | Search by meaning, and the AI services it can use |
-| `internal/searchmodel` | The model for it that the gallery runs itself. `python3 scripts/make_search_model.py` makes its files |
+| `internal/searchmodel` | The model for it that the gallery runs itself. `uv run scripts/make_search_model.py` makes its files, and needs [uv](https://docs.astral.sh/uv/) |
 | `internal/consents` | Which photos an AI service outside the house may have |
 | `internal/queue`, `internal/descriptions` | The queue of photos that AI models describe, and what they have seen |
 | `internal/placenames` | The list of places and where a photo was taken. `python3 scripts/make_places.py` makes a new list |

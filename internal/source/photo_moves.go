@@ -183,6 +183,9 @@ func (coordinator *Coordinator) MovePhotos(ctx context.Context, wish PhotosToMov
 		if problem := group.move.run(ctx, files); problem != nil {
 			group.stays = photoProblem(problem)
 			if err := group.move.settle(ctx, files, problem); err != nil {
+				if isSilent(err) {
+					group.stays = sourcemutation.NoAnswer // Some of its files can have moved.
+				}
 				continue // A scan finds out when the time of the move is over.
 			}
 			if group.move.arrived() {
@@ -395,8 +398,8 @@ func (plan *photoPlan) group(ctx context.Context, id, folder, stem string, bySte
 		}
 		if other := err != nil || entry.IsCollection; other && !known {
 			continue // for example a folder with the name "a.xmp"
-		} else if other || known && file.ETag != entry.ETag {
-			group.reason = sourcemutation.FileChanged
+		} else if other || known && file.ETag != entry.ETag || entry.ETag == "" {
+			group.reason = sourcemutation.FileChanged // Without an ETag, nobody could tell later.
 		}
 		if file.Photo != "" {
 			group.photos = append(group.photos, file.Photo)

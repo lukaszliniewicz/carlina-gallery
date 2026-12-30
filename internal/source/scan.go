@@ -531,16 +531,17 @@ func (scan *scan) write(ctx context.Context, change func(pgx.Tx) error) error {
 	})
 }
 
-// checkTrash finds out which photos in the trash have no file there any more, because
-// Nextcloud or somebody else has deleted it, so that nobody is offered to restore
-// them. If one is there after all, the next check offers it again.
+// checkTrash finds out which photos and folders in the trash are not there any more, because
+// Nextcloud or somebody else has deleted them, so that nobody is offered to restore them.
+// If a photo is there after all, the next check offers it again.
 func (scan *scan) checkTrash(ctx context.Context) error {
 	var askedAt time.Time
 	err := scan.write(ctx, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 			UPDATE carlina.source_bindings SET trash_checked_at = clock_timestamp()
 			WHERE source_binding_id = $1::uuid AND COALESCE(trash_checked_at < clock_timestamp() - $2::interval, TRUE)
-			  AND EXISTS (SELECT FROM carlina.source_objects WHERE source_binding_id = $1::uuid AND mutation_state = 'trashed')
+			  AND (EXISTS (SELECT FROM carlina.source_objects WHERE source_binding_id = $1::uuid AND mutation_state = 'trashed')
+				OR EXISTS (SELECT FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND in_trash))
 			RETURNING trash_checked_at`, scan.sourceID, trashCheckEvery).Scan(&askedAt)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -578,7 +579,7 @@ func (scan *scan) checkTrash(ctx context.Context) error {
 		_, err = tx.Exec(ctx, `
 			DELETE FROM carlina.source_folders
 			WHERE source_binding_id = $1::uuid AND in_trash AND external_id = ANY($2::text[]) AND external_id <> ALL($3::text[])
-			  AND NOT carlina.is_moving($1::uuid, path)`, scan.sourceID, folders, kept)
+			  AND NOT carlina.is_moving($1::uuid, path, $4)`, scan.sourceID, folders, kept, askedAt)
 		return err
 	}); err != nil {
 		return fmt.Errorf("record what is no longer in the trash: %w", err)

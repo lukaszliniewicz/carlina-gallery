@@ -188,7 +188,7 @@ func (scan *scan) checkLocalTrash(ctx context.Context, tree *localTree, askedAt 
 			return fmt.Errorf("read what is in the trash: %w", err)
 		}
 		if len(files) == 0 {
-			return scan.forgetEmptiedFolders(ctx, tree)
+			return scan.forgetEmptiedFolders(ctx, tree, askedAt)
 		}
 		last = files[len(files)-1]
 		var different, etags []string
@@ -226,7 +226,7 @@ func (scan *scan) checkLocalTrash(ctx context.Context, tree *localTree, askedAt 
 // forgetEmptiedFolders is for folders that went to the trash as a whole and are not there
 // any more, because everything in them has come back or is gone for good. One that is just
 // coming back has left the trash as well, but keeps its row.
-func (scan *scan) forgetEmptiedFolders(ctx context.Context, tree *localTree) error {
+func (scan *scan) forgetEmptiedFolders(ctx context.Context, tree *localTree, askedAt time.Time) error {
 	rows, _ := scan.connection.Query(ctx, `SELECT path FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND in_trash`, scan.sourceID)
 	paths, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
@@ -242,7 +242,7 @@ func (scan *scan) forgetEmptiedFolders(ctx context.Context, tree *localTree) err
 	return scan.write(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			DELETE FROM carlina.source_folders
-			WHERE source_binding_id = $1::uuid AND in_trash AND path = ANY($2::text[]) AND NOT carlina.is_moving($1::uuid, path)`, scan.sourceID, gone)
+			WHERE source_binding_id = $1::uuid AND in_trash AND path = ANY($2::text[]) AND NOT carlina.is_moving($1::uuid, path, $3)`, scan.sourceID, gone, askedAt)
 		return err
 	})
 }

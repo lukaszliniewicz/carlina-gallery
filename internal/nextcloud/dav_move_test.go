@@ -138,6 +138,10 @@ func TestAFileIsFoundByItsID(t *testing.T) {
 	if entry, err := client.FindDAVEntry(t.Context(), "user", login, testPassword, "42"); err != nil || entry.Path != "/deep/a b.jpg" {
 		t.Errorf("beside a name that cannot be used: %+v, %v", entry, err)
 	}
+	client, _ = answering(t, http.StatusMultiStatus, strings.Replace(fmt.Sprintf(foundEntries, "files/user/deep", "files/user/deep"), "a%20b.jpg", "%FF.jpg", 1))
+	if _, err := client.FindDAVEntry(t.Context(), "user", login, testPassword, "42"); !errors.Is(err, ErrInvalidResponse) {
+		t.Errorf("a file that is there with a name that cannot be used: %v", err)
+	}
 	for _, id := range []string{"", "42</d:literal>", "4 2"} {
 		if _, err := client.FindDAVEntry(t.Context(), "o'neil & co", login, testPassword, id); !errors.Is(err, ErrInvalidResponse) {
 			t.Errorf("the ID %q: %v", id, err)
