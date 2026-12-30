@@ -454,20 +454,41 @@ func (repository *Repository) recordNextcloudVerified(ctx context.Context, sessi
 }
 
 // recordReconciliation connects an upload with the file and the import that it has
-// become. What becomes of the import is written down by triggers.
+// become. What becomes of the import later is written down by triggers. They do not know
+// the upload before, so the import counts as it is now: it can be over already.
+//
+// Nobody has to have the right to upload here. The file is in its folder and was recorded
+// for somebody who had it, and this only says what has become of it.
 func (repository *Repository) recordReconciliation(ctx context.Context, session identity.Session,
 	request CreateRequest, uploadID, libraryID string, result source.UploadReconcileResult,
 ) (Status, error) {
 	materialization := result.Materialization
+	transaction, err := repository.pool.Begin(ctx)
+	if err != nil {
+		return Status{}, fmt.Errorf("begin the record of an upload: %w", err)
+	}
+	defer transaction.Rollback(ctx) //nolint:errcheck
+	// Whoever ends the import or the inspection waits, and then finds the upload.
+	var imported, assetID, revisionID, jobID string
+	err = transaction.QueryRow(ctx, `
+		SELECT state, asset_id::text, COALESCE(revision_id::text, ''), COALESCE(inspection_job_id::text, '')
+		FROM carlina.source_materializations WHERE materialization_id = $1::uuid FOR SHARE`, materialization.ID).Scan(
+		&imported, &assetID, &revisionID, &jobID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Status{}, ErrConflict
+	}
+	if err != nil {
+		return Status{}, fmt.Errorf("read the import of an upload: %w", err)
+	}
 	state, failure := StateReconciling, ""
-	assetID, revisionID, jobID := "", "", ""
-	switch materialization.State {
+	switch imported {
 	case "cached":
-		if materialization.AssetID == "" || materialization.RevisionID == "" || materialization.InspectionJobID == "" {
-			return Status{}, ErrConflict
+		var inspected string
+		if err := transaction.QueryRow(ctx, `
+			SELECT state FROM carlina.asset_revisions WHERE revision_id = $1::uuid FOR SHARE`, revisionID).Scan(&inspected); err != nil {
+			return Status{}, fmt.Errorf("read the photo of an upload: %w", err)
 		}
-		assetID, revisionID, jobID = materialization.AssetID, materialization.RevisionID, materialization.InspectionJobID
-		switch materialization.InspectionState {
+		switch inspected {
 		case "ready":
 			state = StateReady
 		case "failed":
@@ -477,12 +498,10 @@ func (repository *Repository) recordReconciliation(ctx context.Context, session 
 		}
 	case "failed":
 		state, failure = StateFailed, "source_materialization_failed"
+		assetID, revisionID, jobID = "", "", ""
+	default:
+		assetID, revisionID, jobID = "", "", ""
 	}
-	transaction, err := repository.pool.Begin(ctx)
-	if err != nil {
-		return Status{}, fmt.Errorf("begin the record of an upload: %w", err)
-	}
-	defer transaction.Rollback(ctx) //nolint:errcheck
 	status, err := scanStatus(transaction.QueryRow(ctx, `
 		UPDATE carlina.upload_intents
 		SET source_object_id = $2::uuid, materialization_id = $3::uuid, state = $4,

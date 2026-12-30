@@ -365,6 +365,28 @@ func TestOnlyTheFileThatWasReadIsDeleted(t *testing.T) {
 	}
 }
 
+// A file that is gone is gone, also if the disk does not confirm it.
+func TestADiskThatDoesNotConfirmADeletion(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	fill(t, root, map[string]string{trashFolder + "/a.jpg": "a"})
+	file := openInTrash(t, openTestFolder(t, root, "/"), "/"+trashFolder+"/a.jpg")
+	// A folder that is open like this can lose files, but not be synced.
+	parent, err := unix.Open(filepath.Join(root, trashFolder), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unix.Close(file.parent)
+	file.parent = parent
+	if err := syncFolder(parent); err == nil {
+		t.Fatal("the disk confirms everything")
+	}
+	if err := file.Delete(); err != nil {
+		t.Errorf("delete = %v", err)
+	}
+	wantContent(t, root, "afterwards", map[string]string{})
+}
+
 func TestAFileThatIsNotInTheTrash(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

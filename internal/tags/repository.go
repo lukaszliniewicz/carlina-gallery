@@ -101,14 +101,17 @@ func (repository *Repository) applyTaxonomyOnce(ctx context.Context, actor Actor
 		return TaxonomyStatus{}, fmt.Errorf("begin taxonomy command: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	if _, err := authorizeLibrary(ctx, tx, actor, input.LibraryID, true, false); err != nil {
+	// Whoever changes the tags of photos holds their membership first and the tags of the
+	// library last. In another order the two could wait for each other.
+	if _, err := authorizeLibrary(ctx, tx, actor, input.LibraryID, true, true); err != nil {
 		return TaxonomyStatus{}, err
 	}
 	state, err := lockTaxonomyState(ctx, tx, input.LibraryID)
 	if err != nil {
 		return TaxonomyStatus{}, err
 	}
-	if _, err := authorizeLibrary(ctx, tx, actor, input.LibraryID, true, true); err != nil {
+	// Somebody can have signed out while this waited.
+	if _, err := authorizeLibrary(ctx, tx, actor, input.LibraryID, true, false); err != nil {
 		return TaxonomyStatus{}, err
 	}
 	if replay, err := readTaxonomyReplay(ctx, tx, input.LibraryID, actor.UserID, input.IdempotencyKey); err != nil {

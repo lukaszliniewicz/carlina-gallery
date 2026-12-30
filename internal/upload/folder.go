@@ -23,8 +23,11 @@ type folderUpload struct {
 	id     string
 	target source.UploadTarget
 	part   string
-	// What follows was stored by an earlier request, if there was one.
-	earlierPart, outcome, etag, sha256 string
+	// again: there was an earlier request. earlier is the part of that one.
+	again   bool
+	earlier string
+	// What has been stored about the file, if it was there already.
+	outcome, etag, sha256 string
 	// imported: the gallery has the file, and what becomes of it is up to the import.
 	imported bool
 }
@@ -51,18 +54,9 @@ func (repository *Repository) createInFolder(ctx context.Context, session identi
 	if err != nil {
 		return Status{}, mapSourceError(err)
 	}
-	upload, err := database.Retry(ctx, func() (folderUpload, error) {
-		return repository.prepareFolderUpload(ctx, session, request, target)
-	})
+	upload, err := repository.beginFolderUpload(ctx, session, request, target)
 	if err != nil {
 		return Status{}, err
-	}
-	if upload.earlierPart != "" {
-		// Another request with this key can still be at work. Without its part it
-		// cannot come to an end any more.
-		if err := repository.folders.RemovePart(ctx, target.SourceBindingID, target.FinalPath, upload.earlierPart); err != nil {
-			return Status{}, mapSourceError(err)
-		}
 	}
 	arrived := upload.outcome == "verified"
 	if !arrived && upload.etag != "" {
@@ -96,8 +90,42 @@ func (repository *Repository) createInFolder(ctx context.Context, session identi
 	return repository.recordReconciliation(ctx, session, request, upload.id, target.LibraryID, recorded)
 }
 
+// beginFolderUpload gives each request a part of its own. That of an earlier one is
+// deleted before its name is forgotten: if the folder is not there just now, somebody can
+// still delete it later.
+func (repository *Repository) beginFolderUpload(ctx context.Context, session identity.Session, request CreateRequest,
+	target source.UploadTarget,
+) (folderUpload, error) {
+	for {
+		upload, err := database.Retry(ctx, func() (folderUpload, error) {
+			return repository.prepareFolderUpload(ctx, session, request, target)
+		})
+		if err != nil || !upload.again {
+			return upload, err
+		}
+		if upload.earlier != "" {
+			// The earlier request can still be at work. Without its part it cannot come
+			// to an end any more, unless the file has got its name just now.
+			if err := repository.folders.RemovePart(ctx, target.SourceBindingID, target.FinalPath, partName(upload.earlier)); err != nil {
+				return folderUpload{}, mapSourceError(err)
+			}
+		}
+		err = repository.pool.QueryRow(ctx, `
+			UPDATE carlina.upload_intents SET spool_token = $2
+			WHERE upload_id = $1::uuid AND spool_token IS NOT DISTINCT FROM NULLIF($3, '')
+			RETURNING COALESCE(remote_outcome, ''), COALESCE(remote_etag, ''), COALESCE(sha256, ''), materialization_id IS NOT NULL`,
+			upload.id, upload.part, upload.earlier).Scan(&upload.outcome, &upload.etag, &upload.sha256, &upload.imported)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue // One more request has come in between, and has a part as well.
+		}
+		if err != nil {
+			return folderUpload{}, fmt.Errorf("go on with an upload: %w", err)
+		}
+		return upload, nil
+	}
+}
+
 // prepareFolderUpload stores an upload, or finds the one that the browser goes on with.
-// It gives each request a part of its own.
 func (repository *Repository) prepareFolderUpload(ctx context.Context, session identity.Session, request CreateRequest,
 	target source.UploadTarget,
 ) (folderUpload, error) {
@@ -121,12 +149,11 @@ func (repository *Repository) prepareFolderUpload(ctx context.Context, session i
 		var same bool
 		var state, failure, earlier string
 		err = tx.QueryRow(ctx, `
-			SELECT upload_id::text, state, COALESCE(failure_code, ''), COALESCE(spool_token, ''), COALESCE(remote_outcome, ''),
-				COALESCE(remote_etag, ''), COALESCE(sha256, ''), materialization_id IS NOT NULL,
+			SELECT upload_id::text, state, COALESCE(failure_code, ''), COALESCE(spool_token, ''),
 				(destination_id, relative_child, filename, declared_media_type, remote_final_path) IS NOT DISTINCT FROM ($3, $4, $5, $6, $7)
 			FROM carlina.upload_intents WHERE actor_user_id = $1::uuid AND idempotency_key = $2 FOR UPDATE`,
 			session.User.ID, request.IdempotencyKey, request.DestinationID, request.RelativeChild, request.Filename, request.DeclaredMedia,
-			target.FinalPath).Scan(&upload.id, &state, &failure, &earlier, &upload.outcome, &upload.etag, &upload.sha256, &upload.imported, &same)
+			target.FinalPath).Scan(&upload.id, &state, &failure, &earlier, &same)
 		event := "upload.intent_replayed"
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
@@ -148,15 +175,9 @@ func (repository *Repository) prepareFolderUpload(ctx context.Context, session i
 		case state == StateFailed && failure != failureExpired:
 			return storedFailure(failure)
 		default:
-			if earlier != "" {
-				upload.earlierPart = partName(earlier)
-			}
+			upload.again, upload.earlier = true, earlier
 			if err := goOn(ctx, tx, upload.id); err != nil {
 				return err
-			}
-			if _, err := tx.Exec(ctx, `
-				UPDATE carlina.upload_intents SET spool_token = $2 WHERE upload_id = $1::uuid`, upload.id, token); err != nil {
-				return fmt.Errorf("go on with an upload: %w", err)
 			}
 		}
 		return insertAudit(ctx, tx, session, target.LibraryID, event, upload.id, request.RequestID,
@@ -230,7 +251,8 @@ func (repository *Repository) recordWritten(ctx context.Context, session identit
 		}
 		var mayChange bool
 		if err := tx.QueryRow(ctx, `
-			SELECT state = 'active' AND may_change FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR SHARE`,
+			SELECT source.may_change AND `+source.ReadableSourceSQL+` FROM carlina.source_bindings AS source
+			WHERE source.source_binding_id = $1::uuid FOR SHARE OF source`,
 			upload.target.SourceBindingID).Scan(&mayChange); err != nil {
 			return fmt.Errorf("check the folder of an upload: %w", err)
 		}
@@ -290,28 +312,33 @@ func (repository *Repository) removeLeftParts(ctx context.Context) error {
 		return nil
 	}
 	type left struct{ ID, SourceID, Path, Token string }
-	rows, _ := repository.pool.Query(ctx, `
-		SELECT upload_id::text, source_binding_id::text, remote_final_path, spool_token FROM carlina.upload_intents
-		WHERE destination_kind = 'local_folder' AND spool_token IS NOT NULL AND state IN ('failed', 'conflict')
-		ORDER BY updated_at DESC LIMIT 1000`)
-	parts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[left])
-	if err != nil {
-		return fmt.Errorf("read what uploads have left in folders: %w", err)
-	}
 	var problems error
-	for _, part := range parts {
-		err := repository.folders.RemovePart(ctx, part.SourceID, part.Path, partName(part.Token))
-		var away *source.CannotChange
-		if errors.As(err, &away) {
-			continue
-		}
-		if err == nil {
-			_, err = repository.pool.Exec(ctx, `
-				UPDATE carlina.upload_intents SET spool_token = NULL WHERE upload_id = $1::uuid AND spool_token = $2`, part.ID, part.Token)
-		}
+	for last := "00000000-0000-0000-0000-000000000000"; ; {
+		rows, _ := repository.pool.Query(ctx, `
+			SELECT upload_id::text, source_binding_id::text, remote_final_path, spool_token FROM carlina.upload_intents
+			WHERE destination_kind = 'local_folder' AND spool_token IS NOT NULL AND state IN ('failed', 'conflict') AND upload_id > $1::uuid
+			ORDER BY upload_id LIMIT 1000`, last)
+		parts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[left])
 		if err != nil {
-			problems = errors.Join(problems, fmt.Errorf("delete what an upload has left in a folder: %w", err))
+			return errors.Join(problems, fmt.Errorf("read what uploads have left in folders: %w", err))
+		}
+		if len(parts) == 0 {
+			return problems
+		}
+		last = parts[len(parts)-1].ID
+		for _, part := range parts {
+			err := repository.folders.RemovePart(ctx, part.SourceID, part.Path, partName(part.Token))
+			var away *source.CannotChange
+			if errors.As(err, &away) {
+				continue
+			}
+			if err == nil {
+				_, err = repository.pool.Exec(ctx, `
+					UPDATE carlina.upload_intents SET spool_token = NULL WHERE upload_id = $1::uuid AND spool_token = $2`, part.ID, part.Token)
+			}
+			if err != nil {
+				problems = errors.Join(problems, fmt.Errorf("delete what an upload has left in a folder: %w", err))
+			}
 		}
 	}
-	return problems
 }

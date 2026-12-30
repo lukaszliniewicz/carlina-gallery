@@ -296,7 +296,6 @@ type Materialization struct {
 	State           string
 	RevisionID      string
 	InspectionJobID string
-	InspectionState string
 }
 
 // MaterializationOriginal is an internal-worker stream whose authorization

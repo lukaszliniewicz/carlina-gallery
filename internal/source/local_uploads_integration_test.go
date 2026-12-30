@@ -11,11 +11,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/upload"
@@ -32,6 +34,8 @@ type uploading struct {
 	written func(part string) error
 	// named comes after that, and recorded instead of the record of the photo.
 	named, recorded func() error
+	// known comes when the gallery has the photo and before the upload knows it.
+	known func()
 }
 
 type noStore struct{}
@@ -78,7 +82,11 @@ func (g *uploading) RecordFolderUpload(ctx context.Context, session identity.Ses
 			return source.UploadReconcileResult{}, err
 		}
 	}
-	return g.FolderUploads.RecordFolderUpload(ctx, session, target, etag, requestID)
+	result, err := g.FolderUploads.RecordFolderUpload(ctx, session, target, etag, requestID)
+	if err == nil && g.known != nil {
+		g.known()
+	}
+	return result, err
 }
 
 func (g *uploading) request(folder, name, key, content string) upload.CreateRequest {
@@ -107,6 +115,14 @@ func (g *uploading) mustUpload(folder, name, key, content string) upload.Status 
 	return status
 }
 
+// canSignIn switches the account of the person on or off who has added the folder.
+func (g *uploading) canSignIn(on bool) {
+	g.Helper()
+	g.exec(g.T, `
+		UPDATE carlina.users SET state = CASE WHEN $2 THEN 'active' ELSE 'disabled' END, disabled_at = CASE WHEN NOT $2 THEN clock_timestamp() END
+		WHERE user_id = $1::uuid`, g.session.User.ID, on)
+}
+
 func TestUploadsIntoAFolder(t *testing.T) {
 	g := newUploading(t)
 	// Some disks and programs write é as two characters.
@@ -131,6 +147,16 @@ func TestUploadsIntoAFolder(t *testing.T) {
 	if _, err := g.uploads.Create(t.Context(), guest, g.request("/", "no.jpg", "no", "no"), strings.NewReader(jpegHeader+"no")); !errors.Is(err, upload.ErrForbidden) {
 		t.Errorf("a guest uploads: %v", err)
 	}
+	// A scan would never find it.
+	if _, err := g.upload("/", "photo", "no name", "photo"); !errors.Is(err, upload.ErrInvalidInput) {
+		t.Errorf("a name that does not say what it is: %v", err)
+	}
+	// While the person who has added the folder cannot sign in, it stays as it is.
+	g.canSignIn(false)
+	if destinations, err := g.uploads.ListDestinations(t.Context(), g.person); len(destinations) != 0 || err != nil {
+		t.Errorf("a folder of somebody who cannot sign in takes uploads: %+v, %v", destinations, err)
+	}
+	g.canSignIn(true)
 
 	status := g.mustUpload("/"+summer, "é.jpg", "first", "first")
 	files := map[string]string{summer + "/a.jpg": "a", summer + "/é.jpg": "first"}
@@ -172,6 +198,39 @@ func TestUploadsIntoAFolder(t *testing.T) {
 	g.wantFiles(files)
 	g.work(t)
 	g.wantPhotos(t, files)
+}
+
+// A scan and the imports can be faster than an upload that is just coming to its end. It
+// says all the same what has become of the photo.
+func TestAPhotoThatIsReadyBeforeItsUpload(t *testing.T) {
+	g := newUploading(t)
+	g.save(t, "a.jpg", "a", 0)
+	g.work(t)
+	work := func() { g.work(t) }
+	for name, set := range map[string]func(){
+		"found.jpg":    func() { g.recorded = func() error { work(); return nil } },
+		"imported.jpg": func() { g.known = work },
+	} {
+		for prefix, want := range map[string]string{"": upload.StateReady, "broken-": upload.StateFailed} {
+			g.inspect = func(string) error {
+				if prefix != "" {
+					return &media.InspectionError{Code: "media.decode_failed"}
+				}
+				return nil
+			}
+			set()
+			status, err := g.upload("/", prefix+name, prefix+name, prefix+name)
+			g.recorded, g.known = nil, nil
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A photo that could not be read before the upload was recorded is tried again.
+			g.work(t)
+			if status, err = g.uploads.Get(t.Context(), g.person, status.UploadID); err != nil || status.State != want {
+				t.Errorf("%s: the upload is %+v, %v, want it to be %s", prefix+name, status, err, want)
+			}
+		}
+	}
 }
 
 // Whatever moment an upload stops at and a scan comes by, there is one file and one
@@ -230,8 +289,32 @@ func TestAnUploadThatStopsInTheMiddle(t *testing.T) {
 	if len(left) != 1 || os.Rename(left[0], strings.TrimSuffix(left[0], "-kept")) != nil {
 		t.Fatalf("the part is not there: %v", left)
 	}
+	// Or somebody does, but the drive is away. The part is still known after that.
+	g.takeAway(false)
+	var problem *source.CannotChange
+	if _, err := g.upload("/", "never.jpg", "never", "never"); !errors.As(err, &problem) {
+		t.Errorf("an upload goes on without its drive: %v", err)
+	}
+	g.bringBack()
+	// Many others have left something in a folder that is not there any more.
+	if err := os.Mkdir(filepath.Join(g.folder, "gone"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gone := g.inAnotherLibrary(t, "Gone", "/gone")
+	if err := os.Remove(filepath.Join(g.folder, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	g.exec(t, `
+		INSERT INTO carlina.upload_intents (upload_id, actor_user_id, actor_session_id, library_id, membership_revision, destination_kind, destination_id,
+			source_binding_id, relative_child, filename, declared_media_type, idempotency_key, initial_request_id, spool_token, remote_final_path,
+			remote_outcome, state, failure_code, completed_at, updated_at)
+		SELECT ('00000000-0000-4000-8000-' || lpad(number::text, 12, '0'))::uuid, actor_user_id, actor_session_id, source.library_id, membership_revision,
+			destination_kind, destination_id, source.source_binding_id, relative_child, filename, declared_media_type, 'gone-' || number,
+			initial_request_id, lpad(number::text, 43, '0'), remote_final_path, 'pending', 'failed', 'expired', clock_timestamp(), clock_timestamp() + interval '1 hour'
+		FROM carlina.upload_intents, generate_series(1, 1000) AS number, carlina.source_bindings AS source
+		WHERE idempotency_key = 'never' AND source.source_binding_id = $1::uuid`, gone)
 	for _, hours := range []int{0, 25} {
-		g.exec(t, `UPDATE carlina.upload_intents SET updated_at = clock_timestamp() - make_interval(hours => $1)`, hours)
+		g.exec(t, `UPDATE carlina.upload_intents SET updated_at = clock_timestamp() - make_interval(hours => $1) WHERE failure_code IS NULL`, hours)
 		if _, err := g.uploads.Expire(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -289,6 +372,12 @@ func TestWhatHappensDuringAnUpload(t *testing.T) {
 		t.Errorf("a folder that may not change: %v", err)
 	}
 	g.allow()
+	// Or the account of the person who has added the folder.
+	if _, err := g.uploads.Create(t.Context(), g.person, g.request("/in", "orphan.jpg", "orphan", "orphan"),
+		io.MultiReader(strings.NewReader(jpegHeader+"orphan"), readerFunc(func() { g.canSignIn(false) }))); !errors.Is(err, upload.ErrForbidden) {
+		t.Errorf("a folder of somebody who cannot sign in any more: %v", err)
+	}
+	g.canSignIn(true)
 	g.wantFiles(files)
 
 	// Somebody takes away the right to write, and gives it back.
@@ -308,6 +397,45 @@ func TestWhatHappensDuringAnUpload(t *testing.T) {
 	g.wantFiles(files)
 	g.work(t)
 
+	// Somebody else has the source when the upload comes to its end, and gives the file
+	// another name.
+	renamed := make(chan error, 1)
+	g.recorded = func() error {
+		other, err := g.pool.Begin(t.Context())
+		if err != nil {
+			return err
+		}
+		if _, err := other.Exec(t.Context(), `SELECT FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR UPDATE`, g.server); err != nil {
+			return errors.Join(err, other.Rollback(t.Context()))
+		}
+		go func() {
+			waits := false
+			for range 500 {
+				if err := g.pool.QueryRow(t.Context(), `
+					SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waits); err != nil || waits {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			err := os.Rename(filepath.Join(g.folder, "in/before.jpg"), filepath.Join(g.folder, "in/after.jpg"))
+			if !waits {
+				err = errors.Join(err, errors.New("the upload does not wait"))
+			}
+			renamed <- errors.Join(err, other.Commit(t.Context()))
+		}()
+		return nil
+	}
+	if _, err := g.upload("/in", "before.jpg", "before", "before"); !errors.Is(err, upload.ErrConflict) {
+		t.Errorf("a file that has got another name: %v", err)
+	}
+	g.recorded = nil
+	if err := <-renamed; err != nil {
+		t.Fatal(err)
+	}
+	files["in/after.jpg"] = "before"
+	g.work(t)
+	g.wantPhotos(t, files)
+
 	// Somebody moves the folder. The file goes with it, and a scan finds both.
 	g.written = func(string) error { g.rename("in", "out"); return nil }
 	if _, err := g.upload("/in", "moved.jpg", "moved", "moved"); !errors.Is(err, upload.ErrConflict) {
@@ -317,7 +445,7 @@ func TestWhatHappensDuringAnUpload(t *testing.T) {
 	if _, err := g.upload("/in", "gone.jpg", "gone", "gone"); !errors.As(err, &problem) || problem.Reason != sourcemutation.FolderAway {
 		t.Errorf("a folder that is not there any more: %v", err)
 	}
-	files = map[string]string{"out/a.jpg": "a", "out/twice.jpg": "twice", "out/late.jpg": "late", "out/moved.jpg": "moved"}
+	files = map[string]string{"out/a.jpg": "a", "out/twice.jpg": "twice", "out/late.jpg": "late", "out/after.jpg": "before", "out/moved.jpg": "moved"}
 	g.wantFiles(files)
 	g.work(t)
 	g.wantPhotos(t, files)
