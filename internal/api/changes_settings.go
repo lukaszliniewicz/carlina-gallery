@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
@@ -85,6 +86,11 @@ func putBack(ctx context.Context, dependencies Dependencies, session identity.Se
 		return change(step, now, err, func(before nextcloudsettings.Server) error {
 			_, err := dependencies.NextcloudSettings.SaveServer(ctx, actor, before)
 			return err
+		})
+	case changelog.Faces:
+		now, err := dependencies.FaceSettings.Chosen(ctx)
+		return change(step, now, err, func(before faces.Chosen) error {
+			return dependencies.FaceSettings.Choose(ctx, actor, faces.Choice{Enabled: &before.Enabled, Model: &before.Model})
 		})
 	case changelog.SearchModel:
 		models, err := dependencies.AISettings.SearchModels(ctx)

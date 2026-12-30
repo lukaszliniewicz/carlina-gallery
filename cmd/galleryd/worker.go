@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -256,6 +257,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 		VIPSConcurrency:    imageToolThreads,
 		MaximumSourceBytes: maximumImageBytes, MaximumOutputBytes: maximumPreviewBytes,
 		PicturesCommand: tools.Pictures, FacesCommand: tools.Faces, FaceModel: tools.FaceModel, SFaceModel: tools.SFaceModel,
+		BuffaloLModel: filepath.Join(cfg.ModelDirectory, faces.BuffaloLFile),
 	})
 	if err != nil {
 		return err

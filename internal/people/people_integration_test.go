@@ -782,3 +782,36 @@ func inBackground(ctx context.Context, pool *pgxpool.Pool, library string, stop 
 		}
 	}
 }
+
+// Another model sees that faces are one person where the one before could not tell. What
+// is together stays together.
+func TestAnotherModelLooksAtTheFacesThatAreAlone(t *testing.T) {
+	g := newGallery(t)
+	for _, name := range []string{"a1", "a2", "a3"} {
+		g.photo(t, seen{name: name})
+	}
+	for index, name := range []string{"b1", "b2", "b3"} {
+		g.photo(t, seen{name: name, looks: 1 + index}) // For the first model, these are three people.
+	}
+	g.sort(t)
+	g.expect(t, "a1 a2 a3 | b1 | b2 | b3")
+
+	g.in(t, func(tx pgx.Tx) error {
+		for name, id := range g.ids {
+			vector := make([]float32, 8)
+			vector[map[byte]int{'a': 0, 'b': 2}[name[0]]] = 1
+			if _, err := tx.Exec(t.Context(), `
+				INSERT INTO carlina.face_vectors (face_id, model, embedding) VALUES ($1::uuid, $2, $3::real[]::halfvec)`, id, media.BuffaloL, vector); err != nil {
+				return err
+			}
+		}
+		return UseModel(t.Context(), tx, media.BuffaloL)
+	})
+	for done := false; !done; {
+		g.in(t, func(tx pgx.Tx) (err error) {
+			done, err = SortSome(t.Context(), tx, media.BuffaloL, g.LibraryID)
+			return err
+		})
+	}
+	g.expect(t, "a1 a2 a3 | b1 b2 b3")
+}

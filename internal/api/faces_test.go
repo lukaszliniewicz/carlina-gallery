@@ -20,6 +20,7 @@ type stubFaces struct {
 	calls  []string
 	actor  settings.Actor
 	status faces.Status
+	model  faces.Model
 	err    error
 	topUp  error
 }
@@ -37,8 +38,19 @@ func (stub *stubFaces) Unsearched(context.Context, string) (int, error) {
 
 func (stub *stubFaces) Enabled(context.Context) (bool, error) { return stub.status.Enabled, nil }
 
-func (stub *stubFaces) SetEnabled(_ context.Context, actor settings.Actor, enabled bool) error {
-	stub.status.Enabled = enabled
+func (stub *stubFaces) Model(context.Context) (faces.Model, error) { return stub.model, nil }
+
+func (stub *stubFaces) Chosen(context.Context) (faces.Chosen, error) {
+	return faces.Chosen{Enabled: stub.status.Enabled, Model: stub.model.Name}, nil
+}
+
+func (stub *stubFaces) Choose(_ context.Context, actor settings.Actor, choice faces.Choice) error {
+	if choice.Enabled != nil {
+		stub.status.Enabled = *choice.Enabled
+	}
+	if choice.Model != nil {
+		stub.model = faces.Model{Name: *choice.Model, State: faces.StateFetching, Bytes: 160}
+	}
 	return stub.call("save", actor)
 }
 
@@ -67,18 +79,23 @@ func faceHandler(role string, stub *stubFaces, log io.Writer) http.Handler {
 
 func TestAnAdministratorDecidesAboutFaces(t *testing.T) {
 	t.Parallel()
-	const path = "/api/v1/admin/settings/faces"
+	const (
+		path    = "/api/v1/admin/settings/faces"
+		builtIn = `"model":{"name":"sface","state":"in_use","bytes":0,"fetched_bytes":0,"problem":""}}`
+	)
 	for _, test := range []struct {
 		method, path, body string
 		calls              []string
 		answer             string
 	}{
-		{http.MethodGet, path, "", nil, `{"enabled":false,"searched":5,"waiting":7,"failed":2,"faces":9,"by_hand":0}`},
-		{http.MethodPut, path, `{"enabled":true}`, []string{"save", "top up"}, `{"enabled":true,"searched":5,"waiting":7,"failed":2,"faces":9,"by_hand":0}`},
-		{http.MethodPost, path + "/retry", "", []string{"retry", "top up"}, `{"enabled":false,"searched":5,"waiting":7,"failed":2,"faces":9,"by_hand":0}`},
-		{http.MethodDelete, path, "", []string{"delete"}, `{"enabled":false,"searched":0,"waiting":0,"failed":0,"faces":0,"by_hand":0}`},
+		{http.MethodGet, path, "", nil, `{"enabled":false,"searched":5,"waiting":7,"failed":2,"faces":9,"by_hand":0,` + builtIn},
+		{http.MethodPut, path, `{"enabled":true}`, []string{"save", "top up"}, `{"enabled":true,"searched":5,"waiting":7,"failed":2,"faces":9,"by_hand":0,` + builtIn},
+		{http.MethodPut, path, `{"model":"buffalo_l","terms_accepted":true}`, []string{"save", "top up"}, `{"enabled":false,"searched":5,"waiting":7,"failed":2,"faces":9,"by_hand":0,` +
+			`"model":{"name":"buffalo_l","state":"fetching","bytes":160,"fetched_bytes":0,"problem":""}}`},
+		{http.MethodPost, path + "/retry", "", []string{"retry", "top up"}, `{"enabled":false,"searched":5,"waiting":7,"failed":2,"faces":9,"by_hand":0,` + builtIn},
+		{http.MethodDelete, path, "", []string{"delete"}, `{"enabled":false,"searched":0,"waiting":0,"failed":0,"faces":0,"by_hand":0,` + builtIn},
 	} {
-		stub := &stubFaces{status: faces.Status{Searched: 5, Waiting: 7, Failed: 2, Faces: 9}}
+		stub := &stubFaces{status: faces.Status{Searched: 5, Waiting: 7, Failed: 2, Faces: 9}, model: faces.Model{Name: faces.SFace, State: faces.StateInUse}}
 		administrator := faceHandler(identity.SystemRoleAdmin, stub, io.Discard)
 		if refused := serve(faceHandler(identity.SystemRoleUser, stub, io.Discard), authenticatedRequest(test.method, test.path, test.body, true)); refused.Code != http.StatusForbidden || len(stub.calls) != 0 {
 			t.Errorf("%s %s by a member: status=%d calls=%v", test.method, test.path, refused.Code, stub.calls)
@@ -99,7 +116,7 @@ func TestAnAdministratorDecidesAboutFaces(t *testing.T) {
 	}
 
 	stub := &stubFaces{}
-	for _, body := range []string{`{}`, `{"enabled":null}`, `{"enabled":"yes"}`, `{"enabled":true,"detector":"mine"}`} {
+	for _, body := range []string{`{}`, `{"enabled":null}`, `{"enabled":"yes"}`, `{"enabled":true,"detector":"mine"}`, `{"model":"mine"}`, `{"enabled":true,"model":"buffalo_l"}`} {
 		if response := serve(faceHandler(identity.SystemRoleAdmin, stub, io.Discard), authenticatedRequest(http.MethodPut, path, body, true)); response.Code != http.StatusBadRequest || len(stub.calls) != 0 {
 			t.Errorf("%s: status=%d calls=%v", body, response.Code, stub.calls)
 		}

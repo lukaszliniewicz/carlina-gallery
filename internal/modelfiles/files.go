@@ -1,10 +1,12 @@
-package searchmodel
+// Package modelfiles gets the files of models that are too large for the image, or that not
+// everybody may use, as soon as somebody wants them.
+package modelfiles
 
 import (
 	"cmp"
+	"compress/flate"
 	"context"
 	"crypto/sha256"
-	"embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -24,34 +25,35 @@ import (
 )
 
 const (
-	// publishedAt is a release that has the files, LICENSE and NOTICE, and nothing else.
-	// scripts/make_search_model.py makes them. Another model needs a release of its own,
-	// because every gallery with this version looks for these files here.
-	publishedAt = "https://github.com/lukaszliniewicz/carlina-gallery/releases/download/search-model-1/"
-
-	picturesFile = "siglip2-pictures.onnx"
-	textsFile    = "siglip2-texts.onnx"
-
 	// roomToSpare stays free on the disk, for the database and everything else.
 	roomToSpare = 1 << 30
 	// silence is how long a server may send nothing.
 	silence = time.Minute
 )
 
-// File is one of the two files of the model.
+// File is one file of a model.
 type File struct {
 	Name   string
 	Bytes  int64
 	SHA256 string
+	// In is set if the file is only published inside a ZIP file.
+	In *Member
 }
 
-var published = []File{
-	{picturesFile, 97_907_536, "cd94ee06366fcf086ad514dfdc152ee85eac7a4bca7d776a6e4432c3722b3723"},
-	{textsFile, 286_208_674, "303a2ccf656ee570cbc6c81fdfc649f57c44e2771985dbbbfb156e5788a7a319"},
+// Member is where a file is in a ZIP file, compressed with Deflate. The rest of the ZIP
+// file is not fetched.
+type Member struct {
+	Name      string // of the ZIP file
+	At, Bytes int64
 }
 
-// Revision stands for the two files.
-const Revision = "sha256:cd94ee06366fcf086ad514dfdc152ee85eac7a4bca7d776a6e4432c3722b3723+303a2ccf656ee570cbc6c81fdfc649f57c44e2771985dbbbfb156e5788a7a319"
+// fetched is how many bytes are fetched for a file.
+func (file File) fetched() int64 {
+	if file.In != nil {
+		return file.In.Bytes
+	}
+	return file.Bytes
+}
 
 // Problem is why the model could not be fetched, in the words of the API.
 type Problem string
@@ -66,31 +68,26 @@ const (
 	NotPossible Problem = "not_possible"
 )
 
-func (problem Problem) Error() string { return "the model for search: " + string(problem) }
+func (problem Problem) Error() string { return "the files of a model: " + string(problem) }
 
 // ErrMissing means that the files are not all there, or not checked yet.
-var ErrMissing = errors.New("the model for search is not there yet")
+var ErrMissing = errors.New("the files of the model are not there yet")
 
-//go:embed tiny/*.onnx
-var tinyModels embed.FS
-
-// Files are the files of the model in a folder. The fields are for tests.
+// Files are the files of a model in a folder. The fields are for tests.
 type Files struct {
 	Directory string
 	Address   string
 	Files     []File
 	Client    *http.Client
-	// Try finds out whether the program works on this computer.
-	Try func(context.Context) error
 
 	mutex   sync.Mutex  // One look at the contents, or download, at a time.
 	checked atomic.Bool // Whether the contents were right.
 }
 
-// NewFiles looks at nothing yet.
-func NewFiles(directory string) *Files {
+// New looks at nothing yet. The address is that of the folder in which the files are.
+func New(directory, address string, files ...File) *Files {
 	return &Files{
-		Directory: directory, Address: publishedAt, Files: published, Try: tryTinyModel,
+		Directory: directory, Address: address, Files: files,
 		Client: &http.Client{
 			Transport: &http.Transport{
 				DialContext:       safedial.Dialer{Allowed: safedial.Public}.DialContext,
@@ -99,7 +96,7 @@ func NewFiles(directory string) *Files {
 			// GitHub sends everybody on to its file server.
 			CheckRedirect: func(request *http.Request, via []*http.Request) error {
 				if len(via) > 5 || request.URL.Scheme != "https" {
-					return errors.New("the model for search is not where it should be")
+					return errors.New("the files of the model are not where they should be")
 				}
 				return nil
 			},
@@ -107,33 +104,17 @@ func NewFiles(directory string) *Files {
 	}
 }
 
-func tryTinyModel(ctx context.Context) error {
-	model, err := tinyModels.ReadFile("tiny/pictures.onnx")
-	if err != nil {
-		return err
-	}
-	folder, err := os.MkdirTemp("", "search-model-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(folder) //nolint:errcheck
-	file := filepath.Join(folder, "tiny.onnx")
-	if err := os.WriteFile(file, model, 0o600); err != nil {
-		return err
-	}
-	pictures := NewPictures(Program, file, 1)
-	defer pictures.Close()
-	_, err = ask(ctx, pictures.program, make([]byte, 3*pictureSide*pictureSide))
-	return err
-}
-
 func (files *Files) path(file File) string { return filepath.Join(files.Directory, file.Name) }
 
-// Sizes returns how large the files are, and how much of them is there.
+// Sizes returns how much there is to fetch, and how much of it is there.
 func (files *Files) Sizes() (all, here int64) {
 	for _, file := range files.Files {
-		all += file.Bytes
-		here += min(max(sizeOf(files.path(file)), sizeOf(files.path(file)+".part")), file.Bytes)
+		all += file.fetched()
+		if sizeOf(files.path(file)) == file.Bytes {
+			here += file.fetched()
+		} else {
+			here += min(sizeOf(files.path(file)+".part"), file.fetched())
+		}
 	}
 	return all, here
 }
@@ -214,12 +195,21 @@ func (files *Files) fetch(ctx context.Context, file File) error {
 			return nil
 		}
 		// Somebody has put it there, and copying it may have been cut off.
-		if err := os.Rename(path, part); err != nil {
+		if file.In != nil {
+			err = os.Remove(path)
+		} else {
+			err = os.Rename(path, part)
+		}
+		if err != nil {
 			return err
 		}
 	}
-	for here := sizeOf(part); here < file.Bytes; {
-		if disk, err := computer.Look(files.Directory); err == nil && disk.FreeDiskBytes < file.Bytes-here+roomToSpare {
+	unpacked := int64(0)
+	if file.In != nil {
+		unpacked = file.Bytes
+	}
+	for here := sizeOf(part); here < file.fetched(); {
+		if !files.haveRoom(file.fetched() - here + unpacked) {
 			return NoRoom
 		}
 		err := files.download(ctx, file, part, here)
@@ -228,10 +218,48 @@ func (files *Files) fetch(ctx context.Context, file File) error {
 			return cmp.Or(err, error(NoConnection))
 		}
 	}
+	if file.In != nil {
+		// All of it may have come before a restart.
+		if !files.haveRoom(unpacked) {
+			return NoRoom
+		}
+		return file.unpack(part, path)
+	}
 	if !file.is(part) {
 		return errors.Join(Damaged, os.Remove(part))
 	}
 	return os.Rename(part, path)
+}
+
+// haveRoom says whether that much fits on the disk. Where nobody knows, it does.
+func (files *Files) haveRoom(bytes int64) bool {
+	disk, err := computer.Look(files.Directory)
+	return err != nil || disk.FreeDiskBytes >= bytes+roomToSpare
+}
+
+// unpack makes the file from the part of the ZIP file, which is gone then.
+func (file File) unpack(part, path string) error {
+	packed, err := os.Open(part)
+	if err != nil {
+		return err
+	}
+	defer packed.Close()
+	unpacked := path + ".unpacked"
+	target, err := os.OpenFile(unpacked, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	// One byte too many is enough to see that this is another file.
+	_, err = io.Copy(target, io.LimitReader(flate.NewReader(packed), file.Bytes+1))
+	err = errors.Join(err, target.Close())
+	var written *fs.PathError
+	switch {
+	case errors.As(err, &written):
+		return errors.Join(err, os.Remove(unpacked))
+	case err != nil || !file.is(unpacked):
+		return errors.Join(Damaged, os.Remove(unpacked), os.Remove(part))
+	}
+	return errors.Join(os.Rename(unpacked, path), os.Remove(part))
 }
 
 // download adds to the part of a file that is here.
@@ -240,23 +268,29 @@ func (files *Files) download(ctx context.Context, file File, part string, here i
 	defer cancel()
 	silent := time.AfterFunc(silence, cancel)
 	defer silent.Stop()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, files.Address+file.Name, nil)
+	name, wanted := file.Name, ""
+	if file.In != nil {
+		name, wanted = file.In.Name, fmt.Sprintf("bytes=%d-%d", file.In.At+here, file.In.At+file.In.Bytes-1)
+	} else if here > 0 {
+		wanted = fmt.Sprintf("bytes=%d-", here)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, files.Address+name, nil)
 	if err != nil {
 		return err
 	}
 	request.Header.Set("User-Agent", "carlina-gallery")
 	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
-	if here > 0 {
-		request.Header.Set("Range", "bytes="+strconv.FormatInt(here, 10)+"-")
+	if wanted != "" {
+		request.Header.Set("Range", wanted)
 	}
 	response, err := files.Client.Do(request)
 	if err != nil {
 		return fmt.Errorf("%w: %w", NoConnection, err)
 	}
 	defer response.Body.Close()
-	switch response.StatusCode {
-	case http.StatusPartialContent:
-	case http.StatusOK: // The server begins again.
+	switch {
+	case response.StatusCode == http.StatusPartialContent:
+	case response.StatusCode == http.StatusOK && file.In == nil: // The server begins again.
 		flags, here = flags|os.O_TRUNC, 0
 	default:
 		return fmt.Errorf("%w: the server answers with %d", NoConnection, response.StatusCode)
@@ -266,7 +300,7 @@ func (files *Files) download(ctx context.Context, file File, part string, here i
 		return err
 	}
 	// One byte too many is enough to see that this is another file.
-	source := &heard{io.LimitReader(response.Body, file.Bytes-here+1), silent}
+	source := &heard{io.LimitReader(response.Body, file.fetched()-here+1), silent}
 	_, err = io.Copy(target, source)
 	var written *fs.PathError
 	switch err = errors.Join(err, target.Close()); {
@@ -299,7 +333,7 @@ func (files *Files) Remove() error {
 	files.checked.Store(false)
 	var failed error
 	for _, file := range files.Files {
-		for _, path := range []string{files.path(file), files.path(file) + ".part"} {
+		for _, path := range []string{files.path(file), files.path(file) + ".part", files.path(file) + ".unpacked"} {
 			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				failed = errors.Join(failed, err)
 			}

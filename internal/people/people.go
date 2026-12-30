@@ -94,8 +94,8 @@ func Arrived(ctx context.Context, transaction pgx.Tx, model, libraryID string, f
 }
 
 // compare lets those of the faces stand for a person that belong to somebody already. They
-// come from a new version of a photo, see Memory, or were known to an older model. It
-// says whether there were any.
+// come from a new version of a photo, see Memory, or were known to an older model. Those
+// that are alone are looked at again. It says whether there is something to do.
 func compare(ctx context.Context, transaction pgx.Tx, model, libraryID string, faceIDs []string) (compared bool, err error) {
 	var known bool
 	if err := transaction.QueryRow(ctx, `SELECT EXISTS (SELECT FROM carlina.person_faces WHERE face_id = ANY($1::uuid[]))`, faceIDs).Scan(&known); err != nil || !known {
@@ -119,7 +119,13 @@ func compare(ctx context.Context, transaction pgx.Tx, model, libraryID string, f
 		) AS member WHERE number <= $4
 		ON CONFLICT (face_id) DO UPDATE SET model = excluded.model, embedding = excluded.embedding`,
 		faceIDs, model, libraryID, maximumExemplars)
-	return exemplars.RowsAffected() > 0, err
+	if err != nil {
+		return false, err
+	}
+	alone, err := transaction.Exec(ctx, `
+		UPDATE carlina.people AS person SET waiting_since = clock_timestamp()
+		WHERE waiting_since IS NULL AND person_id IN (SELECT person_id FROM carlina.person_faces WHERE face_id = ANY($1::uuid[])) AND `+aloneSQL, faceIDs)
+	return exemplars.RowsAffected()+alone.RowsAffected() > 0, err
 }
 
 // Resume calls the job again for whoever has been waiting since it has failed for good.
@@ -167,7 +173,15 @@ func lockAll(ctx context.Context, transaction pgx.Tx) error {
 	return nil
 }
 
-// UseModel compares new faces by the vectors of another model from now on.
+// Known says whether somebody has given a person a name or confirmed a face.
+func Known(ctx context.Context, transaction pgx.Tx) (known bool, err error) {
+	err = transaction.QueryRow(ctx, `
+		SELECT EXISTS (SELECT FROM carlina.people WHERE name <> '') OR EXISTS (SELECT FROM carlina.person_faces WHERE confirmed)`).Scan(&known)
+	return known, err
+}
+
+// UseModel compares faces by the vectors of another model from now on. Nobody loses a face.
+// Those that are still alone are looked at again.
 func UseModel(ctx context.Context, transaction pgx.Tx, model string) error {
 	if err := lockAll(ctx, transaction); err != nil {
 		return err
@@ -177,7 +191,24 @@ func UseModel(ctx context.Context, transaction pgx.Tx, model string) error {
 	if err != nil {
 		return fmt.Errorf("compare people by another model: %w", err)
 	}
-	return chooseExemplars(ctx, transaction, model, people)
+	if err := chooseExemplars(ctx, transaction, model, people); err != nil {
+		return err
+	}
+	rows, _ = transaction.Query(ctx, `
+		WITH alone AS (
+			UPDATE carlina.people AS person SET waiting_since = COALESCE(waiting_since, statement_timestamp()) WHERE `+aloneSQL+` RETURNING library_id
+		)
+		SELECT DISTINCT library_id::text FROM alone ORDER BY library_id`)
+	libraries, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("look again at the faces that are alone: %w", err)
+	}
+	for _, library := range libraries {
+		if err := wake(ctx, transaction, library); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DeleteAll forgets all people. Their faces go in the same transaction.

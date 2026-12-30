@@ -21,12 +21,14 @@ type RendererOptions struct {
 	MaximumSourceBytes int64
 	MaximumOutputBytes int64
 	TemporaryRoot      string
-	// PicturesCommand is scripts/pictures.c, and FacesCommand scripts/faces.c. The two
-	// models are files: FaceModel finds faces, and SFaceModel tells them apart.
+	// PicturesCommand is scripts/pictures.c, and FacesCommand scripts/faces.c. The
+	// models are files: FaceModel finds faces, and SFaceModel or BuffaloLModel tells them
+	// apart. The last one is there only if somebody has chosen it.
 	PicturesCommand string
 	FacesCommand    string
 	FaceModel       string
 	SFaceModel      string
+	BuffaloLModel   string
 }
 
 // Original is the file of a photo that has been inspected. Width and Height are
@@ -134,7 +136,10 @@ func newRenderer(options RendererOptions, runner commandRunner) (*Renderer, erro
 		options: options, runner: runner, deepZoomRunner: deepZoomRunner, profile: profile,
 		detector:       newFaceProgram(options.FacesCommand, "find", options.FaceModel, strconv.FormatFloat(minimumFaceScore, 'f', -1, 64)),
 		markedDetector: newFaceProgram(options.FacesCommand, "find", options.FaceModel, strconv.FormatFloat(markedFaceScore, 'f', -1, 64)),
-		describers:     map[string]faceDescriber{SFace: newFaceProgram(options.FacesCommand, "describe", options.SFaceModel)},
+		describers: map[string]faceDescriber{
+			SFace:    newFaceProgram(options.FacesCommand, "describe", "sface", options.SFaceModel),
+			BuffaloL: newFaceProgram(options.FacesCommand, "describe", "arcface", options.BuffaloLModel),
+		},
 	}, nil
 }
 

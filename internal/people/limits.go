@@ -24,7 +24,7 @@ type limits struct {
 
 // ofModel has the limits of the models. Faces of any other one all stay alone.
 //
-// Those of SFace are measured, with 1,645 photos of one family and its friends from more
+// They are measured, with 1,645 photos of one family and its friends from more
 // than 20 years. The names of 28 people were known for 817 of the faces, which makes
 // 43,000 pairs of one person and 291,000 of two:
 //
@@ -47,8 +47,13 @@ type limits struct {
 //
 // The photos were sorted in the order in which they were taken and in two random ones. At
 // most one face was with the wrong person.
+//
+// All of these numbers are for SFace. BuffaloL keeps strangers further apart, so its limits
+// are lower. Of the faces of somebody with five confirmed ones, it finds 68 %, and 83 % with
+// 20. If all five are ten years or more away, it is 54 % where SFace finds 13 %.
 var ofModel = map[string]limits{
-	media.SFace: {near: 0.48, start: 0.60, twins: 0.70, ahead: 0.08, same: 0.50, ask: 0.40},
+	media.SFace:    {near: 0.48, start: 0.60, twins: 0.70, ahead: 0.08, same: 0.50, ask: 0.40},
+	media.BuffaloL: {near: 0.40, start: 0.50, twins: 0.60, ahead: 0.08, same: 0.45, ask: 0.30},
 }
 
 const (

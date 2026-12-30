@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// faceProgramIdle is how long the program keeps its memory, about 100 MB, after the
-// last photo.
+// faceProgramIdle is how long the program keeps its memory after the last photo. It is
+// about 100 MB, or 350 MB with BuffaloL.
 const faceProgramIdle = time.Minute
 
 // faceDetector says for each picture where it sees faces.

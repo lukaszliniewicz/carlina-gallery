@@ -8,28 +8,18 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/modelfiles"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
 // ErrInvalidLibrary means that the person cannot switch search on for a library.
 var ErrInvalidLibrary = errors.New("search cannot be switched on for one of the libraries")
-
-const (
-	// ownRetryFirst is the pause after a download without a connection. It doubles up to
-	// ownRetryLast, which is also how often the gallery looks whether the files still exist.
-	ownRetryFirst = 3 * time.Minute
-	ownRetryLast  = time.Hour
-)
 
 // ownSeconds is how long the model looks at a photo with 1, 2, 3 and 4 threads, on the
 // computer of the numbers in package previews.
@@ -40,31 +30,14 @@ type OwnModel struct {
 	// State is absent, fetching or ready. It is fetching as long as somebody wants the
 	// model and it is not there. Problem says why it does not go on. Without a connection,
 	// there will be another attempt. The other problems wait for StartOwnModel.
-	State        string              `json:"state"`
-	Bytes        int64               `json:"bytes"`
-	FetchedBytes int64               `json:"fetched_bytes"`
-	FreeBytes    int64               `json:"free_bytes"`
-	Problem      searchmodel.Problem `json:"problem"`
+	State        string             `json:"state"`
+	Bytes        int64              `json:"bytes"`
+	FetchedBytes int64              `json:"fetched_bytes"`
+	FreeBytes    int64              `json:"free_bytes"`
+	Problem      modelfiles.Problem `json:"problem"`
 	// Seconds is for all photos.
 	Photos  int   `json:"photos"`
 	Seconds int64 `json:"seconds"`
-}
-
-// ownFetching is the download in the process that answers the pages.
-type ownFetching struct {
-	again chan struct{} // somebody wants it now
-	// changing is for one StartOwnModel or RemoveOwnModel at a time. Otherwise the end of a
-	// removal could stop the download that somebody has started after it.
-	changing sync.Mutex
-	mutex    sync.Mutex
-	stop     context.CancelFunc
-	problem  searchmodel.Problem
-}
-
-func (fetching *ownFetching) set(problem searchmodel.Problem, stop context.CancelFunc) {
-	fetching.mutex.Lock()
-	defer fetching.mutex.Unlock()
-	fetching.problem, fetching.stop = problem, stop
 }
 
 // OwnModel says how far the model is. The time for all photos is for as many threads, and
@@ -79,9 +52,7 @@ func (service *Service) OwnModel(ctx context.Context, threads int, searchFaces b
 	if current.record.find(providers.OwnKey) >= 0 {
 		if found.State = "ready"; service.own.Check() != nil {
 			found.State = "fetching"
-			service.fetching.mutex.Lock()
-			found.Problem = service.fetching.problem
-			service.fetching.mutex.Unlock()
+			found.Problem = service.fetching.Problem()
 		}
 	}
 	photos, slower, err := previews.Speed(ctx, service.pool, searchFaces)
@@ -102,7 +73,7 @@ func (service *Service) OwnModel(ctx context.Context, threads int, searchFaces b
 // StartOwnModel saves at once all that somebody wants with one click: the model is
 // connected, it is the one for search if there is no other, and the libraries have search.
 // RunOwnModel then gets the files, which needs nobody who is signed in. If the model does
-// not run on this computer, nothing changes, and the error wraps searchmodel.NotPossible.
+// not run on this computer, nothing changes, and the error wraps modelfiles.NotPossible.
 func (service *Service) StartOwnModel(ctx context.Context, actor settings.Actor, libraries []string) error {
 	current, err := service.current(ctx)
 	if err != nil {
@@ -110,11 +81,11 @@ func (service *Service) StartOwnModel(ctx context.Context, actor settings.Actor,
 	}
 	if current.record.find(providers.OwnKey) < 0 {
 		if err := service.own.Try(ctx); err != nil {
-			return fmt.Errorf("%w: %w", searchmodel.NotPossible, err)
+			return fmt.Errorf("%w: %w", modelfiles.NotPossible, err)
 		}
 	}
-	service.fetching.changing.Lock()
-	defer service.fetching.changing.Unlock()
+	service.changingOwn.Lock()
+	defer service.changingOwn.Unlock()
 	own := search.OwnModel{Repository: service.search}
 	err = service.changeOwn(ctx, actor, func(ctx context.Context, transaction pgx.Tx, saved *record) error {
 		if saved.find(providers.OwnKey) < 0 {
@@ -139,13 +110,7 @@ func (service *Service) StartOwnModel(ctx context.Context, actor settings.Actor,
 	if err != nil {
 		return err
 	}
-	service.fetching.mutex.Lock()
-	service.fetching.problem = ""
-	service.fetching.mutex.Unlock()
-	select {
-	case service.fetching.again <- struct{}{}:
-	default:
-	}
+	service.fetching.Again()
 	return nil
 }
 
@@ -154,8 +119,8 @@ func (service *Service) StartOwnModel(ctx context.Context, actor settings.Actor,
 // is off again where StartOwnModel has switched it on.
 func (service *Service) RemoveOwnModel(ctx context.Context, actor settings.Actor) error {
 	fetching := service.own.Check() != nil
-	service.fetching.changing.Lock()
-	defer service.fetching.changing.Unlock()
+	service.changingOwn.Lock()
+	defer service.changingOwn.Unlock()
 	err := service.changeOwn(ctx, actor, func(ctx context.Context, transaction pgx.Tx, saved *record) error {
 		index := saved.find(providers.OwnKey)
 		if index < 0 {
@@ -171,11 +136,7 @@ func (service *Service) RemoveOwnModel(ctx context.Context, actor settings.Actor
 	if err != nil {
 		return err
 	}
-	service.fetching.mutex.Lock()
-	if service.fetching.stop != nil {
-		service.fetching.stop()
-	}
-	service.fetching.mutex.Unlock()
+	service.fetching.Stop()
 	service.own.Close()
 	return service.own.Remove()
 }
@@ -191,57 +152,22 @@ func (service *Service) changeOwn(ctx context.Context, actor settings.Actor, cha
 }
 
 // RunOwnModel gets the files of the model whenever somebody wants it and they are not
-// there, until the context ends. A download that was cut off goes on, also after a restart.
+// there, until the context ends.
 func (service *Service) RunOwnModel(ctx context.Context, logger *slog.Logger) {
-	pause := ownRetryFirst
-	for ctx.Err() == nil {
-		problem, err := service.fetchOwn(ctx)
-		wait := time.After(ownRetryLast)
-		if err == nil {
-			pause = ownRetryFirst
-		} else if ctx.Err() == nil {
-			logger.Warn("the model for search could not be fetched", "error", observability.Cause(err))
-			switch problem {
-			case searchmodel.NoConnection, "":
-				wait, pause = time.After(pause), min(2*pause, ownRetryLast)
-			default:
-				wait = nil // The same would happen again.
-			}
-		}
-		select {
-		case <-ctx.Done():
-		case <-wait:
-		case <-service.fetching.again:
-			pause = ownRetryFirst
-		}
-	}
+	service.fetching.Run(ctx, logger, service.fetchOwn)
 }
 
-func (service *Service) fetchOwn(ctx context.Context) (searchmodel.Problem, error) {
-	fetchContext, stop := context.WithCancel(ctx)
-	defer stop()
-	// From here on, RemoveOwnModel can stop it. If that was faster, the model is not
-	// connected any more.
-	service.fetching.set("", stop)
-	current, err := service.current(ctx)
-	if err != nil || current.record.find(providers.OwnKey) < 0 {
-		return "", err
-	}
-	if service.own.Check() != nil {
-		err = service.own.Fetch(fetchContext)
-		if fetchContext.Err() != nil {
-			return "", nil
-		}
-		var problem searchmodel.Problem
-		errors.As(err, &problem)
-		service.fetching.set(problem, nil)
-		if err != nil {
-			return problem, err
-		}
+func (service *Service) fetchOwn(ctx context.Context) error {
+	ready, err := service.fetching.Fetch(ctx, func(ctx context.Context) (bool, error) {
+		current, err := service.current(ctx)
+		return err == nil && current.record.find(providers.OwnKey) >= 0, err
+	})
+	if err != nil || !ready {
+		return err
 	}
 	// Now it may answer searches.
 	if _, err = service.check(ctx, providers.OwnKey); errors.Is(err, ErrNotFound) {
-		return "", nil // Somebody has just removed it.
+		return nil // Somebody has just removed it.
 	}
-	return "", err
+	return err
 }

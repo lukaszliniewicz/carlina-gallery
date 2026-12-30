@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/modelfiles"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
@@ -201,13 +202,16 @@ type Service struct {
 
 	mutex    sync.Mutex
 	latest   *connected
-	fetching ownFetching
+	fetching *modelfiles.Fetching // of the files of own
+	// changingOwn is for one StartOwnModel or RemoveOwnModel at a time. Otherwise the end of
+	// a removal could stop the download that somebody has started after it.
+	changingOwn sync.Mutex
 }
 
 func New(pool *pgxpool.Pool, cipher *identity.CredentialCipher, searchRepository *search.Repository, own *searchmodel.Model) *Service {
 	return &Service{
 		pool: pool, cipher: cipher, records: settings.NewRecords(pool), search: searchRepository, own: own,
-		fetching: ownFetching{again: make(chan struct{}, 1)},
+		fetching: modelfiles.NewFetching(own.Files),
 	}
 }
 

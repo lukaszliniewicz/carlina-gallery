@@ -159,7 +159,7 @@ func connectToDatabase(t testing.TB, pool *pgxpool.Pool, folder, photos, userID,
 	return New(Dependencies{Identity: people, Sources: sources, Nextcloud: &stubNextcloudService{}, Photos: lists, Gallery: browser, Logger: logger, Albums: albums.NewRepository(pool), ChangeLog: changelist.New(pool), People: peopleinphotos.New(pool),
 		PhotoChanges: changes, Tags: tagRepository, Queue: queue.New(pool, lists, changes), AISettings: &stubAISettings{}, Consents: consents.New(pool),
 		Uploads: uploads, ImportSettings: importsettings.New(records), Settings: records, MapSettings: mapsettings.New(records), PreviewSettings: pictures,
-		FaceSettings: faces.New(pool, jobRepository, pictures), NextcloudSettings: nextcloudsettings.New(records, people), LibrarySearch: searching,
+		FaceSettings: faces.NewService(faces.New(pool, jobRepository, pictures), t.TempDir()), NextcloudSettings: nextcloudsettings.New(records, people), LibrarySearch: searching,
 		Admin: people, TimeZones: people, Config: config.Config{PreviewDirectory: folder}}), key, sources
 }
 

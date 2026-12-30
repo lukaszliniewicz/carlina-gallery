@@ -5,14 +5,19 @@ package workers
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +27,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/modelfiles"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -121,13 +127,6 @@ func (f *faceFixture) DescribeFaces(_ context.Context, model string, cutOuts []m
 	return vectors, nil
 }
 
-func (f *faceFixture) useModels(t *testing.T, models ...string) {
-	t.Helper()
-	if err := f.faces.UseModels(t.Context(), f.admin, models...); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // vectors counts the faces that each model knows.
 func (f *faceFixture) vectors(t *testing.T) map[string]int {
 	t.Helper()
@@ -154,7 +153,7 @@ func (f *faceFixture) stillToSearch(t *testing.T, userID string, want int) {
 
 func (f *faceFixture) switchOn(t *testing.T, enabled bool) {
 	t.Helper()
-	if err := f.faces.SetEnabled(t.Context(), f.admin, enabled); err != nil {
+	if err := f.faces.Choose(t.Context(), f.admin, faces.Choice{Enabled: &enabled}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -212,10 +211,9 @@ func TestNobodyLooksForFacesUntilAnAdministratorWantsIt(t *testing.T) {
 	session := f.SignIn(t, member)
 	stranger := settings.Actor{UserID: session.UserID, SessionID: session.SessionID}
 	for name, change := range map[string]func() error{
-		"switch on":  func() error { return f.faces.SetEnabled(t.Context(), stranger, true) },
+		"switch on":  func() error { return f.faces.Choose(t.Context(), stranger, faces.Choice{Enabled: new(true)}) },
 		"retry":      func() error { return f.faces.RetryFailed(t.Context(), stranger) },
 		"delete all": func() error { return f.faces.DeleteAll(t.Context(), stranger) },
-		"models":     func() error { return f.faces.UseModels(t.Context(), stranger, "another") },
 	} {
 		if err := change(); !errors.Is(err, settings.ErrForbidden) {
 			t.Errorf("%s by a member: %v", name, err)
@@ -827,45 +825,152 @@ func (f *faceFixture) originalOf(t *testing.T, width, height int) testsupport.Or
 	return original
 }
 
-func TestAnotherModelWorksWhileThePresentOneStaysInUse(t *testing.T) {
+// What the server with the file of the other model does.
+const (
+	notThere int32 = iota
+	stopsHalfway
+	sendsAll
+)
+
+// modelServer has the file of the other model.
+func (f *faceFixture) modelServer(t *testing.T) (service *faces.Service, does *atomic.Int32) {
+	t.Helper()
+	contents, does := []byte("numbers about faces"), new(atomic.Int32)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch does.Load() {
+		case notThere:
+			http.NotFound(writer, request)
+		case stopsHalfway:
+			writer.Header().Set("Content-Length", strconv.Itoa(len(contents)))
+			_, _ = writer.Write(contents[:7])
+			_ = http.NewResponseController(writer).Flush()
+			<-request.Context().Done()
+		default:
+			http.ServeContent(writer, request, "", time.Time{}, bytes.NewReader(contents))
+		}
+	}))
+	t.Cleanup(server.Close)
+	hash := sha256.Sum256(contents)
+	service = faces.NewService(f.faces, filepath.Join(t.TempDir(), "models"))
+	service.Files.Address, service.Files.Client = server.URL+"/", server.Client()
+	service.Files.Files = []modelfiles.File{{Name: "model", Bytes: int64(len(contents)), SHA256: hex.EncodeToString(hash[:])}}
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.Run(ctx, slog.New(slog.DiscardHandler))
+	}()
+	t.Cleanup(func() { stop(); <-done })
+	return service, does
+}
+
+// waitForBytes returns when that much of the file is there.
+func waitForBytes(t *testing.T, service *faces.Service, want int64) {
+	t.Helper()
+	var here int64
+	for range 1000 {
+		if _, here = service.Files.Sizes(); here == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%d bytes of the file are there, want %d", here, want)
+}
+
+func (f *faceFixture) choose(t *testing.T, service *faces.Service, model string) {
+	t.Helper()
+	if err := service.Choose(t.Context(), f.admin, faces.Choice{Model: &model}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitForModel returns when the chosen model is that far.
+func (f *faceFixture) waitForModel(t *testing.T, service *faces.Service, name, state string, problem modelfiles.Problem) {
+	t.Helper()
+	var model faces.Model
+	var err error
+	for range 1000 {
+		if model, err = service.Model(t.Context()); err == nil && model.Name == name && model.State == state && model.Problem == problem {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("model = %+v, %v, want %s %s", model, err, name, state)
+}
+
+func TestAnotherModelLearnsWhileThePresentOneStaysInUse(t *testing.T) {
 	f := newFaceFixture(t)
+	service, server := f.modelServer(t)
 	f.switchOn(t, true)
 	f.unseenPhoto(t)
 	f.maintain(t)
 	f.runAll(t)
+	testsupport.Exec(t, f.pool, `UPDATE carlina.people SET name = 'Anna' WHERE person_id = (SELECT min(person_id::text)::uuid FROM carlina.people)`)
+	before := f.belongings(t)
 
-	// The new one cannot do anything yet. That does not concern the present one.
-	f.useModels(t, media.SFace, "another")
-	f.expect(t, faces.Status{Enabled: true, Searched: 1, Waiting: 1, Faces: 2})
-	f.unable = "another"
+	// Its file does not come. That does not concern the present one.
+	f.choose(t, service, faces.BuffaloL)
+	f.waitForModel(t, service, faces.BuffaloL, faces.StateFetching, modelfiles.NoConnection)
 	f.unseenPhoto(t)
 	f.maintain(t)
 	f.runAll(t)
-	if got := f.vectors(t); got[media.SFace] != 4 || got["another"] != 0 {
+	if got := f.vectors(t); got[media.SFace] != 4 || got[media.BuffaloL] != 0 {
 		t.Errorf("vectors = %v, want only those of the present model", got)
 	}
+
+	// Now it is there, but does not work. Then it is not put to use.
+	server.Store(sendsAll)
+	f.unable = media.BuffaloL
+	f.choose(t, service, faces.BuffaloL) // Somebody tries again.
+	f.waitForModel(t, service, faces.BuffaloL, faces.StateLearning, "")
+	f.expect(t, faces.Status{Enabled: true, Searched: 2, Waiting: 2, Faces: 4})
+	for range 6 {
+		f.maintain(t)
+		f.runAll(t)
+		time.Sleep(5 * time.Millisecond)
+	}
+	f.expect(t, faces.Status{Enabled: true, Searched: 2, Failed: 2, Faces: 4})
+	f.waitForModel(t, service, faces.BuffaloL, faces.StateLearning, "")
+
 	f.unable = ""
 	if err := f.faces.RetryFailed(t.Context(), f.admin); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.worker.RunOnce(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	f.maintain(t)
+	if got := f.vectors(t); got[media.SFace] != 4 || got[media.BuffaloL] != 2 {
+		t.Errorf("vectors = %v after half of the photos", got)
+	}
 	f.runAll(t)
+	// Whoever changes their mind right before it takes over keeps the present one.
+	present, other := faces.SFace, faces.BuffaloL
+	if err := f.faces.Choose(t.Context(), f.admin, faces.Choice{Model: &present}); err != nil {
+		t.Fatal(err)
+	}
+	f.maintain(t)
+	if got := f.vectors(t); got[media.SFace] != 4 {
+		t.Errorf("vectors = %v, although the other model is not wanted any more", got)
+	}
+	if err := f.faces.Choose(t.Context(), f.admin, faces.Choice{Model: &other}); err != nil {
+		t.Fatal(err)
+	}
+	f.maintain(t)
+	f.runAll(t)
+	f.waitForModel(t, service, faces.BuffaloL, faces.StateInUse, "")
 	f.expect(t, faces.Status{Enabled: true, Searched: 2, Faces: 4})
-	if got := f.vectors(t); got[media.SFace] != 4 || got["another"] != 4 || len(f.searched) != 2 {
+	if got := f.vectors(t); len(got) != 1 || got[media.BuffaloL] != 4 || len(f.searched) != 2 {
 		t.Errorf("vectors = %v after %d searches", got, len(f.searched))
 	}
+	if waiting := f.number(t, `SELECT count(*) FROM carlina.people WHERE waiting_since IS NOT NULL`); waiting != 0 || !strings.Contains(f.belongings(t), strings.Split(before, ", ")[1]) {
+		t.Errorf("%d faces are waiting, and they belong to %s, before to %s", waiting, f.belongings(t), before)
+	}
 
-	// Changing over costs nothing, and the way back is open. The choice outlasts the
-	// other switch.
-	f.useModels(t, "another", media.SFace)
+	// The choice outlasts the other switch, and a job that had begun with the old model adds
+	// nothing.
 	f.switchOn(t, false)
 	f.switchOn(t, true)
-	f.expect(t, faces.Status{Enabled: true, Searched: 2, Faces: 4})
-
-	// Without the old model, its vectors go. A job that had begun adds none.
-	f.useModels(t, "another")
-	if got := f.vectors(t); len(got) != 1 || got["another"] != 4 {
-		t.Errorf("vectors = %v, want only those of the new model", got)
-	}
 	f.unseenPhoto(t)
 	f.maintain(t)
 	job, found, err := f.queue.ClaimKind(t.Context(), "media", faces.JobKind, "test")
@@ -884,6 +989,104 @@ func TestAnotherModelWorksWhileThePresentOneStaysInUse(t *testing.T) {
 	}
 	if got := f.vectors(t); got[media.SFace] != 0 {
 		t.Errorf("vectors = %v", got)
+	}
+}
+
+func TestTheWayBackToTheModelOfTheGallery(t *testing.T) {
+	f := newFaceFixture(t)
+	service, server := f.modelServer(t)
+	server.Store(sendsAll)
+	// Nobody has named anybody yet, so nobody misses the first model.
+	f.switchOn(t, true)
+	f.unseenPhoto(t)
+	f.maintain(t)
+	f.runAll(t)
+	before := f.belongings(t)
+	f.choose(t, service, faces.BuffaloL)
+	f.waitForModel(t, service, faces.BuffaloL, faces.StateInUse, "")
+	f.maintain(t)
+	f.runAll(t)
+	if got := f.vectors(t); len(got) != 1 || got[media.BuffaloL] != 2 {
+		t.Errorf("vectors = %v, want only those of the chosen model", got)
+	}
+	if waiting, exemplars := f.number(t, `SELECT count(*) FROM carlina.people WHERE waiting_since IS NOT NULL`), f.number(t, `SELECT count(*) FROM carlina.exemplars WHERE model = $1`, media.BuffaloL); f.belongings(t) != before || waiting != 0 || exemplars == 0 {
+		t.Errorf("faces belong to %s, before to %s, with %d waiting and %d that stand for somebody", f.belongings(t), before, waiting, exemplars)
+	}
+	testsupport.Exec(t, f.pool, `UPDATE carlina.people SET name = 'Anna' WHERE person_id = (SELECT min(person_id::text)::uuid FROM carlina.people)`)
+
+	f.choose(t, service, faces.SFace)
+	f.waitForModel(t, service, faces.SFace, faces.StateLearning, "")
+	if service.Files.Check() != nil {
+		t.Error("the file is gone, although its model is still in use")
+	}
+	// Whoever changes their mind has lost nothing.
+	f.choose(t, service, faces.BuffaloL)
+	f.waitForModel(t, service, faces.BuffaloL, faces.StateInUse, "")
+	f.choose(t, service, faces.SFace)
+	for range 2 {
+		f.maintain(t)
+		f.runAll(t)
+	}
+	f.waitForModel(t, service, faces.SFace, faces.StateInUse, "")
+	if got := f.vectors(t); len(got) != 1 || got[media.SFace] != 2 {
+		t.Errorf("vectors = %v, want only those of the model of the gallery", got)
+	}
+	// The next look finds that the file has no use any more.
+	f.choose(t, service, faces.SFace)
+	waitForBytes(t, service, 0)
+
+	// Without any faces, the chosen model is the only one.
+	f.choose(t, service, faces.BuffaloL)
+	f.waitForModel(t, service, faces.BuffaloL, faces.StateLearning, "")
+	if err := f.faces.DeleteAll(t.Context(), f.admin); err != nil {
+		t.Fatal(err)
+	}
+	f.waitForModel(t, service, faces.BuffaloL, faces.StateInUse, "")
+	f.expect(t, faces.Status{})
+}
+
+func TestTheWayBackNeedsNoFile(t *testing.T) {
+	f := newFaceFixture(t)
+	service, server := f.modelServer(t)
+	f.switchOn(t, true)
+	f.unseenPhoto(t)
+	f.maintain(t)
+	f.runAll(t)
+
+	// Whoever stops the download halfway does not keep half of it.
+	server.Store(stopsHalfway)
+	f.choose(t, service, faces.BuffaloL)
+	waitForBytes(t, service, 7)
+	f.choose(t, service, faces.SFace)
+	waitForBytes(t, service, 0)
+	f.waitForModel(t, service, faces.SFace, faces.StateInUse, "")
+
+	server.Store(sendsAll)
+	f.choose(t, service, faces.BuffaloL)
+	f.waitForModel(t, service, faces.BuffaloL, faces.StateInUse, "")
+	f.maintain(t)
+	f.runAll(t)
+	testsupport.Exec(t, f.pool, `UPDATE carlina.people SET name = 'Anna' WHERE person_id = (SELECT min(person_id::text)::uuid FROM carlina.people)`)
+
+	// The file is lost, and does not come again.
+	server.Store(notThere)
+	if err := service.Files.Remove(); err != nil {
+		t.Fatal(err)
+	}
+	f.choose(t, service, faces.SFace)
+	for range 1000 {
+		if f.number(t, `SELECT count(*) FROM carlina.settings WHERE topic = 'faces' AND value->'models' ? 'sface'`) == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for range 2 {
+		f.maintain(t)
+		f.runAll(t)
+	}
+	f.waitForModel(t, service, faces.SFace, faces.StateInUse, "")
+	if got := f.vectors(t); len(got) != 1 || got[media.SFace] != 2 {
+		t.Errorf("vectors = %v, want only those of the model of the gallery", got)
 	}
 }
 

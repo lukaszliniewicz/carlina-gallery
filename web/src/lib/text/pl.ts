@@ -80,7 +80,7 @@ export const pl: Text = {
     faces: {
       title: 'Znajdź osoby',
       help: 'Galeria może zebrać razem zdjęcia tej samej osoby, a Ty mówisz, kto to jest. Wszystko dzieje się na Twoim serwerze.',
-      go: 'Zobacz to ustawienie'
+      go: 'Wybierz sposób'
     },
     family: {
       title: 'Zaproś innych',

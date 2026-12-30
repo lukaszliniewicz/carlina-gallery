@@ -183,7 +183,7 @@ RUN ldconfig \
     && carlina-libraw-capabilities > /dev/null \
     && carlina-vipsheader-fields --inspection-contract > /dev/null \
     && carlina-faces find /usr/local/share/carlina-gallery/yunet.onnx 0.6 < /dev/null 2> /dev/null \
-    && carlina-faces describe /usr/local/share/carlina-gallery/sface.onnx < /dev/null 2> /dev/null \
+    && carlina-faces describe sface /usr/local/share/carlina-gallery/sface.onnx < /dev/null 2> /dev/null \
     && carlina-search 2>&1 | grep --quiet usage \
     && useradd --uid 1000 --user-group --no-create-home --home-dir /data gallery \
     && install --directory --owner=gallery --group=gallery --mode=0750 /data

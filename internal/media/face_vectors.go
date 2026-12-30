@@ -15,6 +15,10 @@ import (
 // faces are then described again.
 const SFace = "sface-2021dec-1"
 
+// BuffaloL is the same for the ArcFace model of the package buffalo_l from InsightFace. It is
+// not in the image, because not everybody may use it.
+const BuffaloL = "buffalo-l-w600k-r50-1"
+
 const (
 	// facePictureEdge is the size of the pictures that models for faces know.
 	facePictureEdge = 112

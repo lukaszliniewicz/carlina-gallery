@@ -15,24 +15,43 @@ import (
 
 const settingsTopic = "faces"
 
-type record struct {
+// Chosen is what somebody has chosen.
+type Chosen struct {
 	Enabled bool `json:"enabled"`
-	// Models is empty as long as nobody has chosen any, see UseModels.
-	Models []string `json:"models,omitempty"`
+	// Model is empty without a choice, which means SFace.
+	Model string `json:"model,omitempty"`
 }
 
-// models returns the models whose vectors are wanted. The first one is in use.
+// The log of changes leaves out what does not belong to Chosen, see package settings.
+type record struct {
+	Chosen
+	// Models are those that are kept busy, the one in use first. The gallery changes them by
+	// itself, see follow and changeOver. It is empty at first, for SFace.
+	Models []string `json:"models,omitempty"`
+	// Leftover says that the files of a model are not needed any more.
+	Leftover bool `json:"leftover,omitempty"`
+}
+
+// models returns the names of package media for the models whose vectors are wanted. The
+// first one is in use.
 func (chosen record) models() []string {
-	if len(chosen.Models) == 0 {
-		return []string{media.SFace}
+	models := make([]string, 0, 2)
+	for _, name := range chosen.busy() {
+		models = append(models, inMedia[name])
 	}
-	return chosen.Models
+	return models
 }
 
 func (repository *Repository) settings(ctx context.Context) (record, error) {
 	var chosen record
 	err := repository.records.Read(ctx, settingsTopic, &chosen)
 	return chosen, err
+}
+
+// Chosen returns what somebody has chosen.
+func (repository *Repository) Chosen(ctx context.Context) (Chosen, error) {
+	chosen, err := repository.settings(ctx)
+	return chosen.Chosen, err
 }
 
 // Enabled says whether photos are searched for faces.
@@ -50,28 +69,23 @@ func lockSettings(ctx context.Context, transaction pgx.Tx) (record, error) {
 	return chosen, err
 }
 
-// SetEnabled switches the search on or off. What was found before stays.
-func (repository *Repository) SetEnabled(ctx context.Context, actor settings.Actor, enabled bool) error {
-	return repository.change(ctx, actor, func(_ context.Context, _ pgx.Tx, chosen *record) error {
-		chosen.Enabled = enabled
-		return nil
-	})
+// Choice is what somebody wants to change. The rest stays as it is.
+type Choice struct {
+	Enabled *bool
+	// Model is SFace or BuffaloL.
+	Model *string
 }
 
-// UseModels chooses the models that tell faces apart. The first one is in use. One
-// after it works through the library meanwhile, and calling this again in the
-// other order changes over. Whom the faces belong to stays, only new ones are
-// compared by the other model. The vectors of all other models are deleted.
-func (repository *Repository) UseModels(ctx context.Context, actor settings.Actor, models ...string) error {
-	return repository.change(ctx, actor, func(ctx context.Context, transaction pgx.Tx, chosen *record) error {
-		before := chosen.models()[0]
-		chosen.Models = models
-		_, err := transaction.Exec(ctx, `DELETE FROM carlina.face_vectors WHERE model <> ALL($1::text[])`, chosen.models())
-		if err != nil {
-			return fmt.Errorf("delete the vectors of other models: %w", err)
+// Choose changes the settings. What was found before stays. Service sees to the rest if it
+// is another model.
+func (repository *Repository) Choose(ctx context.Context, actor settings.Actor, choice Choice) error {
+	return repository.change(ctx, actor, func(_ context.Context, _ pgx.Tx, chosen *record) error {
+		if choice.Enabled != nil {
+			chosen.Enabled = *choice.Enabled
 		}
-		if now := chosen.models()[0]; now != before {
-			return people.UseModel(ctx, transaction, now)
+		if choice.Model != nil && *choice.Model != chosen.model() {
+			chosen.Leftover = chosen.model() == BuffaloL
+			chosen.Model = *choice.Model
 		}
 		return nil
 	})
@@ -91,7 +105,8 @@ func (repository *Repository) change(
 }
 
 // DeleteAll removes everything about faces and people, and switches the search off,
-// because it would find them all again. The files are due at once.
+// because it would find them all again. The files are due at once. The choice of a model
+// stays, and needs no other one beside it any more.
 func (repository *Repository) DeleteAll(ctx context.Context, actor settings.Actor) error {
 	return repository.change(ctx, actor, func(ctx context.Context, transaction pgx.Tx, chosen *record) error {
 		if err := people.DeleteAll(ctx, transaction); err != nil {
@@ -115,7 +130,8 @@ func (repository *Repository) DeleteAll(ctx context.Context, actor settings.Acto
 				return fmt.Errorf("delete all faces: %w", err)
 			}
 		}
-		*chosen = record{}
+		busy := chosen.busy()
+		chosen.Enabled, chosen.Models = false, busy[len(busy)-1:]
 		return nil
 	})
 }
@@ -128,6 +144,7 @@ type Status struct {
 	Searched int `json:"searched"`
 	// Waiting photos are searched in the background, or were and still need the
 	// vectors of their faces. There are none while the search is off.
+	// With another model on its way, these are the photos whose faces it does not know.
 	Waiting int `json:"waiting"`
 	// Failed photos stay as they are until RetryFailed is called.
 	Failed int `json:"failed"`
@@ -219,8 +236,9 @@ func (repository *Repository) RetryFailed(ctx context.Context, actor settings.Ac
 // nothing to add. What somebody has decided about people is worked through also while
 // the search is off.
 func (repository *Repository) TopUp(ctx context.Context) (complete bool, err error) {
-	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		chosen, err := lockSettings(ctx, transaction)
+	var chosen record
+	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) (err error) {
+		chosen, err = lockSettings(ctx, transaction)
 		if err != nil {
 			return err
 		}
@@ -236,6 +254,9 @@ func (repository *Repository) TopUp(ctx context.Context) (complete bool, err err
 		}
 		return request(ctx, transaction, assetIDs)
 	})
+	if err == nil && complete && chosen.Enabled && len(chosen.Models) > 1 {
+		err = repository.changeOver(ctx)
+	}
 	if err != nil {
 		return false, fmt.Errorf("top up the search for faces: %w", err)
 	}
