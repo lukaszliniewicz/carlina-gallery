@@ -541,7 +541,11 @@ func TestWhatASmartAlbumCannotBeMadeOf(t *testing.T) {
 	if err := errors.Join(hide(true), hide(false)); err != nil {
 		t.Errorf("an album that only a private one is made from: %v", err)
 	}
-	made := create(t, pool, gallery.UserID, smart("Not the sea", gallery.LibraryID, `{"not":{"album":"`+strings.ToUpper(sea)+`"}}`))
+	create(t, pool, gallery.UserID, smart("Photos with that name", gallery.LibraryID, `{"name":"`+sea+`"}`))
+	if err := errors.Join(hide(true), hide(false)); err != nil {
+		t.Errorf("an album whose number is a word that another one looks for: %v", err)
+	}
+	made := create(t, pool, gallery.UserID, smart("Not the sea", gallery.LibraryID, `{"all":[{"type":"jpg"},{"not":{"album":"`+strings.ToUpper(sea)+`"}}]}`))
 	if err := hide(true); !errors.Is(err, albums.ErrNeeded) || albumOf(t, pool, gallery.UserID, sea).Private {
 		t.Errorf("an album that one for the library is made from: %v", err)
 	}

@@ -7,13 +7,14 @@ import { t } from '../text';
 import { message } from '../ui/message.svelte';
 import { act, download, only } from './actions';
 import { most, type Outcome } from './changes';
+import { Chosen } from './chosen.svelte';
 import { PhotoList } from './list.svelte';
 
 const changes = 'POST /api/v1/photos/changes';
 const photos = monthOfPhotos('2024-07', 4);
 const outcome = (more: Partial<Outcome>): Outcome =>
   ({ changed: 1, unchanged: 0, refused: [], refused_total: 0, pending: false, ...more });
-const three = { which: () => ({ photos: photos.slice(0, 3).map(({ id }) => id) }), has: (id: string) => photos.slice(0, 3).some((photo) => photo.id === id) };
+const three = { which: () => ({ photos: photos.slice(0, 3).map(({ id }) => id) }), meant: () => (id: string) => photos.slice(0, 3).some((photo) => photo.id === id) };
 
 let server: ReturnType<typeof fakeServer>;
 let list: PhotoList;
@@ -174,19 +175,44 @@ describe('doing something with photos', () => {
     expect(message.text).toBe(t.done.problem);
 
     server.on(changes, status(409, { error: { code: 'other_number', message: '' }, photos: 5 }));
-    await act(list, { which: () => ({ selection: { all: [] }, expected: 4 }), has: () => true }, [{ favourite: true }]);
+    await act(list, { which: () => ({ selection: { all: [] }, expected: 4 }), meant: () => () => true }, [{ favourite: true }]);
     expect(message.text).toBe(t.done.otherNumber);
   });
 
   it('is about the photos that were chosen then, not about those that somebody chooses in the meantime', async () => {
-    const chosen = new Set([photos[0].id]);
     server.on('GET /api/v1/photos/months', () => new Promise(() => {}));
+    const chosen = new Chosen(list);
+    chosen.mark([photos[0]], true);
     server.on(changes, () => {
-      chosen.add(photos[1].id);
+      chosen.mark([photos[1]], true);
       return outcome({});
     });
-    await act(list, { which: () => ({ photos: [...chosen] }), has: (id) => chosen.has(id) }, [{ favourite: true }]);
+    await act(list, chosen, [{ favourite: true }]);
     expect(photos.map(({ id }) => list.known(id)?.favourite)).toEqual([true, false, false, false]);
+
+    chosen.all();
+    chosen.mark([photos[3]], false);
+    server.on(changes, () => {
+      chosen.clear();
+      return outcome({ changed: 3 });
+    });
+    await act(list, chosen, [{ rating: 4 }]);
+    expect(photos.map(({ id }) => list.known(id)?.rating)).toEqual([4, 4, 4, photos[3].rating]);
+  });
+
+  it('does not lead back if the way back fails or is only half of it', async () => {
+    for (const answer of [status(500), outcome({ changed: 0, refused_total: 1, refused: [{ id: photos[0].id, reason: 'read_only' }] })]) {
+      const back = vi.fn();
+      server.on(changes, outcome({ undo: [{ photos: [photos[0].id], change: { restore: true } }] }));
+      await act(list, { ...only(photos[0]), back }, [{ trash: true }], t.done.trash);
+      server.on(changes, answer);
+      const again = server.calls('GET /api/v1/photos/months').length;
+      message.actions.find(({ label }) => label === 'Undo')!.run();
+      await vi.waitFor(() => expect(message.text).toBe(t.done.undoProblem));
+      await vi.waitFor(() => expect(server.calls('GET /api/v1/photos/months').length).toBeGreaterThan(again));
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(back).not.toHaveBeenCalled();
+    }
   });
 
   it('has not worked if the server refuses all of it', async () => {
@@ -209,7 +235,7 @@ describe('doing something with photos', () => {
   });
 
   it('does not send more photos than the server takes', async () => {
-    const many = { which: () => ({ photos: Array.from({ length: most + 1 }, String) }), has: () => true };
+    const many = { which: () => ({ photos: Array.from({ length: most + 1 }, String) }), meant: () => () => true };
     expect(await act(list, many, [{ favourite: true }])).toBe(false);
     expect(server.calls(changes)).toHaveLength(0);
     expect(message.text).toContain('No more than 10,000 photos');

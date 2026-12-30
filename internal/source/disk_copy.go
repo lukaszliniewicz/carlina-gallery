@@ -14,7 +14,9 @@ import (
 )
 
 // openDiskCopy opens a file of a Nextcloud source from the copy on this server
-// if the disk still holds exactly the file that the source knows.
+// if it still has the size and the time that the source knows. A file that was
+// replaced by one with the same of both is taken for the old one until the next
+// scan, because only reading all of it would tell.
 func (coordinator *Coordinator) openDiskCopy(ctx context.Context, source sourceAccess, path string, size int64,
 	modifiedAt *time.Time,
 ) *localFile {

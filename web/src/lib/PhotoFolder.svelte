@@ -38,6 +38,8 @@
     return () => clearTimeout(ends);
   });
   let changedOver = $state(false);
+  // Whoever reads it from the disk can stop that, also when the server has no folders to choose from any more.
+  const usesDisk = $derived(permissions.canUseDisk && (roots.length > 0 || (source.kind === 'nextcloud_dav' && Boolean(source.disk_copy))));
 
   const id = $props.id();
   const status = $derived(source.status);
@@ -165,7 +167,7 @@
       {:else if choosing}<FolderChoice {source} name={folder.name} {csrfToken} {onchanged} />{/if}
     </details>
   {/if}
-  {#if source.state !== 'revoked' && (permissions.canManageSelection || (permissions.canUseDisk && roots.length))}
+  {#if source.state !== 'revoked' && (permissions.canManageSelection || usesDisk)}
     <details>
       <summary><Icon name="right" />{t.mayChange.title}</summary>
       {#if source.kind === 'local_readonly'}
@@ -174,7 +176,7 @@
         {#if source.may_change && (accounts || source.nextcloud_folder)}<TellNextcloud {source} name={folder.name} accounts={accounts ?? []} {csrfToken} {onchanged} />{/if}
       {:else}
         {#if permissions.canManageSelection}<p>{t.mayChange.inNextcloud}</p>{/if}
-        {#if permissions.canUseDisk && (roots.length || source.disk_copy)}<FromDisk {source} name={folder.name} {roots} {csrfToken} {onchanged} onchangedover={() => { changedOver = true; onchanged(); }} />{/if}
+        {#if usesDisk}<FromDisk {source} name={folder.name} {roots} {csrfToken} {onchanged} onchangedover={() => { changedOver = true; onchanged(); }} />{/if}
       {/if}
     </details>
   {/if}

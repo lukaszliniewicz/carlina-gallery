@@ -11,7 +11,8 @@ import { refusalWords } from './refusals';
 /** The photos with which something is to be done. */
 export type Target = {
   which: () => Which;
-  has: (id: string) => boolean;
+  /** Says of each loaded photo whether it is one of them now, whatever somebody chooses later. */
+  meant: () => (id: string) => boolean;
   /** The photos are about to leave the list, so a page that shows one of them can go on to the next. */
   leave?: () => void;
   /** They are there again. */
@@ -20,7 +21,7 @@ export type Target = {
   above?: string[];
 };
 
-export const only = (photo: Photo): Target => ({ which: () => ({ photos: [photo.id] }), has: (id) => id === photo.id });
+export const only = (photo: Photo): Target => ({ which: () => ({ photos: [photo.id] }), meant: () => (id) => id === photo.id });
 
 function tooMany(which: Which) {
   if (!('photos' in which) || which.photos.length <= most) return false;
@@ -52,8 +53,7 @@ export async function act(
   const which = target.which();
   if (tooMany(which)) return false;
   // While the server works, somebody can choose other photos. These are not meant.
-  const named = 'photos' in which && new Set(which.photos);
-  const meant = (id: string) => (named ? named.has(id) : target.has(id));
+  const meant = target.meant();
   const months = new Set<string>();
   const undo: Back[] = [];
   let changed = 0;
@@ -61,7 +61,7 @@ export async function act(
   let told = false;
   const refused = new Map<string, Refusal>();
   let refusals = 0;
-  const back = () => (undo.length ? [{ label: t.common.undo, run: () => void goBack(undo, [...months]).then(target.back) }] : []);
+  const back = () => (undo.length ? [{ label: t.common.undo, run: () => void goBack(undo, [...months]).then((complete) => complete && target.back?.()) }] : []);
   try {
     for (const change of changes) {
       const outcome: Outcome = await send({ ...which, change }, (done, all) => {
@@ -100,25 +100,27 @@ export async function act(
 /** One thing that leads back. An entry of the log is undone as a whole. */
 type Back = Step | { entry: string; photos: number };
 
-async function goBack(steps: Back[], months: string[]) {
+/** Returns whether everything is as it was. */
+async function goBack(steps: Back[], months: string[]): Promise<boolean> {
   // There can be a step for each photo, for example if all had other dates.
   const sizes = steps.map((step) => ('entry' in step ? step.photos : 'photos' in step ? step.photos.length : step.expected));
   const all = sizes.reduce((sum, size) => sum + size, 0);
   const started = Date.now();
   let before = 0;
+  let complete = true;
   try {
-    let complete = true;
     for (const [index, step] of steps.entries()) {
       const outcome = 'entry' in step ? await takeBack(step.entry) : await send(step, (done) => working(before + done, all));
       complete = !outcome.refused_total && complete;
       before += sizes[index];
       if (Date.now() - started > 700) working(before, all);
     }
-    message.say(complete ? t.done.undone : t.done.undoProblem);
   } catch {
-    message.say(t.done.undoProblem);
+    complete = false;
   }
+  message.say(complete ? t.done.undone : t.done.undoProblem);
   await refreshLists(months);
+  return complete;
 }
 
 /** A download that fails must not take the place of the page. */
