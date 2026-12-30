@@ -5,6 +5,7 @@ import { fakeServer, status, type RecordedRequest } from '../../test/fake-server
 import { session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos, summary } from '../../test/photos';
 import { session } from '../session.svelte';
+import { refreshLists } from '../photos/list.svelte';
 import Photos from '../photos/Photos.svelte';
 import AlbumPage from './AlbumPage.svelte';
 import Albums from './Albums.svelte';
@@ -61,6 +62,32 @@ describe('albums', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Order of the albums' }), 'Newest album first');
     expect(names()[0]).toBe('Hel 10');
     localStorage.clear();
+  });
+
+  it('can be put into the usual order again when there are only a few left', async () => {
+    localStorage.setItem('order-of-albums', 'created');
+    // The server leaves out zeros at the end of a second.
+    server.on('GET /api/v1/albums', { albums: [album({ id: '1', name: 'Older', created: '2024-08-01T10:00:00.1Z' }), album({ id: '2', name: 'Newer', created: '2024-08-01T10:00:00.11Z' })] });
+    render(Albums);
+    const names = () => screen.getAllByRole('listitem').map((item) => item.querySelector('b')!.textContent);
+    const order = await screen.findByRole('combobox', { name: 'Order of the albums' });
+    expect(names()).toEqual(['Newer', 'Older']);
+    await userEvent.setup().selectOptions(order, 'Newest photo first');
+    expect(names()).toEqual(['Older', 'Newer']);
+    expect(screen.queryByRole('combobox', { name: 'Order of the albums' })).toBeNull();
+    localStorage.clear();
+  });
+
+  it('say how many photos there are now, after one has been taken out', async () => {
+    const page = render(AlbumPage, { id: 'a' });
+    await screen.findByText(/^6 photos, 26 June – 28 July 2024/);
+    await waitFor(() => expect(ids()).toHaveLength(6));
+    expect(server.calls('GET /api/v1/albums/a')).toHaveLength(1);
+    server.on('GET /api/v1/albums/a', album({ photos: 3, until: '2024-06-28' }));
+    server.on('GET /api/v1/photos/months', { months: [summary('2024-06', june)], undated: { photos: 0, width: 0 } });
+    await refreshLists();
+    await screen.findByText(/^3 photos, 26 – 28 June 2024/);
+    page.unmount();
   });
 
   it('say who sees them, and what they fill themselves with', async () => {

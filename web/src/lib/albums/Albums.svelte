@@ -17,7 +17,7 @@
   /** The server has them by their newest photo. */
   const orders = {
     photo: () => 0,
-    created: (one: Album, other: Album) => other.created.localeCompare(one.created),
+    created: (one: Album, other: Album) => Date.parse(other.created) - Date.parse(one.created),
     name: (one: Album, other: Album) => one.name.localeCompare(other.name, locale, { numeric: true })
   };
   type Order = keyof typeof orders;
@@ -59,7 +59,8 @@
   {#if known && !known.length}
     <div class="none"><h2>{t.albums.none}</h2><p>{t.albums.noneHelp}</p></div>
   {/if}
-  {#if sorted.length > 5}
+  <!-- With a few albums nobody needs this, unless they are in another order already. -->
+  {#if sorted.length > 5 || (sorted.length > 1 && order !== 'photo')}
     <div class="field">
       <select aria-label={t.albums.sort} bind:value={order} onchange={remember}>
         {#each Object.entries(t.albums.sorts) as [value, name] (value)}<option {value}>{name}</option>{/each}

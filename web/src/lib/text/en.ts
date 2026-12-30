@@ -840,6 +840,7 @@ export const en = {
     allIn: (library: string) => `Everything in ${library}`,
     addedBy: (person: string) => `Added by ${person}`,
     addedOn: (day: string) => `Added on ${day}`,
+    addedSince: (day: string) => `Added since ${day}`,
     season: (season: 'spring' | 'summer' | 'autumn' | 'winter', year: string) => `${{ spring: 'Spring', summer: 'Summer', autumn: 'Autumn', winter: 'Winter' }[season]} ${year}`,
     similar: 'Similar photos',
     nameless: 'Faces without a name',
@@ -1045,10 +1046,11 @@ export const en = {
     groups: [
       { name: 'Among the photos', keys: [
         ['← → ↑ ↓', 'From photo to photo, once Tab has reached one'], ['Enter', 'Open it'], ['X', 'Choose it'], ['Shift X', 'Choose its whole day'], ['Ctrl A', 'Choose all'],
-        ['Delete', 'Move the chosen ones to the trash'], ['Esc', 'Choose none']
+        ['Delete', 'Move the chosen ones to the trash, but not in an album'], ['Esc', 'Choose none']
       ] },
       { name: 'In a photo', keys: [
-        ['← →', 'The one before, and the next'], ['+ −', 'Closer, and further away'], ['F', 'Favourite'], ['I', 'Details'], ['Delete', 'Move it to the trash'], ['Esc', 'Back']
+        ['← →', 'The one before, and the next'], ['+ −', 'Closer, and further away'], ['← → ↑ ↓', 'Around in an enlarged photo'],
+        ['PgUp PgDn', 'The one before, and the next, also while it is enlarged'], ['F', 'Favourite'], ['I', 'Details'], ['Delete', 'Move it to the trash'], ['Esc', 'Back']
       ] },
       { name: 'Everywhere', keys: [['/', 'Search'], ['?', 'This list']] }
     ]

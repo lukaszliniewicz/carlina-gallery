@@ -30,6 +30,9 @@ type Suggestion struct {
 	// missing if there are more than a thousand, because counting them takes longer
 	// than typing the next letter, and for everything about meaning.
 	Photos int `json:"photos,omitempty"`
+	// Unused says that this person sees no photo with it. Only tags come without
+	// one, and only where somebody looks for a tag to give.
+	Unused bool `json:"unused,omitempty"`
 }
 
 const (
@@ -63,6 +66,8 @@ type thing struct {
 	keys []string
 	// known says that this person may know the name also without a photo.
 	known bool
+	// ready says that it is a tag which can be given to a photo.
+	ready bool
 	// smart says that the SQL of the kind does not know the photos.
 	smart bool
 	// source says that it is a whole source.
@@ -146,7 +151,8 @@ func (repository *Repository) Suggestions(ctx context.Context, userID, text, wan
 					return fmt.Errorf("count the photos of a suggestion: %w", err)
 				}
 			}
-			if one.photos > 0 {
+			// Whoever gives a tag wants to know that it is there, also before its first photo.
+			if one.photos > 0 || one.ready && wanted == "tag" && text != "" {
 				best = append(best, one)
 			}
 		}
@@ -154,12 +160,13 @@ func (repository *Repository) Suggestions(ctx context.Context, userID, text, wan
 			slices.SortStableFunc(best, func(a, b candidate) int { return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(b.photos, a.photos)) })
 		}
 		for _, one := range best {
+			unused := one.photos == 0
 			// The best 500 photos with a tag are others than those with the tag among
 			// the best 500, so their number would be wrong.
 			if one.photos > maximumCount || len(search.rankings) > 0 {
 				one.photos = 0
 			}
-			suggestions = append(suggestions, Suggestion{one.kind, one.label, one.condition, one.photos})
+			suggestions = append(suggestions, Suggestion{one.kind, one.label, one.condition, one.photos, unused})
 		}
 		return nil
 	})
@@ -311,14 +318,15 @@ func (search *search) things(ctx context.Context, condition, sql string, argumen
 // tags that it has. The keywords of files are only on their photos.
 func (search *search) tags(ctx context.Context) ([]thing, error) {
 	rows, _ := search.transaction.Query(ctx, `
-		SELECT array_agg(tag_id::text ORDER BY from_file, deprecated, tag_id), (array_agg(name ORDER BY from_file, deprecated, tag_id))[1], NOT bool_and(from_file)
+		SELECT array_agg(tag_id::text ORDER BY from_file, deprecated, tag_id), (array_agg(name ORDER BY from_file, deprecated, tag_id))[1], NOT bool_and(from_file),
+			bool_or(NOT from_file AND NOT deprecated AND depth > 0)
 		FROM `+phototags.NamesSQL+` AS tag WHERE library_id = ANY($1::uuid[]) GROUP BY called ORDER BY called`, search.libraries())
 	var things []thing
 	var ids []string
 	var name string
-	var known bool
-	_, err := pgx.ForEachRow(rows, []any{&ids, &name, &known}, func() error {
-		things = append(things, thing{label: name, search: placenames.Searchable(name), condition: map[string]any{"tag": ids[0]}, keys: slices.Clone(ids), known: known})
+	var known, ready bool
+	_, err := pgx.ForEachRow(rows, []any{&ids, &name, &known, &ready}, func() error {
+		things = append(things, thing{label: name, search: placenames.Searchable(name), condition: map[string]any{"tag": ids[0]}, keys: slices.Clone(ids), known: known, ready: ready})
 		return nil
 	})
 	return things, err
@@ -502,7 +510,8 @@ func (search *search) dates(ctx context.Context) ([]thing, error) {
 	if first > last {
 		return nil, nil
 	}
-	return everyDate()[datesInYear*(first-firstYear) : datesInYear*(last+1-firstYear)], nil
+	// The winter of the year before comes right before the first year, and goes on into it.
+	return everyDate()[max(0, datesInYear*(first-firstYear)-1) : datesInYear*(last+1-firstYear)], nil
 }
 
 const (

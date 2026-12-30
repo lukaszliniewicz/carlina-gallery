@@ -24,7 +24,7 @@
   import Picked from './Picked.svelte';
   import Timeline from './Timeline.svelte';
 
-  let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, above, arrivals, album, person, collect, before, end, onperson }: {
+  let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, above, arrivals, album, person, collect, before, end, onperson, oncount }: {
     question?: Question;
     /** The same question in the address of an opened photo, so that its arrows lead through these photos. */
     within?: string;
@@ -48,6 +48,8 @@
     onperson?: () => void;
     /** The album for which photos are being chosen here. Nothing else can be done with them then. */
     collect?: Album;
+    /** How many photos there are now, when that has changed. */
+    oncount?: (photos: number) => void;
     /** In the bar, in front of the title and at its end. */
     before?: Snippet;
     end?: Snippet;
@@ -106,6 +108,12 @@
   onMount(() => {
     void list.refresh();
     return () => list.close();
+  });
+
+  $effect(() => {
+    if (!list.months) return;
+    const { total } = list;
+    untrack(() => oncount?.(total));
   });
 
   // New photos appear by themselves, sooner while there are none at all or many are coming.

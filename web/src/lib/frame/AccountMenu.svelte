@@ -3,14 +3,13 @@
   import { getAppearance, setAppearance, type Appearance } from '../appearance';
   import { session } from '../session.svelte';
   import { t } from '../text';
-  import Keys from './Keys.svelte';
+  import { showKeys } from './Keys.svelte';
 
   const person = $derived(session.current?.user);
   const looks: Appearance[] = ['system', 'light', 'dark'];
   let appearance = $state(getAppearance());
   let problem = $state('');
   let menu = $state<HTMLElement>();
-  let keys = $state(false);
 
   // Following a link changes the page around the menu, and does not close it by itself.
   afterNavigate(() => menu?.hidePopover());
@@ -20,17 +19,11 @@
     await session.signOut().catch(() => (problem = t.account.signOutProblem));
   }
 
-  function asked(event: KeyboardEvent) {
-    if (event.key === '?' && !(event.target instanceof Element && event.target.closest('input, textarea, select'))) keys = true;
-  }
-
   function choose(look: Appearance) {
     appearance = look;
     setAppearance(look);
   }
 </script>
-
-<svelte:window onkeydown={asked} />
 
 {#if person}
   <button class="face" type="button" popovertarget="account-menu" aria-label={t.account.menu}>
@@ -42,7 +35,7 @@
     <a href="/settings">{t.account.settings}</a>
     {#if session.config?.people}<a class="moved" href="/folders">{t.pages.folders}</a>{/if}
     <a class="moved" href="/trash">{t.pages.trash}</a>
-    <button class="keys" type="button" onclick={() => { menu?.hidePopover(); keys = true; }}>{t.keys.title}</button>
+    <button class="keys" type="button" onclick={() => { menu?.hidePopover(); showKeys(); }}>{t.keys.title}</button>
     <button type="button" onclick={leave}>{t.account.signOut}</button>
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
     <fieldset>
@@ -55,7 +48,6 @@
     </fieldset>
   </div>
 {/if}
-{#if keys}<Keys onclose={() => (keys = false)} />{/if}
 
 <style>
   .face {

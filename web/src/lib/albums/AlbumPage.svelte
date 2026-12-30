@@ -25,6 +25,13 @@
 
   const within = $derived(`?album=${id}${album?.order === 'hand' ? '&by-hand' : ''}`);
 
+  /** Photos have come or gone since, so the period can be another one too. */
+  async function counted(photos: number) {
+    if (!album || photos === album.photos) return;
+    const now = await albumOf(id).catch(() => undefined);
+    if (now?.id === id) album = now;
+  }
+
   async function leave({ name }: Album) {
     await goto('/albums');
     message.say(t.albums.deleted(name));
@@ -55,7 +62,7 @@
   <!-- Another order is another list. -->
   {#key album.order}
     <Photos
-      question={questionIn(within)} {within} {album} title={album.name} help={album.description} above={about} before={back} {end}
+      question={questionIn(within)} {within} {album} title={album.name} help={album.description} above={about} before={back} {end} oncount={counted}
       none={album.smart ? t.albums.emptySmart : t.albums.empty} noneHelp={album.smart ? t.albums.emptySmartHelp : t.albums.emptyHelp}
     />
   {/key}

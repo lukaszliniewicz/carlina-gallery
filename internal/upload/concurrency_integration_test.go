@@ -92,6 +92,26 @@ func TestAnUploadThatHasExpiredGoesOnPostgreSQL(t *testing.T) {
 	}
 }
 
+func TestAnUploadIsLinkedWithItsPhotoLaterPostgreSQL(t *testing.T) {
+	fixture := newInspectionLeaseFixture(t)
+	before := fixture.upload
+	// The gallery has stopped after the photo was there, and before the upload knew it.
+	for age, want := range map[string]string{"23 hours": "", "25 hours": before.AssetID} {
+		if _, err := fixture.pool.Exec(fixture.ctx, `
+			UPDATE carlina.upload_intents SET state = 'receiving', asset_id = NULL, revision_id = NULL, job_id = NULL, byte_length = NULL, sha256 = NULL,
+				detected_media_type = NULL, updated_at = clock_timestamp() - $2::interval WHERE upload_id = $1::uuid`, before.UploadID, age); err != nil {
+			t.Fatal(err)
+		}
+		if ended, err := fixture.uploads.Expire(fixture.ctx); err != nil || ended != 0 {
+			t.Fatalf("Expire() after %s = %d, %v", age, ended, err)
+		}
+		after, err := fixture.uploads.Get(fixture.ctx, fixture.actor, before.UploadID)
+		if err != nil || after.AssetID != want || want != "" && (after.State != before.State || after.RevisionID != before.RevisionID || after.JobID != before.JobID || after.Bytes != before.Bytes) {
+			t.Errorf("after %s the upload is %+v, %v", age, after, err)
+		}
+	}
+}
+
 func TestAFailedUploadKeepsItsCausePostgreSQL(t *testing.T) {
 	fixture := newInspectionLeaseFixture(t)
 	full := &fs.PathError{Op: "write", Path: "/originals/half", Err: errors.New("no space left on device")}

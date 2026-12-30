@@ -107,6 +107,18 @@ describe('viewer', () => {
     expect(onclose).not.toHaveBeenCalled();
   });
 
+  it('leaves the keys to what is open above it', async () => {
+    const { user, onstay } = await open(july[1]);
+    const above = document.body.appendChild(document.createElement('dialog'));
+    above.open = true;
+    await user.keyboard('{Delete}{ArrowRight}f');
+    above.remove();
+    expect(server.calls('POST /api/v1/photos/changes')).toEqual([]);
+    expect(onstay).not.toHaveBeenCalled();
+    await user.keyboard('{ArrowRight}');
+    await waitFor(() => expect(onstay).toHaveBeenCalledOnce());
+  });
+
   it('comes back to a photo that was taken out of the trash again, and stays where somebody has gone', async () => {
     const { user, list, onstay } = await open(july[0]);
     let answer = (_: object) => {};
