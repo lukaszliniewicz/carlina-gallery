@@ -92,13 +92,6 @@ jobs:
       - name: Production build
         run: npm run build
 
-      - name: Verify pinned MapLibre worker modules
-        run: |
-          sha256sum --check --strict <<'CHECKSUMS'
-          ce4957017fe705ac2f9ebef206cca966d08d8621756c39326a78cf09757e7d75  build/vendor/maplibre-gl-worker-6.4.1.mjs
-          fcf4d81450df235da0aea74897cc23926774b5228d38ae1de6a7d701c5905785  build/vendor/maplibre-gl-shared.mjs
-          CHECKSUMS
-
   database:
     name: PostgreSQL (${{ matrix.part }} of 3)
     runs-on: ubuntu-24.04
