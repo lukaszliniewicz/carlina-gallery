@@ -1,17 +1,19 @@
-<!-- For a folder in Nextcloud whose files are on a disk of this server: from now on, the gallery reads them there. -->
+<!-- For a folder in Nextcloud whose files are on a disk of this server: the gallery reads them there, and changes them through Nextcloud or on the disk. -->
 <script lang="ts">
   import { APIError } from './auth';
   import FolderPicker from './FolderPicker.svelte';
-  import { changeOver, type Comparison, type LocalSourceRoot, type SourceBinding } from './sources';
+  import { changeOver, compareWithDisk, forgetDiskCopy, useDiskCopy, type Comparison, type LocalSourceRoot, type NextcloudDAVSource } from './sources';
   import { t } from './text';
   import Dialog from './ui/Dialog.svelte';
 
-  let { source, name, roots, csrfToken, ondone }: {
-    source: SourceBinding;
+  let { source, name, roots, csrfToken, onchanged, onchangedover }: {
+    source: NextcloudDAVSource;
     name: string;
     roots: LocalSourceRoot[];
     csrfToken: string;
-    ondone: () => void;
+    onchanged: () => void;
+    /** It is a folder of the server now. */
+    onchangedover: () => void;
   } = $props();
 
   const id = $props.id();
@@ -22,6 +24,9 @@
   let problem = $state('');
   /** What came of comparing. Only then does the gallery ask whether it should do it. */
   let compared = $state.raw<Comparison>();
+  /** The gallery also changes the files on the disk. Only their own person can decide that. */
+  let without = $state(false);
+  let copy = $derived(source.disk_copy);
 
   const root = $derived(roots.find((one) => one.id === wanted) ?? roots[0]);
   const place = $derived(path === '/' ? root.label : path.slice(path.lastIndexOf('/') + 1));
@@ -29,28 +34,49 @@
   function ask() {
     problem = '';
     compared = undefined;
+    without = false;
     asking = true;
   }
 
-  async function run(onlyLook: boolean) {
+  async function run(action: () => Promise<void>) {
     busy = true;
     problem = '';
     try {
-      const found = await changeOver(source.id, root.id, path, onlyLook, csrfToken);
-      if (onlyLook) compared = found;
-      else ondone();
+      await action();
     } catch (error) {
       problem = (error instanceof APIError && t.fromDisk.problems[error.code]) || t.fromDisk.problem;
     } finally {
       busy = false;
     }
   }
+
+  const compare = () => run(async () => { compared = await compareWithDisk(source.id, root.id, path, csrfToken); });
+
+  const take = () => run(async () => {
+    if (without) {
+      await changeOver(source.id, root.id, path, csrfToken);
+      onchangedover();
+    } else {
+      copy = (await useDiskCopy(source.id, root.id, path, csrfToken)).disk_copy;
+      asking = false;
+      onchanged();
+    }
+  });
+
+  const forget = () => run(async () => {
+    copy = (await forgetDiskCopy(source.id, csrfToken)).disk_copy;
+    onchanged();
+  });
 </script>
 
 <section aria-labelledby={id}>
-  <h3 {id}>{t.fromDisk.title}</h3>
-  <p>{t.fromDisk.help}</p>
-  <div class="actions"><button class="secondary-action" type="button" onclick={ask}>{t.fromDisk.choose}</button></div>
+  <h3 {id}>{copy ? t.fromDisk.on : t.fromDisk.title}</h3>
+  <p>{copy ? t.fromDisk.onHelp(copy.root_label, copy.path) : t.fromDisk.help}</p>
+  {#if problem && !asking}<p class="form-message error" role="alert">{problem}</p>{/if}
+  <div class="actions">
+    {#if roots.length}<button class="secondary-action" type="button" disabled={busy} onclick={ask}>{copy ? t.fromDisk.change : t.fromDisk.choose}</button>{/if}
+    {#if copy}<button class="quiet-action" type="button" disabled={busy} onclick={forget}>{t.fromDisk.stop}</button>{/if}
+  </div>
 </section>
 
 {#if asking}
@@ -71,16 +97,33 @@
     {#if compared}
       {@const others = compared.missing + compared.different}
       <p>{others ? t.fromDisk.mostly(compared.looked_at, others) : t.fromDisk.same(compared.looked_at)}</p>
-      <ul>
-        {#each t.fromDisk.means as line (line)}<li>{line}</li>{/each}
-      </ul>
+      {#if source.yours}
+        <div class="ways" role="radiogroup" aria-labelledby={`${id}-ways`}>
+          <h3 id={`${id}-ways`}>{t.fromDisk.ways}</h3>
+          <label class="choice">
+            <input type="radio" name={`${id}-way`} value={false} bind:group={without} />
+            <span><strong>{t.fromDisk.through}</strong><small>{t.fromDisk.throughHelp}</small></span>
+          </label>
+          <label class="choice">
+            <input type="radio" name={`${id}-way`} value={true} bind:group={without} />
+            <span><strong>{t.fromDisk.without}</strong><small>{t.fromDisk.withoutHelp}</small></span>
+          </label>
+        </div>
+        {#if without}
+          <ul>
+            {#each t.fromDisk.means as line (line)}<li>{line}</li>{/each}
+          </ul>
+        {/if}
+      {:else}
+        <p>{t.fromDisk.throughHelp}</p>
+      {/if}
     {/if}
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
     <div class="actions">
       {#if compared}
-        <button class="primary-action" type="button" disabled={busy} onclick={() => run(false)}>{busy ? t.fromDisk.changing : t.fromDisk.take}</button>
+        <button class="primary-action" type="button" disabled={busy} onclick={take}>{busy ? t.fromDisk.changing : t.fromDisk.take}</button>
       {:else}
-        <button class="primary-action" type="button" disabled={!path || busy} onclick={() => run(true)}>{busy ? t.fromDisk.comparing : t.fromDisk.compare(place)}</button>
+        <button class="primary-action" type="button" disabled={!path || busy} onclick={compare}>{busy ? t.fromDisk.comparing : t.fromDisk.compare(place)}</button>
       {/if}
       <button class="secondary-action" type="button" onclick={() => (asking = false)}>{t.common.cancel}</button>
     </div>
@@ -94,9 +137,14 @@
     gap: 8px;
   }
 
-  .folder:not([hidden]) {
+  .folder:not([hidden]),
+  .ways {
     display: grid;
     gap: 14px;
+  }
+
+  .ways {
+    margin-top: 18px;
   }
 
   ul {

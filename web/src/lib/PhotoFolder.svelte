@@ -158,6 +158,8 @@
       {#if status.unavailable}<p>{t.sources.chooseLater}</p>
       {:else if choosing}<FolderChoice {source} name={folder.name} {csrfToken} {onchanged} />{/if}
     </details>
+  {/if}
+  {#if source.state !== 'revoked' && (permissions.canManageSelection || (permissions.canUseDisk && roots.length))}
     <details>
       <summary><Icon name="right" />{t.mayChange.title}</summary>
       {#if source.kind === 'local_readonly'}
@@ -165,8 +167,8 @@
         <MayChange {source} name={folder.name} {csrfToken} {onchanged} />
         {#if source.may_change && (accounts || source.nextcloud_folder)}<TellNextcloud {source} name={folder.name} accounts={accounts ?? []} {csrfToken} {onchanged} />{/if}
       {:else}
-        <p>{t.mayChange.inNextcloud}</p>
-        {#if roots.length}<FromDisk {source} name={folder.name} {roots} {csrfToken} ondone={() => { changedOver = true; onchanged(); }} />{/if}
+        {#if permissions.canManageSelection}<p>{t.mayChange.inNextcloud}</p>{/if}
+        {#if permissions.canUseDisk && (roots.length || source.disk_copy)}<FromDisk {source} name={folder.name} {roots} {csrfToken} {onchanged} onchangedover={() => { changedOver = true; onchanged(); }} />{/if}
       {/if}
     </details>
   {/if}

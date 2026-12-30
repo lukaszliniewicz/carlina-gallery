@@ -144,21 +144,29 @@ The settings of the folder say when this is so, and when Nextcloud last heard of
 ### From Nextcloud to the disk
 
 If you have added a folder from Nextcloud and its files are on this server, the gallery can
-read them from the disk instead. It then shows changes within seconds, and also while
-Nextcloud is off. The photos keep their albums, tags, favourites, captions and people. That
-would not be so if you removed the folder and added it again.
+read them from the disk instead. That is much faster. The photos keep their albums, tags,
+favourites, captions and people. That would not be so if you removed the folder and added it
+again. There are two ways:
+
+- **Through Nextcloud:** the gallery only reads from the disk. It still asks Nextcloud what has
+  changed, and lets it rename, move and delete files, so shares, favourites and the trash of
+  Nextcloud go on working. What is missing or different on the disk still comes from Nextcloud,
+  such as encrypted files. You can switch back at any time.
+- **On the disk:** the gallery no longer needs Nextcloud for this folder. It shows changes within
+  seconds, also while Nextcloud is off. There is no way back.
 
 1. Enter the folder in `compose.override.yaml` as above. A person's files are in
    `data/NAME/files` in the data folder of Nextcloud, and external storage is where it is
-   mounted. Encrypted files cannot be used.
+   mounted.
 2. In the settings of the folder in the gallery, open **What the gallery may do here** and
-   choose **Read it from the disk**. This is for an administrator who manages the library
-   and has connected the folder with their own Nextcloud account.
-3. Choose the folder. The gallery compares up to a thousand files, says what will change, and
-   asks before it does anything. Photos from this folder must not be in the trash.
+   choose **Read it from the disk**. This is for an administrator who manages the library. Only
+   the person whose Nextcloud account the folder comes from can choose the second way.
+3. Choose the folder. The gallery compares up to a thousand files and asks for the way before it
+   does anything. For the second way, photos from this folder must not be in the trash.
 
-The gallery then goes through the folder once and only looks at first. If you let it change
-files again, it tells Nextcloud of each change, as described above.
+The second way takes about a minute for 100,000 photos. Afterwards the gallery goes through the
+folder once and only looks at first. If you let it change files again, it tells Nextcloud of each
+change, as described above.
 
 ### Tell other programs about changes
 

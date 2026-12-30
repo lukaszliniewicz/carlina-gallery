@@ -143,8 +143,13 @@ export const polishSettingsTexts: typeof settingsTexts = {
 
   fromDisk: {
     title: 'Czy ten folder jest też na tym serwerze?',
-    help: 'Wtedy galeria może czytać go z dysku, a nie przez Nextcloud. Tak jest szybciej, nowe zdjęcia pojawiają się w ciągu kilku sekund i wszystko działa także przy wyłączonym Nextcloud. Zdjęcia zachowują albumy, tagi, ulubione i osoby.',
+    help: 'Wtedy galeria może czytać zdjęcia z dysku, zamiast pobierać każde z Nextcloud. Tak jest dużo szybciej. Zdjęcia zachowują albumy, tagi, ulubione i osoby.',
     choose: 'Czytaj z dysku',
+    on: 'Galeria czyta ten folder z dysku',
+    onHelp: (root, path) =>
+      `Znajduje pliki w „${path === '/' ? root : root + path}” na tym serwerze, a zmienia je przez Nextcloud. Jeśli jakiegoś pliku tam brakuje lub jest inny, nadal pobiera go z Nextcloud.`,
+    change: 'Zmień',
+    stop: 'Pobieraj znów z Nextcloud',
     question: (folder) => `Gdzie na tym serwerze jest „${folder}”?`,
     where: 'Miejsce',
     whereHelp: 'Otwórz folder, w którym Nextcloud trzyma te pliki. Galeria porówna do tysiąca z nich i na razie niczego nie zmieni.',
@@ -152,9 +157,14 @@ export const polishSettingsTexts: typeof settingsTexts = {
     comparing: 'Porównywanie…',
     sure: (folder) => `Czytać „${folder}” z dysku?`,
     same: (looked) => `Porównano ${files(looked)}. Wszystko się zgadza.`,
-    mostly: (looked, others) => `Porównano ${files(looked)}. Na dysku brakuje lub różni się: ${number(others)}. Potem galeria pokaże to, co jest na dysku.`,
+    mostly: (looked, others) => `Porównano ${files(looked)}. Na dysku brakuje lub różni się: ${number(others)}.`,
+    ways: 'Jak galeria ma zmieniać te pliki?',
+    through: 'Przez Nextcloud (zalecane)',
+    throughHelp: 'Nextcloud wie o każdej zmianie, więc udostępnienia, ulubione i jego kosz działają dalej. Pliki, których na dysku brakuje lub które są inne, nadal przychodzą z Nextcloud. W każdej chwili możesz to cofnąć.',
+    without: 'Na dysku',
+    withoutHelp: 'Galeria nie potrzebuje już Nextcloud do tego folderu. Nowe zdjęcia pojawiają się w ciągu kilku sekund, także przy wyłączonym Nextcloud. Ale zdjęcie, które tu przeniesiesz, jest dla Nextcloud nowym plikiem, bez udostępnień i ulubionych.',
     means: [
-      'Galeria przejrzy raz cały folder. Do tego czasu widać wszystkie zdjęcia, ale niektórych nie da się otworzyć w pełnym rozmiarze.',
+      'Galeria pokazuje to, co jest na dysku. Przejrzy raz cały folder. Do tego czasu widać wszystkie zdjęcia, ale niektórych nie da się otworzyć w pełnym rozmiarze.',
       'Na początku będzie tylko oglądać. Jeśli chcesz znów zmieniać stąd nazwy zdjęć, przenosić je lub usuwać, możesz na to potem pozwolić, a galeria powie Nextcloud o każdej zmianie.',
       'Nie wyśle już zdjęć z tego folderu do usług AI, dopóki właściciel biblioteki na to nie pozwoli.',
       'Nie można tego odwrócić. Można tylko usunąć ten folder i dodać go ponownie z Nextcloud, ale jego zdjęcia byłyby wtedy nowe.'
