@@ -63,7 +63,7 @@ describe('page with photos', () => {
   ])('leads on from words that are nowhere, in a gallery that knows $knows', async ({ suggestions, href }) => {
     fakeServer({ 'GET /api/v1/photos/months': nothing, 'GET /api/v1/photos/suggestions': { suggestions } });
     render(Photos, { question: questionIn('?is=raw&words=old+car'), within: '?is=raw&words=old+car', search: true });
-    expect(await screen.findByText(href ? /^“old car” is in no name/ : 'Take one of the labels away to see more.')).toBeTruthy();
+    expect(await screen.findByText(href ? /^The gallery has looked for “old car” in names/ : 'Take one of the labels away to see more.')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Photos that show “old car”' })?.getAttribute('href')).toBe(href);
   });
 

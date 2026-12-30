@@ -888,7 +888,7 @@ export const en = {
     keep: 'Keep as an album',
     none: 'No photo has all of this',
     noneHelp: 'Take one of the labels away to see more.',
-    noneNamed: (text: string) => `“${text}” is in no name, description or tag. The gallery can also look at what the photos show.`,
+    noneNamed: (text: string) => `The gallery has looked for “${text}” in names, descriptions and tags. It can also look at what the photos show.`,
     named: {
       raw: 'RAW files',
       'four-stars': 'Four stars or more',
