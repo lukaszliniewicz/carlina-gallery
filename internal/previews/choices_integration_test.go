@@ -52,6 +52,8 @@ func TestWhatTheChoicesMeanForAGallery(t *testing.T) {
 	f.AddFolderPhoto(t, f.original())
 	unread := f.photo(t)
 	f.exec(t, `UPDATE carlina.asset_revisions SET state = 'pending_metadata' WHERE revision_id = $1`, unread.RevisionID)
+	f.exec(t, `UPDATE carlina.jobs SET state = 'queued', finished_at = NULL
+		WHERE job_id = (SELECT inspection_job_id FROM carlina.asset_revisions WHERE revision_id = $1)`, unread.RevisionID)
 	f.exec(t, `UPDATE carlina.source_bindings SET waiting = 99`)
 	f.SetTrashed(t, f.photo(t).AssetID, true)
 	read(4)
