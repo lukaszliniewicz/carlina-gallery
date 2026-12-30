@@ -50,6 +50,8 @@ type Doubt struct {
 	ID    string `json:"id"`
 	One   Group  `json:"one"`
 	Other Group  `json:"other"`
+	// Reason is what a program says that has asked, and empty if the gallery asks.
+	Reason string `json:"reason,omitempty"`
 }
 
 // Everybody is what the page with all people begins with.
@@ -281,20 +283,20 @@ func (reader reader) groups(ctx context.Context, faces, condition string, argume
 	return groups, reader.show(ctx, nil, shown...)
 }
 
-// doubts returns the most likely ones, with the IDs of the two.
+// doubts returns what programs ask and then the most likely ones, with the IDs of the two.
 func (reader reader) doubts(ctx context.Context) ([]Doubt, error) {
 	rows, _ := reader.Query(ctx, `
-		SELECT pair.pair_id::text, pair.one::text, pair.other::text
+		SELECT pair.pair_id::text, pair.one::text, pair.other::text, pair.reason
 		FROM carlina.people_pairs AS pair
 		JOIN carlina.people AS one ON one.person_id = pair.one
 		JOIN carlina.people AS other ON other.person_id = pair.other
 		JOIN carlina.library_memberships AS membership ON membership.library_id = one.library_id AND membership.user_id = $1::uuid
-		WHERE NOT pair.different AND membership.role <> 'viewer' AND NOT one.hidden AND NOT other.hidden AND '' IN (one.name, other.name)
+		WHERE NOT pair.different AND membership.role <> 'viewer' AND NOT one.hidden AND NOT other.hidden AND (pair.reason <> '' OR '' IN (one.name, other.name))
 		  AND EXISTS (SELECT FROM carlina.person_faces WHERE person_id = pair.one AND origin_id = ANY($2::uuid[]))
 		  AND EXISTS (SELECT FROM carlina.person_faces WHERE person_id = pair.other AND origin_id = ANY($2::uuid[]))
-		ORDER BY pair.likeness DESC, pair.pair_id LIMIT $3`, reader.userID, reader.origins, maximumDoubts)
+		ORDER BY pair.reason = '', pair.likeness DESC, pair.pair_id LIMIT $3`, reader.userID, reader.origins, maximumDoubts)
 	return pgx.AppendRows([]Doubt{}, rows, func(row pgx.CollectableRow) (doubt Doubt, err error) {
-		err = row.Scan(&doubt.ID, &doubt.One.ID, &doubt.Other.ID)
+		err = row.Scan(&doubt.ID, &doubt.One.ID, &doubt.Other.ID, &doubt.Reason)
 		return doubt, err
 	})
 }

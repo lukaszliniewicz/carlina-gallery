@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 
@@ -11,6 +12,9 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/people"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 )
+
+// typicalFaces is how many faces of each of those who may be somebody are enough for a program.
+const typicalFaces = 4
 
 // personInPhotos is a person, or a group of faces without a name.
 type personInPhotos struct {
@@ -30,9 +34,17 @@ type shownFace struct {
 }
 
 type shownQuestion struct {
-	ID    string         `json:"question"`
-	One   personInPhotos `json:"one"`
-	Other personInPhotos `json:"other"`
+	ID     string         `json:"question"`
+	One    personInPhotos `json:"one"`
+	Other  personInPhotos `json:"other"`
+	Reason string         `json:"reason,omitempty"`
+}
+
+// shownAlike is somebody who may be the same person as another one.
+type shownAlike struct {
+	personInPhotos
+	people.Setting
+	Likeness float64 `json:"likeness"`
 }
 
 func personFor(person people.Person, faces []photolist.Face) personInPhotos {
@@ -56,11 +68,36 @@ func lookUpPeople(visit *visit, input lookUpInput) ([]mcp.Content, error) {
 		if err := visit.ask(http.MethodGet, address+"/faces?unsure=true", nil, &unsure); err != nil {
 			return nil, err
 		}
-		return data(struct {
+		var alike people.Alikes
+		if err := visit.ask(http.MethodGet, address+"/alike", nil, &alike); err != nil {
+			return nil, err
+		}
+		answer := struct {
 			personInPhotos
 			// Unsure are the least certain ones that nobody has confirmed.
 			Unsure []shownFace `json:"least_certain,omitempty"`
-		}{personFor(person.Person, person.Sample), unsure.Faces})
+			// Ask is the likeness from which the gallery asks by itself.
+			Ask   float64      `json:"asks_from_likeness,omitempty"`
+			Maybe []shownAlike `json:"maybe_same,omitempty"`
+		}{personInPhotos: personFor(person.Person, person.Sample), Unsure: unsure.Faces, Ask: alike.Ask}
+		for _, other := range alike.People {
+			answer.Maybe = append(answer.Maybe, shownAlike{personFor(other.Person, other.Sample[:min(typicalFaces, len(other.Sample))]), other.Setting, math.Round(other.Likeness*100) / 100})
+		}
+		return data(answer)
+	}
+	if input.Kind == "small_group" {
+		var page people.PageOfGroups
+		if err := visit.ask(http.MethodGet, "/api/v1/people/others?"+url.Values{"which": {"small"}, "after": {input.After}}.Encode(), nil, &page); err != nil {
+			return nil, err
+		}
+		answer := struct {
+			Found []personInPhotos `json:"found"`
+			Next  string           `json:"next,omitempty"`
+		}{[]personInPhotos{}, page.Next}
+		for _, group := range page.Groups {
+			answer.Found = append(answer.Found, personFor(group.Person, group.Sample))
+		}
+		return data(answer)
 	}
 	var everybody people.Everybody
 	if err := visit.ask(http.MethodGet, "/api/v1/people", nil, &everybody); err != nil {
@@ -84,7 +121,7 @@ func lookUpPeople(visit *visit, input lookUpInput) ([]mcp.Content, error) {
 	}
 	for _, doubt := range everybody.Doubts {
 		answer.Questions = append(answer.Questions, shownQuestion{
-			doubt.ID, personFor(doubt.One.Person, doubt.One.Sample), personFor(doubt.Other.Person, doubt.Other.Sample),
+			doubt.ID, personFor(doubt.One.Person, doubt.One.Sample), personFor(doubt.Other.Person, doubt.Other.Sample), doubt.Reason,
 		})
 	}
 	return data(answer)
@@ -113,7 +150,8 @@ func viewFaces(visit *visit, input viewInput) ([]mcp.Content, error) {
 type peopleInput struct {
 	Person   string   `json:"person,omitempty" jsonschema:"ID of a person, or of a group without a name"`
 	Name     *string  `json:"name,omitempty" jsonschema:"for the person or group. If somebody has the name already, use same_as"`
-	SameAs   string   `json:"same_as,omitempty" jsonschema:"ID of another one who is the same person. That one stays and gets all faces"`
+	SameAs   []string `json:"same_as,omitempty" jsonschema:"IDs of up to 99 others who are the same person. Whoever has a name stays, or else the one with the most photos. If two have different names, give the name that is right"`
+	Ask      string   `json:"ask,omitempty" jsonschema:"with same_as if you are not sure: your reason for thinking so, in the language of the people. They get it as a question, and nothing changes until they answer"`
 	Hidden   *bool    `json:"hidden,omitempty" jsonschema:"for strangers"`
 	Cover    *string  `json:"cover,omitempty" jsonschema:"ID of a photo whose face stands for the person"`
 	Are      []string `json:"are,omitempty" jsonschema:"IDs of faces that somebody has looked at and that are this person"`
@@ -125,24 +163,32 @@ type peopleInput struct {
 
 func decideAboutPeople(visit *visit, input peopleInput) ([]mcp.Content, error) {
 	method, address := http.MethodPost, "/api/v1/people/"+url.PathEscape(input.Person)
-	body := map[string]any{"are": input.Are, "are_not": input.AreNot}
-	changes := input.Name != nil || input.Hidden != nil || input.Cover != nil
+	body := map[string]any{}
+	person := input.Hidden != nil || input.Cover != nil
+	faces := len(input.Are) > 0 || len(input.AreNot) > 0
 	switch {
 	case input.Question != "":
 		address, body = "/api/v1/people/doubts/"+url.PathEscape(input.Question), map[string]any{"same": input.Same}
 	case input.Person == "":
 		return nil, errors.New(`say who it is about, with "person" or "question"`)
-	case input.SameAs != "" && (changes || len(input.NotIn) > 0), changes && len(input.NotIn) > 0:
+	case len(input.SameAs) == 0 && input.Ask != "":
+		return nil, errors.New(`"ask" needs "same_as"`)
+	case len(input.SameAs) > 0 && (person || faces || len(input.NotIn) > 0), (person || input.Name != nil) && len(input.NotIn) > 0:
 		return nil, errors.New(`"same_as", "not_in" and changes of the person themselves go one after the other`)
-	case input.SameAs != "":
-		address += "/join"
-		body["person"] = input.SameAs
-	case changes:
+	case len(input.SameAs) > 0:
+		address, body["people"] = "/api/v1/people/join", append([]string{input.Person}, input.SameAs...)
+		if input.Name != nil {
+			body["name"] = *input.Name
+		}
+		if input.Ask != "" {
+			address, body["reason"] = "/api/v1/people/doubts", input.Ask
+		}
+	case person || input.Name != nil:
 		method = http.MethodPatch
-		body["name"], body["hidden"], body["cover"] = input.Name, input.Hidden, input.Cover
+		body["name"], body["hidden"], body["cover"], body["are"], body["are_not"] = input.Name, input.Hidden, input.Cover, input.Are, input.AreNot
 	default:
 		address += "/faces"
-		body["not_in"] = input.NotIn
+		body["are"], body["are_not"], body["not_in"] = input.Are, input.AreNot, input.NotIn
 	}
 	var done struct{ Undo string }
 	if err := visit.ask(method, address, body, &done); err != nil {

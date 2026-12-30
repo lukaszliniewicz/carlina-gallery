@@ -23,7 +23,14 @@ export type Person = {
 export type Group = Person & { sample: Face[] };
 
 /** Two that could be the same person */
-export type Doubt = { id: string; one: Group; other: Group };
+export type Doubt = {
+  id: string; one: Group; other: Group;
+  /** What an assistant says that has asked */
+  reason?: string;
+};
+
+/** Somebody who may be the same person as another one. `first` and `last` are the days of their photos, and `places` the towns with the most. */
+export type Alike = Group & { first?: string; last?: string; places?: string[] };
 
 export type People = {
   people: Person[];
@@ -52,6 +59,9 @@ export async function others(which: 'small' | 'hidden', after?: string, signal?:
 
 export const personOf = (id: string, signal?: AbortSignal) => ask<Group>(address(id), { signal });
 
+/** The most alike come first. */
+export const mayBe = (id: string, signal?: AbortSignal) => ask<{ people: Alike[] }>(`${address(id)}/alike`, { signal });
+
 /** Faces that nobody has confirmed, the least certain first. */
 export const unsure = async (id: string, limit: number, signal?: AbortSignal) =>
   (await ask<{ faces: Face[] }>(`${address(id)}/faces?${new URLSearchParams({ unsure: 'true', limit: String(limit) })}`, { signal })).faces;
@@ -66,6 +76,10 @@ export const change = (id: string, what: { name?: string; hidden?: boolean; cove
 /** Everything goes to the other one. */
 export const join = (id: string, person: string, seen: Seen = {}) =>
   ask<Done>(`${address(id)}/join`, { method: 'POST', body: { person, ...seen } });
+
+/** They are all the same person. Without `stays`, that is whoever has a name, or else the one with the most photos. */
+export const unite = (people: string[], who: { stays?: string; name?: string } = {}) =>
+  ask<Done>('/api/v1/people/join', { method: 'POST', body: { people, ...who } });
 
 /** `not_in` are photos. */
 export const sort = (id: string, what: Seen & { not_in?: string[] }) =>

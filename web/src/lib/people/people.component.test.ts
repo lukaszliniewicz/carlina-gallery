@@ -91,6 +91,67 @@ describe('the page with all people', () => {
     expect(await screen.findByText(/cannot be undone/)).toBeTruthy();
   });
 
+  it('puts any number of them together who are the same person', async () => {
+    server.on('POST /api/v1/people/join', { undo: 'u' });
+    render(PeoplePage);
+    await user.click(await button('Choose'));
+    const join = await button('Same person') as HTMLButtonElement;
+    await user.click(await button('Choose: Without a name, 9 photos'));
+    expect(join.disabled).toBe(true);
+    await user.click(await button('Choose: Without a name, 7 photos'));
+    await user.click(await button('Choose: Anna, 40 photos'));
+    expect(screen.getByText('3 chosen')).toBeTruthy();
+    await user.click(join);
+    expect(await screen.findByText('All photos are together now: Anna')).toBeTruthy();
+    expect(server.calls('POST /api/v1/people/join')[0].body).toEqual({ people: ['one', 'two', 'anna'], stays: 'anna' });
+    expect(screen.getByRole('link', { name: /Anna/ })).toBeTruthy();
+  });
+
+  it('asks for the name of groups that are put together', async () => {
+    server.on('POST /api/v1/people/join', { undo: 'u' });
+    render(PeoplePage);
+    const chooseBoth = async () => {
+      await user.click(await button('Choose'));
+      for (const photos of [9, 7]) await user.click(await button(`Choose: Without a name, ${photos} photos`));
+      await user.click(await button('Same person'));
+    };
+    await chooseBoth();
+    await user.type(screen.getByLabelText('Name'), 'Jan{Enter}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await chooseBoth();
+    await user.type(screen.getByLabelText('Name'), 'anna{Enter}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await chooseBoth();
+    await user.click(await button('Name later'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(server.calls('POST /api/v1/people/join').map(({ body }) => body)).toEqual([
+      { people: ['one', 'two'], name: 'Jan' }, { people: ['one', 'two', 'anna'], stays: 'anna' }, { people: ['one', 'two'] }
+    ]);
+    await user.click(await button('Choose'));
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('button', { name: 'Same person' })).toBeNull();
+  });
+
+  it('shows why an assistant asks, and which of two names stays', async () => {
+    const ania = somebody('ania', 'Ania', { photos: 3 });
+    server.on('GET /api/v1/people', answer({ people: [anna, ania], doubts: [{ id: 'd1', one: anna, other: ania, reason: 'Both are at the same wedding.' }] }));
+    server.on('POST /api/v1/people/join', { undo: 'u' });
+    render(PeoplePage);
+    expect(await screen.findByText('An assistant asks this: “Both are at the same wedding.”')).toBeTruthy();
+    await user.click(await button('Yes'));
+    await user.click(screen.getByRole('radio', { name: 'Ania' }));
+    await user.click(await button('Same person'));
+    await waitFor(() => expect(server.calls('POST /api/v1/people/join')).toHaveLength(1));
+    expect(server.calls('POST /api/v1/people/join')[0].body).toEqual({ people: ['anna', 'ania'], stays: 'ania' });
+  });
+
+  it('chooses nobody for somebody who only looks', async () => {
+    session.signedIn(signedIn({ memberships: [{ ...library, role: 'viewer' }] }));
+    render(PeoplePage);
+    await screen.findByRole('link', { name: /Anna/ });
+    expect(screen.queryByRole('button', { name: 'Choose' })).toBeNull();
+  });
+
   it('shows small groups and hidden people when somebody asks', async () => {
     server.on('GET /api/v1/people', answer({ small: 2, hidden: 1 }));
     server.on('GET /api/v1/people/others', ({ query }: RecordedRequest) => query.get('which') === 'hidden' ? { groups: [somebody('post', 'Postman', { hidden: true })] }
@@ -203,6 +264,30 @@ describe('the page of a person', () => {
     await user.click(await button('Same person'));
     await waitFor(() => expect(server.calls('POST /api/v1/people/anna/join')).toHaveLength(1));
     expect(server.calls('POST /api/v1/people/anna/join')[0].body).toEqual({ person: 'jan' });
+  });
+
+  it('finds more of the same person', async () => {
+    server.on('GET /api/v1/people/anna/alike', { people: [{ ...one, first: '2009-01-01', last: '2014-05-06', places: ['Gdańsk'] }, two] });
+    server.on('POST /api/v1/people/join', { undo: 'u' });
+    render(PersonPage, { id: 'anna' });
+    await user.click(await button('Find more of Anna'));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Who of them is also Anna?' }));
+    await user.click(await dialog.findByRole('button', { name: 'Without a name, 9 photos, 2009–2014, Gdańsk' }));
+    await user.click(dialog.getByRole('button', { name: 'Same person' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(server.calls('POST /api/v1/people/join')[0].body).toEqual({ people: ['anna', 'one'], stays: 'anna' });
+  });
+
+  it('takes a group for one person with a name at most', async () => {
+    server.on('GET /api/v1/people/one', one);
+    server.on('GET /api/v1/people/one/alike', { people: [anna, somebody('jan', 'Jan'), two] });
+    server.on('POST /api/v1/people/join', { undo: 'u' });
+    render(PersonPage, { id: 'one' });
+    await user.click(await button('Find more of this person'));
+    for (const name of [/^Anna/, /^Without a name, 7/, /^Jan/]) await user.click(await within(screen.getByRole('dialog')).findByRole('button', { name }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Same person' }));
+    await waitFor(() => expect(server.calls('POST /api/v1/people/join')).toHaveLength(1));
+    expect(server.calls('POST /api/v1/people/join')[0].body).toEqual({ people: ['one', 'two', 'jan'], stays: 'jan' });
   });
 
   it('shows the other person as before when somebody takes that back there', async () => {

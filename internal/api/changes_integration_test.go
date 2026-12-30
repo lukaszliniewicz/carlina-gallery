@@ -67,6 +67,8 @@ func TestEveryChangeOfAProgramIsInTheLog(t *testing.T) {
 		"PATCH /api/v1/people/{personID}":       {`{"name":"Anna"}`, `{"name":"Ben"}`},
 		"POST /api/v1/people/{personID}/{what}": {`{"are":["` + face + `"]}`, `{"are":["` + face + `"]}`},
 		"POST /api/v1/people/doubts/{doubtID}":  {}, // the same as before
+		// See TestAProgramPutsPeopleTogether.
+		"POST /api/v1/people/join": {}, "POST /api/v1/people/doubts": {},
 
 		"POST /api/v1/photos/changes":          {`{"photos":["` + photo + `"],"change":{"rating":4}}`, `{"photos":["` + photo + `"],"change":{"rating":3}}`},
 		"POST /api/v1/albums":                  {`{"name":"New"}`, `{"name":"Another"}`},

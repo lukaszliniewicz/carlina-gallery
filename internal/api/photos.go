@@ -200,6 +200,10 @@ func writeListError(writer http.ResponseWriter, request *http.Request, dependenc
 		writeError(writer, request, http.StatusForbidden, "not_for_programs", errOnlyPeople.Error())
 	case errors.Is(err, people.ErrNameTaken):
 		writeError(writer, request, http.StatusConflict, "name_taken", people.ErrNameTaken.Error())
+	case errors.Is(err, people.ErrNamesDiffer):
+		writeError(writer, request, http.StatusConflict, "names_differ", people.ErrNamesDiffer.Error())
+	case errors.Is(err, people.ErrSaidDifferent):
+		writeError(writer, request, http.StatusConflict, "said_different", people.ErrSaidDifferent.Error())
 	case errors.Is(err, albums.ErrNeeded):
 		writeError(writer, request, http.StatusConflict, "album_needed", albums.ErrNeeded.Error())
 	case errors.Is(err, people.ErrFacesOff):

@@ -764,6 +764,21 @@ test('find people, give somebody a name, and take it back', async ({ page }, tes
   await expect(dialog).toHaveCount(0);
   await expect(named).toHaveCount(0);
 
+  // Two groups become one person, and are two again.
+  await button(page, 'Choose').click();
+  const choices = page.getByRole('button', { name: /^Choose: Without a name/ });
+  const groups = await choices.count();
+  await choices.nth(0).click();
+  await choices.nth(1).click();
+  await fits(page);
+  await page.screenshot({ path: testInfo.outputPath('choose.png') });
+  await button(page, 'Same person').click();
+  await dialog.getByRole('button', { name: 'Name later', exact: true }).click();
+  await says(page, 'All photos are together now: Without a name');
+  await button(page, 'Undo').click();
+  await says(page, 'Everything is as it was before.');
+  await expect(page.getByRole('button', { name: /^Somebody without a name/ })).toHaveCount(groups);
+
   await one.click();
   await expect(page.getByRole('heading', { name: 'Person 1', exact: true })).toBeVisible();
   await picturesOf(tiles(page).first().locator('img'));

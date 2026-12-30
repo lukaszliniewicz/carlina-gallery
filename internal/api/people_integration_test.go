@@ -98,6 +98,42 @@ func TestAProgramGivesNames(t *testing.T) {
 	says("undo_change", map[string]any{"change": step}, "it has been changed or taken back since")
 }
 
+func TestAProgramPutsPeopleTogether(t *testing.T) {
+	gallery := newRealGallery(t, identity.ScopeView, identity.ScopeOrganise)
+	session := connect(t, gallery.handler, gallery.key)
+	one, other, anna := gallery.AddPerson(t, ""), gallery.AddPerson(t, ""), gallery.AddPerson(t, "Anna")
+	gallery.AddFace(t, gallery.own, one, 0.25)
+	gallery.AddFace(t, gallery.inFolder, other, 0.25)
+	gallery.AddFace(t, gallery.inFolder, anna, 0.75)
+	says := func(tool string, input map[string]any, wants ...string) (id string) {
+		t.Helper()
+		text, _, _ := use(t, session, tool, input)
+		for _, want := range wants {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s of %v: %s, want %s", tool, input, text, want)
+			}
+		}
+		_, id, _ = strings.Cut(text, `{"id":"`)
+		id, _, _ = strings.Cut(id, `"`)
+		return id
+	}
+	logged := func(want ...string) {
+		t.Helper()
+		log := gallery.changes(t, "")
+		if len(log) != len(want) || log[0].ID != want[0] || log[0].About != "person" {
+			t.Errorf("the log says %+v, want %v", log, want)
+		}
+	}
+	asked := says("change_people", map[string]any{"person": one, "same_as": []string{other}, "ask": "Both wear the same hat."}, `{"id":"`)
+	logged(asked)
+	says("look_up", map[string]any{"kind": "group"}, `"reason":"Both wear the same hat."`)
+	joined := says("change_people", map[string]any{"person": one, "same_as": []string{other, anna}}, `{"id":"`)
+	logged(joined, asked)
+	says("look_up", map[string]any{"kind": "person"}, `{"found":[{"name":"Anna","condition":{"person":"`+anna+`"},"photos":2,"unsure_faces":3}]}`)
+	says("undo_change", map[string]any{"change": joined}, "This has been taken back.")
+	says("look_up", map[string]any{"kind": "person"}, `{"found":[{"name":"Anna","condition":{"person":"`+anna+`"},"photos":1,"unsure_faces":1}]}`)
+}
+
 // The album belongs to somebody else than whoever joins the two, so nobody changes it.
 func TestAnAlbumOfSomebodyWhoIsJoinedKeepsItsPhotos(t *testing.T) {
 	gallery := newRealGallery(t, identity.ScopeView)

@@ -58,6 +58,8 @@ var rights = map[string]right{
 	"GET /api/v1/people":                  by("look_up", identity.ScopeView),
 	"GET /api/v1/people/{personID}":       by("look_up", identity.ScopeView),
 	"GET /api/v1/people/{personID}/faces": by("look_up", identity.ScopeView),
+	"GET /api/v1/people/{personID}/alike": by("look_up", identity.ScopeView),
+	"GET /api/v1/people/others":           by("look_up", identity.ScopeView),
 	"GET /api/v1/faces/{faceID}/picture":  by("view_photos", identity.ScopePictures),
 	"DELETE /api/v1/faces/{faceID}":       {closed: otherwise},
 
@@ -80,6 +82,8 @@ var rights = map[string]right{
 	"POST /api/v1/photos/{photoID}/faces":   {closed: otherwise},
 	"PATCH /api/v1/people/{personID}":       by("change_people", identity.ScopeOrganise),
 	"POST /api/v1/people/{personID}/{what}": by("change_people", identity.ScopeOrganise),
+	"POST /api/v1/people/join":              by("change_people", identity.ScopeOrganise),
+	"POST /api/v1/people/doubts":            by("change_people", identity.ScopeOrganise),
 	"POST /api/v1/people/doubts/{doubtID}":  by("change_people", identity.ScopeOrganise),
 
 	"GET /api/v1/libraries/{libraryID}/taxonomy":           by("change_tag_list", identity.ScopeTagList),
@@ -171,7 +175,6 @@ var rights = map[string]right{
 
 	"GET /api/v1/photos/labels":                                                    {closed: otherwise},
 	"GET /api/v1/places":                                                           {closed: otherwise},
-	"GET /api/v1/people/others":                                                    {closed: otherwise},
 	"POST /api/v1/people/undo/{stepID}":                                            {closed: otherwise},
 	"GET /api/v1/albums/{albumID}":                                                 {closed: otherwise},
 	"GET /api/v1/photos/trash/problems":                                            {closed: otherwise},

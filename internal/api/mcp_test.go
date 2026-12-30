@@ -295,6 +295,7 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 			func() ([]mcp.Content, error) { return lookUp(visit, lookUpInput{Kind: "folder", Folder: "f"}) },
 			func() ([]mcp.Content, error) { return lookUp(visit, lookUpInput{Kind: "person"}) },
 			func() ([]mcp.Content, error) { return lookUp(visit, lookUpInput{Kind: "person", Person: "1"}) },
+			func() ([]mcp.Content, error) { return lookUp(visit, lookUpInput{Kind: "small_group"}) },
 		},
 		"sum_up_photos": {
 			func() ([]mcp.Content, error) { return sumUpPhotos(visit, sumUpInput{By: "tag"}) },
@@ -329,7 +330,15 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 			func() ([]mcp.Content, error) {
 				return decideAboutPeople(visit, peopleInput{Person: "1", Name: new("Anna")})
 			},
-			func() ([]mcp.Content, error) { return decideAboutPeople(visit, peopleInput{Person: "1", SameAs: "2"}) },
+			func() ([]mcp.Content, error) {
+				return decideAboutPeople(visit, peopleInput{Person: "1", Are: []string{"a"}})
+			},
+			func() ([]mcp.Content, error) {
+				return decideAboutPeople(visit, peopleInput{Person: "1", SameAs: []string{"2"}})
+			},
+			func() ([]mcp.Content, error) {
+				return decideAboutPeople(visit, peopleInput{Person: "1", SameAs: []string{"2"}, Ask: "the same album"})
+			},
 			func() ([]mcp.Content, error) {
 				return decideAboutPeople(visit, peopleInput{Question: "d", Same: new(true)})
 			},
@@ -464,10 +473,14 @@ func TestWhatToolsAnswer(t *testing.T) {
 			"at most 10000 photos at a time, so that it can be taken back. Divide the selection, for example by year", true},
 		"people":                          {"look_up", map[string]any{"kind": "person"}, `"condition":{"person":"1"},"photos":3,"unsure_faces":2}]}`, false},
 		"groups":                          {"look_up", map[string]any{"kind": "group"}, `{"found":[{"condition":{"person":"2"},"photos":3,"unsure_faces":2,"faces":[{"id":"f2","photo":"p2"}]}],"same_person":[{"question":"d","one":{"name":"Anna"`, false},
-		"faces":                           {"look_up", map[string]any{"kind": "person", "person": "1"}, `"faces":[{"id":"f1","photo":"p1"}],"least_certain":[{"id":"u","photo":"p"}]}`, false},
+		"faces":                           {"look_up", map[string]any{"kind": "person", "person": "1"}, `"faces":[{"id":"f1","photo":"p1"}],"least_certain":[{"id":"u","photo":"p"}],"asks_from_likeness":0.4,"maybe_same":[{"condition":{"person":"2"},"photos":3,"unsure_faces":2,"faces":[{"id":"f2","photo":"p2"}],"first":"2003-01-02","last":"2004-05-06","places":["Gdańsk"],"likeness":0.35}]}`, false},
+		"small groups":                    {"look_up", map[string]any{"kind": "small_group"}, `{"found":[],"next":"more"}`, false},
 		"a name":                          {"change_people", map[string]any{"person": "1", "name": "Anna", "are": []string{"a"}}, `{"id":"step"}`, false},
 		"nobody":                          {"change_people", map[string]any{"name": "Anna"}, "say who it is about", true},
 		"two things":                      {"change_people", map[string]any{"person": "1", "name": "Anna", "not_in": []string{"p"}}, "one after the other", true},
+		"others who are the same":         {"change_people", map[string]any{"person": "1", "same_as": []string{"2", "3"}, "name": "Anna"}, `{"id":"step"}`, false},
+		"a question about nobody else":    {"change_people", map[string]any{"person": "1", "ask": "the same album"}, "needs", true},
+		"faces of those who are the same": {"change_people", map[string]any{"person": "1", "same_as": []string{"2"}, "are": []string{"a"}}, "one after the other", true},
 		"an answer without one":           {"change_people", map[string]any{"question": "d"}, "true or false", true},
 		"a change of people taken back":   {"undo_change", map[string]any{"change": authTestUUID(65)}, "This has been taken back.", false},
 		"the latest changes":              {"undo_change", map[string]any{}, `"about":"photos","change":{"add_tags":["t"]},"names":{"t":"Sea"},"photos":3,"undo":"possible"}`, false},
