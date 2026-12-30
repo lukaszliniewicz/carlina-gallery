@@ -338,6 +338,70 @@ func TestAMarkOnAPhotoNobodySearchedYetSurvivesTheSearch(t *testing.T) {
 	}
 }
 
+// The cut-out of a mark is made again when its file is lost. If the worker stops after
+// it has written the file, that is deleted a day later, and until then the mark can be
+// taken away like any other.
+func TestAMarkWhoseCutOutIsMadeAgainOnlyByHalf(t *testing.T) {
+	for name, then := range map[string]func(*testing.T, *faceFixture, string){
+		"it is taken away": func(t *testing.T, f *faceFixture, faceID string) {
+			if _, err := people.New(f.pool).DeleteMark(t.Context(), changelog.Actor{UserID: f.UserID, SessionID: testsupport.SignedIn(t, f.pool, f.UserID)}, faceID); err != nil {
+				t.Fatal(err)
+			}
+			f.passTime(t, "1 day")
+			f.maintain(t)
+			if files := f.cutOuts(t); len(files) != 0 {
+				t.Errorf("cut-outs = %q", files)
+			}
+		},
+		"everything about faces is deleted": func(t *testing.T, f *faceFixture, _ string) {
+			if err := f.faces.DeleteAll(t.Context(), f.admin); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a day passes": func(t *testing.T, f *faceFixture, faceID string) {
+			f.passTime(t, "1 day")
+			f.maintain(t)
+			if files := f.cutOuts(t); len(files) != 0 {
+				t.Errorf("cut-outs = %q", files)
+			}
+			if got := f.number(t, `SELECT count(*) FROM carlina.faces WHERE store_id IS NOT NULL`); got != 0 {
+				t.Error("the mark has a cut-out without a file")
+			}
+			testsupport.Exec(t, f.pool, `UPDATE carlina.jobs SET available_at = now() WHERE state = 'queued'`)
+			f.runAll(t)
+			checkMarkFile(t, f, faceID)
+			if got := f.number(t, `SELECT count(*) FROM carlina.face_vectors WHERE face_id = $1::uuid`, faceID); got != 1 {
+				t.Errorf("%d vectors", got)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFaceFixture(t)
+			f.switchOn(t, true)
+			mark, _ := f.mark(t, f.searchEmptyPhoto(t), "Anna", photolist.Area{X: 0.7, Y: 0.7, Width: 0.1, Height: 0.1})
+			f.runAll(t)
+			if err := f.faces.Lost(t.Context(), mark.Face.ID); err != nil {
+				t.Fatal(err)
+			}
+			job, found, err := f.queue.ClaimKind(t.Context(), "media", media.FaceMarkJobKind, "test")
+			if err != nil || !found {
+				t.Fatalf("claim = %t, %v", found, err)
+			}
+			work, err := f.faces.LoadMark(t.Context(), job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.faces.PrepareMarkCutout(t.Context(), job.CurrentLease(), work.Work, work.FaceID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.worker.endPreviewJob(t.Context(), job, work.Work, previewOutage(codeWorkerStopped, "the worker stops")); err != nil {
+				t.Fatal(err)
+			}
+			then(t, f, mark.Face.ID)
+		})
+	}
+}
+
 // Another search moves the mark to a new version of the photo while the worker still has
 // the one before.
 func TestAMarkThatMovesWhileItIsMadeIsMadeForTheNewVersion(t *testing.T) {
