@@ -422,10 +422,11 @@ func format(given fields) (condition, error) {
 		return nil, err
 	}
 	var types []string
-	if descriptor, known := imageformat.FromFilename("x." + wanted); known {
-		types = []string{descriptor.MIME}
-	} else if wanted == "raw" {
+	// Raw is all of them, although some files have this as their ending.
+	if wanted == "raw" {
 		types = imageformat.RawMediaTypes()
+	} else if descriptor, known := imageformat.FromFilename("x." + wanted); known {
+		types = []string{descriptor.MIME}
 	} else {
 		return nil, wrongValue("type")
 	}

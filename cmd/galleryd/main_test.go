@@ -387,13 +387,14 @@ func TestInferOriginalMediaType(t *testing.T) {
 		"carlina.heic": "image/heic",
 		"carlina.NEF":  "image/x-carlina-nef",
 		"carlina.cr3":  "image/x-carlina-cr3",
+		"carlina.raw":  "image/x-carlina-raw",
 	} {
 		got, err := inferOriginalMediaType(filePath)
 		if err != nil || got != want {
 			t.Errorf("inferOriginalMediaType(%q) = %q, %v; want %q", filePath, got, err, want)
 		}
 	}
-	if _, err := inferOriginalMediaType("carlina.raw"); err == nil {
-		t.Fatal("inferOriginalMediaType(raw) error = nil")
+	if _, err := inferOriginalMediaType("carlina.txt"); err == nil {
+		t.Fatal("inferOriginalMediaType(txt) error = nil")
 	}
 }

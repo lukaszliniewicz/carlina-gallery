@@ -27,6 +27,9 @@ web/node_modules
 !scripts/onnx.h
 !scripts/search.c
 !scripts/libraw-capabilities.cpp
+!scripts/libvips-raw-light.patch
+!scripts/tests/
+!scripts/tests/libraw_capture_test.cpp
 !scripts/pictures.c
 !scripts/jpegli.cpp
 !scripts/vipsheader-fields.c

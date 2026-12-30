@@ -126,10 +126,27 @@ struct Capture {
   Field datetime_original;
   Field offset_original;
   Field subsecond_original;
+
+  bool empty() const noexcept {
+    return std::strcmp(datetime_original.state(), "absent") == 0 &&
+           std::strcmp(offset_original.state(), "absent") == 0 &&
+           std::strcmp(subsecond_original.state(), "absent") == 0;
+  }
 };
 
-Field *field_for_tag(Capture &capture, int tag) noexcept {
-  switch (tag) {
+struct Captures {
+  Capture camera;
+  // The RAW files of some phones have no directory of their own for the camera.
+  Capture first;
+};
+
+// LibRaw marks the tags of the first directory of a TIFF with this.
+constexpr int kFirstDirectory = 1 << 20;
+
+Field *field_for_tag(Captures &captures, int tag) noexcept {
+  const bool in_first = (tag & ~0xffff) == kFirstDirectory;
+  Capture &capture = in_first ? captures.first : captures.camera;
+  switch (in_first ? tag & 0xffff : tag) {
   case 0x9003:
     return &capture.datetime_original;
   case 0x9011:
@@ -151,8 +168,7 @@ void exif_callback(void *context, int tag, int type, int len,
     return;
   }
 
-  auto &capture = *static_cast<Capture *>(context);
-  Field *field = field_for_tag(capture, tag);
+  Field *field = field_for_tag(*static_cast<Captures *>(context), tag);
   if (field == nullptr) {
     return;
   }
@@ -253,12 +269,14 @@ int run_capture(const char *path, std::uint64_t maximum_bytes) {
     return fail("input_file");
   }
 
-  Capture capture;
+  Captures captures;
   LibRaw raw;
-  raw.set_exifparser_handler(exif_callback, &capture);
+  raw.set_exifparser_handler(exif_callback, &captures);
   if (raw.open_file(path) != LIBRAW_SUCCESS) {
     return fail("open_file");
   }
+  const Capture &capture =
+      captures.camera.empty() ? captures.first : captures.camera;
 
   std::cout << "{\"contract\":\"libraw-exif-capture-v1\",\"fields\":{";
   write_field("datetime_original", capture.datetime_original);

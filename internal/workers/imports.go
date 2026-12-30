@@ -62,7 +62,13 @@ type ImportWorker struct {
 	running   map[string]int       // jobs per source
 	paused    map[string]time.Time // sources that do not answer
 	full      time.Time            // until when there is no space for originals
-	nextTopUp time.Time
+	toppingUp chore
+	clearing  chore
+}
+
+// chore is something that is due again and again.
+type chore struct {
+	next      time.Time
 	complaint string
 }
 
@@ -135,29 +141,41 @@ func (worker *ImportWorker) Run(ctx context.Context, poll time.Duration, urgent 
 // upkeep adds photos to the queue and deletes temporary originals that nobody
 // needs any more.
 func (worker *ImportWorker) upkeep(ctx context.Context, poll time.Duration, errorOutput io.Writer) {
-	started := time.Now()
-	if started.Before(worker.nextTopUp) {
-		return
-	}
-	added, topUpErr := worker.importer.TopUpImports(ctx)
-	worker.nextTopUp = time.Now().Add(poll)
-	if !added {
+	worker.toppingUp.do(ctx, errorOutput, func() (time.Duration, error) {
+		started := time.Now()
+		added, err := worker.importer.TopUpImports(ctx)
+		if added {
+			return poll, err
+		}
 		// Looking through many photos that are not selected takes a while. The
 		// longer it took in vain, the longer the next time can wait.
-		worker.nextTopUp = time.Now().Add(max(poll, 50*time.Since(started)))
+		return max(poll, 50*time.Since(started)), err
+	})
+	worker.clearing.do(ctx, errorOutput, func() (time.Duration, error) {
+		for {
+			if reclaimed, err := worker.inputs.Reclaim(ctx); err != nil || reclaimed < inputsPerReclaim {
+				return poll, err
+			}
+		}
+	})
+}
+
+// do does the work if it is due. The work says how long the next time can wait. An
+// error is reported once, until it is another one.
+func (chore *chore) do(ctx context.Context, errorOutput io.Writer, work func() (time.Duration, error)) {
+	if time.Now().Before(chore.next) {
+		return
 	}
-	var reclaimErr error
-	for reclaimed := inputsPerReclaim; reclaimed == inputsPerReclaim && reclaimErr == nil; {
-		reclaimed, reclaimErr = worker.inputs.Reclaim(ctx)
-	}
+	pause, err := work()
+	chore.next = time.Now().Add(pause)
 	complaint := ""
-	if err := errors.Join(topUpErr, reclaimErr); err != nil && ctx.Err() == nil {
+	if err != nil && ctx.Err() == nil {
 		complaint = err.Error()
 	}
-	if complaint != "" && complaint != worker.complaint {
+	if complaint != "" && complaint != chore.complaint {
 		fmt.Fprintf(errorOutput, "the upkeep of imports failed: %s\n", complaint) //nolint:errcheck
 	}
-	worker.complaint = complaint
+	chore.complaint = complaint
 }
 
 func (worker *ImportWorker) claim(ctx context.Context) (jobs.Job, bool, error) {

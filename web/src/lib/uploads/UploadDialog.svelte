@@ -76,7 +76,7 @@
       <label class="primary-action">
         {t.uploads.choose}
         <input
-          class="sr-only" type="file" multiple accept="image/*,.arw,.cr2,.cr3,.dng,.nef,.orf,.raf,.rw2"
+          class="sr-only" type="file" multiple accept="image/*,.arw,.cr2,.cr3,.dng,.nef,.orf,.raf,.raw,.rw2"
           onchange={({ currentTarget }) => start([...(currentTarget.files ?? [])])}
         />
       </label>
