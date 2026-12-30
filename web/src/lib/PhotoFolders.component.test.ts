@@ -281,6 +281,7 @@ describe('folders with photos', () => {
     // The ticks belong to the folder. Another one starts with all of its own.
     await person.click(screen.getByRole('checkbox', { name: 'Summer' }));
     await person.click(screen.getByRole('button', { name: 'Choose another folder' }));
+    expect(screen.getByRole('group', { name: 'Folder' }).contains(document.activeElement)).toBe(true);
     await person.click(await picker().findByRole('button', { name: 'Summer' }));
     await person.click(await picker().findByRole('button', { name: 'Photos' }));
     await picker().findByRole('button', { name: 'Camera' });

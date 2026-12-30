@@ -117,7 +117,7 @@ func registerSourceRoutes(mux *routes, dependencies Dependencies) {
 			return
 		}
 		var body source.CreateGrantInput
-		if !decodeIdentityJSON(writer, request, &body) {
+		if !decodeIdentityJSONWithLimit(writer, request, &body, maximumSourceSelectionBodyBytes) {
 			return
 		}
 		var result any

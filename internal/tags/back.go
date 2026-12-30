@@ -67,7 +67,7 @@ func log(ctx context.Context, transaction pgx.Tx, actor Actor, input TaxonomyInp
 
 // TakeBack undoes what a program has done with a tag. If somebody has changed the same
 // about it since then, it returns changelog.ErrChangedSince. A new tag is hidden,
-// because photos can have it by now.
+// because photos can have it by now, unless somebody has changed anything about it.
 func (repository *Repository) TakeBack(ctx context.Context, actor Actor, entry changelog.Entry) error {
 	back := wayBack{entry: entry}
 	if err := json.Unmarshal(entry.Undo[0].Change, &back); err != nil {
@@ -90,6 +90,8 @@ func (back wayBack) undo(nodes []TaxonomyNode) error {
 		before.Deprecated = true
 		if tag.Before != nil {
 			before = *tag.Before
+		} else if node != nil && *node != tag.After {
+			return changelog.ErrChangedSince
 		}
 		if node == nil || !earlier(&node.Label, before.Label, tag.After.Label) || !earlier(&node.Description, before.Description, tag.After.Description) ||
 			!earlier(&node.ParentID, before.ParentID, tag.After.ParentID) || !earlier(&node.Deprecated, before.Deprecated, tag.After.Deprecated) ||

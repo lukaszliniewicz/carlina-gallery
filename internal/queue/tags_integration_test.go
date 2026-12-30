@@ -58,7 +58,7 @@ func TestModelsUseTheTagsOfTheLibrary(t *testing.T) {
 	f.must(err)
 	tag := func(group, label string) string {
 		t.Helper()
-		id, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, group, label)
+		id, _, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, group, label)
 		f.must(err)
 		return id
 	}
@@ -176,7 +176,7 @@ func TestANameInTwoSpellings(t *testing.T) {
 	f.same("proposed tags after that", f.proposed(f.UserID), "")
 	repository, err := tags.NewRepository(f.pool)
 	f.must(err)
-	_, err = repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "subject", "Kite")
+	_, _, err = repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "subject", "Kite")
 	f.must(err)
 	batch = f.next(worker, id, 1)
 	if !slices.Contains(batch.Tags, "Kite") {
@@ -192,9 +192,9 @@ func TestPhotosOfATagThatBecomesAPartOfAnother(t *testing.T) {
 	photos := f.photos(7)
 	repository, err := tags.NewRepository(f.pool)
 	f.must(err)
-	boat, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "subject", "Boat")
+	boat, _, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "subject", "Boat")
 	f.must(err)
-	ship, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "scene", "Ship")
+	ship, _, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, "scene", "Ship")
 	f.must(err)
 	change := func(photo int, change string) photochanges.Result {
 		t.Helper()
@@ -350,4 +350,40 @@ func TestOneEntryIsLikeThatOfTheList(t *testing.T) {
 			t.Errorf("an entry %s: %v", name, err)
 		}
 	}
+}
+
+// A model repeats what it reads in the list, with all that follows the name.
+func TestModelsRepeatWhatFollowsAName(t *testing.T) {
+	f := open(t)
+	photos := f.photos(1)
+	repository, err := tags.NewRepository(f.pool)
+	f.must(err)
+	add := func(group, label, description string) {
+		t.Helper()
+		id, _, err := repository.Create(t.Context(), tags.Actor(f.owner), f.LibraryID, group, label)
+		f.must(err)
+		if description != "" {
+			f.apply(repository, tags.TaxonomyInput{Operation: tags.TaxonomyDescribe, NodeID: id, Description: description})
+		}
+	}
+	long := strings.Repeat("a small one ", 15) + "at sea"
+	add("subject", "Boat", long)
+	add("subject", "Ship", "large  vessels")
+	// The names of two tags can look like one with what is added to it.
+	add("subject", "Kite", "a bird")
+	add("subject", "Kite = a bird", "")
+
+	id := f.add(order(func(order *queue.Order) { order.Details = []string{"tags"} }))
+	worker := f.worker("model")
+	batch := f.next(worker, id, 1)
+	listed := func(beginning string) []string {
+		return slices.DeleteFunc(slices.Clone(batch.Tags), func(name string) bool { return !strings.HasPrefix(name, beginning) })
+	}
+	f.same("both kites", strings.Join(listed("Kite"), ", "), "Kite, Kite = a bird")
+	answer := queue.Answer{Number: 1, Tags: append(listed("Boat"), append(listed("Ship"), "Kite = a bird")...)}
+	f.same("a long name of its own", f.handIn(worker, batch.Claim, queue.Answer{Number: 1, Tags: []string{strings.Repeat("a", 161)}}),
+		"[refused: one of the tags has 161 letters and can have 160]")
+	f.same("the answer", f.handIn(worker, batch.Claim, answer), "[stored]")
+	f.same("tags", f.shown(photos[0]), "Boat ai, Kite = a bird ai, Ship ai")
+	f.same("proposed tags", f.proposed(f.UserID), "")
 }

@@ -136,7 +136,10 @@ type vocabulary struct {
 	single map[string]string
 }
 
-func called(name string) string { return strings.ToLower(norm.NFC.String(strings.TrimSpace(name))) }
+// called is the name without what does not count in it.
+func called(name string) string { return strings.ToLower(norm.NFC.String(oneLine(name))) }
+
+func oneLine(text string) string { return strings.Join(strings.Fields(text), " ") }
 
 func readVocabulary(ctx context.Context, transaction pgx.Tx, library string) (vocabulary, error) {
 	words := vocabulary{names: []string{}, tags: map[string]string{}, single: map[string]string{}}
@@ -162,7 +165,7 @@ func readVocabulary(ctx context.Context, transaction pgx.Tx, library string) (vo
 	labels, times, retired := map[string]string{}, map[string]int{}, map[string]bool{}
 	if _, err := pgx.ForEachRow(rows, []any{&one.label, &one.id, &one.description, &one.group, &one.above, &one.deprecated, &one.single}, func() error {
 		if one.above == nil { // a decision, or a tag that is a part of another one
-			words.tags[one.label] = one.id
+			words.tags[called(one.label)] = one.id
 			return nil
 		}
 		labels[one.id], retired[one.id] = one.label, one.deprecated
@@ -189,13 +192,18 @@ func readVocabulary(ctx context.Context, transaction pgx.Tx, library string) (vo
 	for _, tag := range slices.Backward(tags) {
 		name := tag.label
 		words.tags[called(name)] = tag.id // of two tags with the same name, the first
+		// What is added to a name must not turn it into that of another tag.
+		add := func(more string) {
+			if longer := called(name + more); times[longer] == 0 {
+				name += more
+				words.tags[longer] = tag.id
+			}
+		}
 		if times[called(name)] > 1 {
-			name += " (" + labels[tag.above[len(tag.above)-1]] + ")"
-			words.tags[called(name)] = tag.id
+			add(" (" + labels[tag.above[len(tag.above)-1]] + ")")
 		}
 		if tag.description != "" {
-			name += " = " + tag.description
-			words.tags[called(name)] = tag.id
+			add(" = " + tag.description)
 		}
 		words.names = append(words.names, name)
 	}
@@ -254,20 +262,21 @@ func (answer Answer) result(ctx context.Context, transaction pgx.Tx, detail, lib
 			return result, missingDetail(detail)
 		}
 		var names []string
-		names, err = tidyNames("landmarks", answer.Landmarks, maximumLandmarks)
+		names, err = tidyNames("landmarks", answer.Landmarks, maximumLandmarks, nil)
 		result.Text = strings.Join(names, "\n")
 	case descriptions.Tags:
 		if answer.Tags == nil {
 			return result, missingDetail(detail)
 		}
-		var names []string
-		if names, err = tidyNames("tags", answer.Tags, maximumTags); err != nil {
+		words, err := readVocabulary(ctx, transaction, library)
+		if err != nil {
 			return result, err
 		}
-		var words vocabulary
-		if words, err = readVocabulary(ctx, transaction, library); err == nil {
-			result.Tags, result.Proposed = words.find(names)
+		names, err := tidyNames("tags", answer.Tags, maximumTags, words.tags)
+		if err != nil {
+			return result, err
 		}
+		result.Tags, result.Proposed = words.find(names)
 	}
 	return result, err
 }
@@ -277,16 +286,19 @@ func missingDetail(detail string) error {
 }
 
 // tidyNames gives each name one line, and drops empty ones and those that come twice.
-func tidyNames(what string, names []string, most int) ([]string, error) {
+// Those in the list of tags can be longer than others, because of their description.
+func tidyNames(what string, names []string, most int, listed map[string]string) ([]string, error) {
 	if len(names) > most {
 		return nil, photolist.InputError(fmt.Sprintf("these are %d %s, and there can be %d", len(names), what, most))
 	}
 	known := map[string]bool{}
 	tidied := []string{}
 	for _, name := range names {
-		name, err := tidy("one of the "+what, strings.Join(strings.Fields(name), " "), 0, longestName)
-		if err != nil {
-			return nil, err
+		if _, found := listed[called(name)]; !found {
+			var err error
+			if name, err = tidy("one of the "+what, oneLine(name), 0, longestName); err != nil {
+				return nil, err
+			}
 		}
 		if name != "" && !known[called(name)] {
 			tidied, known[called(name)] = append(tidied, name), true

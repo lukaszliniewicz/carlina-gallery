@@ -106,8 +106,10 @@ func (repository *Repository) DeleteAll(ctx context.Context, actor settings.Acto
 			// reserved them for a day.
 			`UPDATE carlina.preview_files_to_delete SET delete_after = statement_timestamp() + interval '1 day'
 			WHERE object_key LIKE '` + files.Folder + `/%' AND delete_after > statement_timestamp() + interval '1 day'`,
-			`UPDATE carlina.jobs SET idempotency_key = NULL
-			WHERE state = 'dead' AND kind IN ('` + JobKind + `', '` + media.FaceMarkJobKind + `') AND idempotency_key IS NOT NULL`,
+			// A photo whose search failed, or fails after this, can be searched again later.
+			`UPDATE carlina.jobs SET idempotency_key = NULL,
+				cancel_requested_at = CASE WHEN state = 'running' THEN COALESCE(cancel_requested_at, clock_timestamp()) END
+			WHERE state IN ('dead', 'running') AND kind IN ('` + JobKind + `', '` + media.FaceMarkJobKind + `') AND idempotency_key IS NOT NULL`,
 		} {
 			if _, err := transaction.Exec(ctx, statement); err != nil {
 				return fmt.Errorf("delete all faces: %w", err)

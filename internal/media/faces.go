@@ -26,8 +26,8 @@ const (
 	// Most finds between 0.6 and 0.75 are no faces, some are faces in profile or
 	// behind somebody. The score is kept, so that this can be decided later.
 	minimumFaceScore = 0.6
-	// minimumFace is the longer side of a face in pixels of the photo. Nobody can be
-	// recognised in fewer.
+	// minimumFace is the longer side of a face in pixels of the picture that its cut-out
+	// comes from, which can be the large preview. Nobody can be recognised in fewer.
 	minimumFace = 30
 	// A cut-out has half a face around the face on every side. A model that compares
 	// faces can turn it upright and still has pixels in every corner.

@@ -115,10 +115,10 @@ func (service *Service) findTags(ctx context.Context, actor Actor, ids, names []
 					delete(known, library)
 					continue
 				}
-				if wanted.id, err = service.newTag(ctx, actor, library, name); err != nil {
+				if wanted.id, wanted.made, err = service.newTag(ctx, actor, library, name); err != nil {
 					return nil, err
 				}
-				wanted.same, wanted.made = append(wanted.same, wanted.id), true
+				wanted.same = append(wanted.same, wanted.id)
 			}
 			known[library] = append(known[library], wanted)
 		}
@@ -161,13 +161,14 @@ func (service *Service) tagNamed(ctx context.Context, library, name, id string) 
 	return wanted, err
 }
 
-// newTag adds a tag to the group for what is in a photo.
-func (service *Service) newTag(ctx context.Context, actor Actor, library, name string) (string, error) {
-	id, err := service.tags.Create(ctx, tags.Actor(actor), library, "subject", name)
+// newTag adds a tag to the group for what is in a photo, unless somebody else has just
+// done that.
+func (service *Service) newTag(ctx context.Context, actor Actor, library, name string) (id string, made bool, err error) {
+	id, made, err = service.tags.Create(ctx, tags.Actor(actor), library, "subject", name)
 	if errors.Is(err, tags.ErrInvalidInput) {
-		return "", photolist.InputError(fmt.Sprintf("%.80q cannot be a tag. A name has at most 160 letters, and a library at most 512 tags", name))
+		return "", false, photolist.InputError(fmt.Sprintf("%.80q cannot be a tag. A name has at most 160 letters, and a library at most 512 tags", name))
 	}
-	return id, err
+	return id, made, err
 }
 
 // photoTags are the tags of one photo.

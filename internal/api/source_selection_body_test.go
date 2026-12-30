@@ -81,6 +81,28 @@ func TestSourceSelectionRoutesAcceptBodiesAboveIdentityLimit(t *testing.T) {
 	}
 }
 
+// A new folder comes with everything that is left out of it.
+func TestANewFolderCanLeaveOutManyOthers(t *testing.T) {
+	t.Parallel()
+	rules := make([]source.SelectionRule, 128)
+	for index := range rules {
+		rules[index] = source.SelectionRule{Action: source.SelectionExclude, Matcher: source.SelectionMatchPrefix, Pattern: fmt.Sprintf("/%0128d", index)}
+	}
+	body, err := json.Marshal(source.CreateGrantInput{
+		ConnectorAccountID: authTestUUID(3), LibraryID: authTestUUID(4), RootPath: "/Photos",
+		Selection: &source.SelectionDefinition{Name: "Folders", DefaultAction: source.SelectionInclude, CaseMode: "sensitive", Rules: rules},
+	})
+	if err != nil || len(body) <= maxIdentityBodyBytes {
+		t.Fatalf("%d bytes, %v", len(body), err)
+	}
+	service := &stubSourceService{}
+	response := httptest.NewRecorder()
+	sourceTestHandler(authenticatedStub(identity.SystemRoleUser), service).ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/v1/sources", string(body), true))
+	if response.Code != http.StatusOK || service.createCalls != 1 {
+		t.Errorf("status %d after %d calls: %s", response.Code, service.createCalls, response.Body)
+	}
+}
+
 func TestSourceSelectionRoutesRejectOversizedAndInvalidJSONBeforeService(t *testing.T) {
 	definition := source.SelectionDefinition{
 		Name: "Small policy", DefaultAction: source.SelectionInclude, CaseMode: source.SelectionCaseSensitive,
