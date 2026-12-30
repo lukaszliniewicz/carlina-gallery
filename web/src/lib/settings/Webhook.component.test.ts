@@ -38,6 +38,31 @@ it('asks for the secret again only for another address', async () => {
   expect(secret.required).toBe(true);
 });
 
+it('never sends a saved secret to another address by accident', async () => {
+  const other = 'https://media.example.org/changes';
+  const { server, user, field, secret } = await show({ address: '' }, { address, worked_at: '2026-12-28T12:00:00Z' });
+  await user.type(field, address);
+  await user.type(secret, 'the secret of the first');
+  await user.click(save());
+  await screen.findByRole('status');
+  await user.clear(field);
+  await user.type(field, other);
+  expect(secret.value).toBe('');
+  expect(secret.matches(':invalid')).toBe(true);
+  await user.clear(field);
+  await user.type(field, address);
+  expect(secret.value).toBe('the secret of the first');
+  await user.clear(field);
+  await user.type(field, other);
+  // The program can have moved, and then it is the same secret on purpose.
+  await user.click(secret);
+  await user.paste('the secret of the first');
+  server.on(`PUT ${at}`, { address: other });
+  await user.click(save());
+  await expect.poll(() => server.calls(`PUT ${at}`).length).toBe(2);
+  expect(server.calls(`PUT ${at}`)[1].body).toEqual({ address: other, secret: 'the secret of the first' });
+});
+
 it('says what is wrong with an address that it has saved', async () => {
   const { user } = await show({ address }, { address, problem: 'certificate' });
   await user.click(save());

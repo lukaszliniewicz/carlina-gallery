@@ -12,6 +12,8 @@
   let hook = $state<Hook>();
   let address = $state('');
   let secret = $state('');
+  /** The secret in the field if it is saved with the address and nobody has touched it since. */
+  let saved = $state('');
   let saving = $state(false);
   /** The answer is from just now. */
   let fresh = $state(false);
@@ -19,13 +21,19 @@
 
   /** A secret belongs to one address, so another one never gets it by accident. */
   const needsSecret = $derived(!hook?.address || address.trim() !== hook.address);
+  const offered = $derived(needsSecret && secret === saved ? '' : secret);
 
   onMount(() => {
     ask<Hook>(at).then((found) => { hook = found; address = found.address; }, () => { problem = t.webhook.loadProblem; });
   });
 
+  function enter(value: string) {
+    secret = value;
+    saved = '';
+  }
+
   function make() {
-    secret = Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    enter(Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, '0')).join(''));
   }
 
   async function save(wanted: string) {
@@ -34,10 +42,10 @@
     fresh = false;
     problem = '';
     try {
-      hook = await ask<Hook>(at, { method: 'PUT', body: { address: wanted, ...(wanted && secret ? { secret } : {}) } });
+      hook = await ask<Hook>(at, { method: 'PUT', body: { address: wanted, ...(wanted && offered ? { secret: offered } : {}) } });
       address = hook.address;
       // The secret stays until the page is left, because somebody still has to enter it in the other program.
-      if (!wanted) secret = '';
+      secret = saved = wanted ? offered : '';
       fresh = true;
     } catch (error) {
       problem = settingsProblem(error, t.webhook.refused, t.webhook.problem);
@@ -58,7 +66,7 @@
       </div>
       <div class="field">
         <label for="hook-secret">{t.webhook.secret}</label>
-        <input id="hook-secret" type="text" bind:value={secret} required={needsSecret} minlength="16" maxlength="256" autocomplete="off" spellcheck="false" aria-describedby="hook-secret-help" />
+        <input id="hook-secret" type="text" bind:value={() => offered, enter} required={needsSecret} minlength="16" maxlength="256" autocomplete="off" spellcheck="false" aria-describedby="hook-secret-help" />
         <small id="hook-secret-help">{t.webhook.secretHelp} {needsSecret ? '' : t.webhook.keeps}</small>
         <button class="text-action" type="button" onclick={make}>{t.webhook.make}</button>
       </div>
