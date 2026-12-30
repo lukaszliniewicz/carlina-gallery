@@ -527,6 +527,59 @@ func TestPhotosInAFolderInTheTrash(t *testing.T) {
 	}
 }
 
+// A folder without photos is forgotten as well when it is not in the trash any more.
+func TestAFolderWithoutPhotosLeavesTheTrash(t *testing.T) {
+	g := inNextcloud(t, map[string]string{"in/notes.txt": "written", "b.jpg": "b"})
+	if _, err := g.trashFolder(g.at("in"), 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	g.wantFoldersInTrash("in the trash", 1)
+	g.checkTrash()
+	g.wantFoldersInTrash("still there", 1)
+	g.cloud.EmptyTrash()
+	g.checkTrash()
+	g.wantFoldersInTrash("deleted for good", 0)
+}
+
+func (g *changing) wantFoldersInTrash(when string, want int) {
+	g.Helper()
+	if folders := number(g.T, g.gallery, `SELECT count(*) FROM carlina.source_folders WHERE in_trash`); folders != want {
+		g.Fatalf("%s: the gallery knows %d folders in the trash, want %d", when, folders, want)
+	}
+}
+
+// A folder is not in the trash when a scan looks, and in there again before the scan writes
+// down what it has seen.
+func TestAFolderIsBackInTheTrashAfterTheLook(t *testing.T) {
+	g := inNextcloud(t, map[string]string{"in/a.jpg": "a", "b.jpg": "b"})
+	trashed, err := g.trashFolder(g.at("in"), 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := false
+	g.cloud.Fault = func(request, _ string) error {
+		if request != "trash" {
+			return nil
+		}
+		g.cloud.Fault = nil
+		g.wantReason("take back", g.undo(trashed.Change), "done")
+		g.before("SELECT FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR UPDATE", func() {
+			again = true
+			if trashed, err = g.trashFolder(g.at("in"), 1, 0); err != nil {
+				t.Error(err)
+			}
+		})
+		return nil
+	}
+	g.checkTrash()
+	if !again {
+		t.Fatal("the folder did not go to the trash again")
+	}
+	g.wantFoldersInTrash("after the look", 1)
+	g.wantReason("take back once more", g.undo(trashed.Change), "done")
+	g.wantFiles(map[string]string{"in/a.jpg": "a", "b.jpg": "b"})
+}
+
 // What is in the trash of Nextcloud is deleted for good only there.
 func TestNothingInNextcloudIsDeletedForGood(t *testing.T) {
 	g := inNextcloud(t, map[string]string{"in/a.jpg": "a", "b.jpg": "b"})
