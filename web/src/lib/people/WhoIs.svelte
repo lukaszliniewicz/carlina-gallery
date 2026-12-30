@@ -7,7 +7,7 @@
   import { alike, make } from './doing';
   import NameField from './NameField.svelte';
 
-  let { title = t.people.who, library, except, save, said, picture, help, otherwise, onclose }: {
+  let { title = t.people.who, library, except, save, said, picture, help, otherwise, onsaved, onclose }: {
     title?: string;
     library?: string;
     /** Whoever it is not */
@@ -19,6 +19,8 @@
     help?: string;
     /** Another answer than a name */
     otherwise?: { label: string; run: () => Promise<Done>; said: string };
+    /** Also after somebody has closed the window */
+    onsaved?: () => void;
     onclose: (done: boolean) => void;
   } = $props();
 
@@ -38,6 +40,7 @@
     busy = true;
     const done = await make(...what);
     busy = false;
+    if (done) onsaved?.();
     if (done && !gone) onclose(true);
   }
 

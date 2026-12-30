@@ -4,6 +4,8 @@ package people
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -157,6 +159,80 @@ func TestAddingSomebodyToPhotos(t *testing.T) {
 	counts(ewa, 1, "1")
 	g.searchAgain(t, back)
 	counts(ewa, 1, "1")
+}
+
+// A photo lists each person once, also when a name was wrong or two people were one.
+func TestSomebodyWithoutAFaceGetsAnotherName(t *testing.T) {
+	g := newGallery(t)
+	g.facesOn(t, true)
+	one, other := g.two(t)
+	g.name(t, "Anna", "a1", "a2", "a3", "a4")
+	g.name(t, "Ola", "b1", "b2", "b3")
+	person, photo := g.by(t, g.UserID), g.emptyPhoto(t)
+	do := func(undo string, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.sort(t)
+		g.check(t)
+		return undo
+	}
+	lists := func(want string) {
+		t.Helper()
+		details, err := photolist.New(g.pool).Details(t.Context(), g.UserID, photo.AssetID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, face := range details.Faces {
+			names = append(names, face.Person.Name)
+		}
+		slices.Sort(names)
+		if got := strings.Join(names, " "); got != want {
+			t.Errorf("the photo lists %q, want %q", got, want)
+		}
+	}
+	markOf := func(id string) []string {
+		t.Helper()
+		return []string{g.text(t, `SELECT face_id::text FROM carlina.person_faces WHERE asset_id = $1::uuid AND person_id = $2::uuid`, photo.AssetID, id)}
+	}
+	add := func(id string) string {
+		t.Helper()
+		return do(g.AddTo(t.Context(), person, []string{photo.AssetID}, Who{Person: &id}))
+	}
+
+	// It was Ola, and then the two turn out to be one.
+	add(one)
+	given := do(g.Give(t.Context(), person, markOf(one), Who{Person: &other}))
+	lists("Ola")
+	joined := do(g.Unite(t.Context(), person, Union{People: []string{other}, Stays: one}))
+	lists("Anna")
+	do("", g.Undo(t.Context(), person, joined))
+	lists("Ola")
+	do("", g.Undo(t.Context(), person, given))
+	lists("Anna")
+
+	// Ola is in the photo already.
+	add(other)
+	lists("Anna Ola")
+	given = do(g.Give(t.Context(), person, markOf(one), Who{Person: &other}))
+	lists("Ola")
+	markOf(other) // There is one, and only one.
+	do("", g.Undo(t.Context(), person, given))
+	lists("Anna Ola")
+	joined = do(g.Unite(t.Context(), person, Union{People: []string{other}, Stays: one}))
+	lists("Anna")
+	do("", g.Undo(t.Context(), person, joined))
+	lists("Anna Ola")
+
+	// A mark does not come back to somebody who has become part of another person.
+	given = do(g.Give(t.Context(), person, markOf(one), Who{Person: &other}))
+	do(g.Unite(t.Context(), person, Union{People: []string{one}, Stays: other}))
+	if err := g.Undo(t.Context(), person, given); !errors.Is(err, ErrChangedSince) {
+		t.Errorf("a mark comes back to nobody: %v", err)
+	}
+	lists("Ola")
 }
 
 // The gallery finds a face later in a photo to which somebody has added the person.

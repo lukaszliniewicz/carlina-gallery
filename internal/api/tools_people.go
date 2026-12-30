@@ -171,7 +171,8 @@ func decideAboutPeople(visit *visit, input peopleInput) ([]mcp.Content, error) {
 	faces := len(input.Are) > 0 || len(input.AreNot) > 0
 	switch {
 	case len(input.Take)+len(input.In) > 0:
-		if person || faces || len(input.NotIn)+len(input.SameAs) > 0 || input.Question != "" || len(input.Take) > 0 && len(input.In) > 0 {
+		if person || faces || len(input.NotIn)+len(input.SameAs) > 0 || input.Question != "" || input.Ask != "" || input.Same != nil ||
+			len(input.Take) > 0 && len(input.In) > 0 {
 			return nil, errors.New(`"take" and "in" go one after the other, and without other changes`)
 		}
 		if (input.Person == "") == (input.Name == nil) {

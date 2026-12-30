@@ -14,6 +14,7 @@
 </script>
 
 <WhoIs
-  title={t.people.whoIsIn(count)} help={t.people.addHelp} library={photos[0]?.library} {onclose}
+  title={t.people.whoIsIn(count)} help={t.people.addHelp} library={photos[0]?.library}
+  onsaved={() => onclose(true)} onclose={(done) => void (done || onclose(false))}
   save={(who) => addTo(ids(), who)} said={(name) => t.people.added(name, t.photos.count(count))}
 />

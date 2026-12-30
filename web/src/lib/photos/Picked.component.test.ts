@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
@@ -147,6 +147,22 @@ describe('chosen photos', () => {
     expect(chosen.count).toBe(2);
     chosen.all();
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Add a person', hidden: true })).toBeNull());
+  });
+
+  it('do not stay chosen unseen when the window for a person was closed before the answer', async () => {
+    session.config = { ...session.config!, people: true };
+    let answer = (_: object) => {};
+    server.on('GET /api/v1/people', { people: [], groups: [], small: 0, hidden: 0, doubts: [] });
+    server.on('POST /api/v1/people/photos', () => new Promise((resolve) => (answer = resolve)));
+    server.on('POST /api/v1/photos/within', { photos: [photos[1].id] });
+    const { chosen, user } = await show({ selection: { not: { person: 'ewa' } } });
+    chosen.mark(photos.slice(0, 2), true);
+    await user.click(await screen.findByRole('button', { name: 'Add a person', hidden: true }));
+    await user.type(await screen.findByLabelText('Name'), 'Ewa{Enter}');
+    await fireEvent(screen.getByRole('dialog', { hidden: true }), new Event('close'));
+    expect(screen.queryByLabelText('Name')).toBeNull();
+    answer({ undo: 'u' });
+    await waitFor(() => expect(chosen.which()).toEqual({ photos: [photos[1].id] }));
   });
 
   it('lose their hearts also when all are chosen', async () => {

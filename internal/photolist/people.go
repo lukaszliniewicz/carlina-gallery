@@ -82,10 +82,10 @@ func (details *Details) readFaces(ctx context.Context, transaction pgx.Tx, userI
 	rows, _ := transaction.Query(ctx, PhotoFaceSQL+`
 		JOIN carlina.library_memberships AS membership ON membership.library_id = person.library_id AND membership.user_id = $2::uuid
 		WHERE member.asset_id = $1::uuid AND member.origin_id IS NOT NULL AND `+VisiblePersonSQL+`
-		  -- If a face of the same person was found later, it says enough.
+		  -- If a face of the same person was found later, it says enough. Two marks are left of two people who became one.
 		  AND NOT (member.unseen AND EXISTS (
 			SELECT FROM carlina.person_faces AS beside
-			WHERE beside.asset_id = member.asset_id AND beside.person_id = member.person_id AND NOT beside.unseen))
+			WHERE beside.asset_id = member.asset_id AND beside.person_id = member.person_id AND (NOT beside.unseen OR beside.face_id < member.face_id)))
 		ORDER BY face.x, face.face_id`, details.Photo.ID, userID)
 	var err error
 	details.Faces, err = pgx.CollectRows(rows, ReadPhotoFace)

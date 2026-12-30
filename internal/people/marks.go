@@ -238,10 +238,10 @@ func (repository *Repository) Give(ctx context.Context, actor changelog.Actor, f
 			return err
 		}
 		rows, _ := step.Query(ctx, `
-			SELECT face.face_id::text, face.asset_id::text, face.person_id::text, person.name
+			SELECT face.face_id::text, face.asset_id::text, face.person_id::text, person.name, face.unseen
 			FROM carlina.person_faces AS face JOIN carlina.people AS person USING (person_id) WHERE face.face_id = ANY($1::uuid[]) ORDER BY face.face_id`, seen.Are)
 		given, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (face presentFace, err error) {
-			err = row.Scan(&face.id, &face.photo, &face.person, &face.name)
+			err = row.Scan(&face.id, &face.photo, &face.person, &face.name, &face.unseen)
 			return face, err
 		})
 		if err != nil {
@@ -427,6 +427,7 @@ type presentFace struct {
 	overlap                 float64
 	certain                 bool
 	score                   float64
+	unseen                  bool
 }
 
 // faceAt returns the face that is in the place of a frame, or an empty one. If there
@@ -488,7 +489,19 @@ func (step *step) addMark(ctx context.Context, photoID, revisionID string, area 
 }
 
 // giveTo says for good whose a face is. A group that had it before does not get it back.
+// Without a face to see, nobody would get it by themselves, and one mark for each person in
+// a photo is enough.
 func (step *step) giveTo(ctx context.Context, photoID string, face presentFace, who string) error {
+	if face.unseen && face.person != who {
+		var there bool
+		if err := step.QueryRow(ctx, `
+			SELECT EXISTS (SELECT FROM carlina.person_faces WHERE asset_id = $1::uuid AND person_id = $2::uuid)`, photoID, who).Scan(&there); err != nil {
+			return err
+		}
+		if there {
+			return step.removeUnseen(ctx, face.person, []string{face.id})
+		}
+	}
 	if face.person == "" {
 		if _, err := step.Exec(ctx, `
 			INSERT INTO carlina.person_faces (face_id, person_id, asset_id, origin_id, confirmed, likeness, step_id)
@@ -501,7 +514,7 @@ func (step *step) giveTo(ctx context.Context, photoID string, face presentFace, 
 			UPDATE carlina.person_faces SET person_id = $2::uuid, confirmed = TRUE, likeness = 0 WHERE face_id = $1::uuid`, face.id, who); err != nil {
 			return err
 		}
-		if face.person != who {
+		if face.person != who && !face.unseen {
 			if _, err := step.Exec(ctx, `
 				INSERT INTO carlina.faces_taken_away (face_id, person_id) VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING`, face.id, face.person); err != nil {
 				return err
