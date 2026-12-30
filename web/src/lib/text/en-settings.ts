@@ -118,6 +118,8 @@ export const settingsTexts = {
     nextcloud: 'Does the folder belong to Nextcloud?',
     nextcloudHelp:
       'Then Nextcloud only sees changes after it has scanned the folder. A photo that was moved is a new file for it, without its shares and favourites, and what is deleted here is not in the trash of Nextcloud. If you connect your Nextcloud account instead and add the folder there, none of this happens.',
+    inNextcloud:
+      'It does what you ask it to do, as far as Nextcloud lets you: make folders, and rename, move or delete photos and folders. Nobody else can change these files from here. Shares and favourites stay, and what you delete goes to the trash of Nextcloud.',
     allow: 'Let it change files',
     trying: 'The gallery is trying whether it can…',
     on: 'The gallery may change files in this folder now.',

@@ -29,11 +29,11 @@ func (drive *foldingDrive) named(place string) string {
 	return ""
 }
 
-func (drive *foldingDrive) Names(string) ([]string, error) {
+func (drive *foldingDrive) Names(context.Context, string) ([]string, error) {
 	return slices.Collect(maps.Keys(drive.files)), nil
 }
 
-func (drive *foldingDrive) At(place string) (LocalEntry, error) {
+func (drive *foldingDrive) At(_ context.Context, place string) (LocalEntry, error) {
 	name := drive.named(place)
 	if name == "" {
 		return LocalEntry{}, ErrNotFound
@@ -62,7 +62,7 @@ func TestANameThatADriveTakesForTheSame(t *testing.T) {
 		drive := &foldingDrive{files: maps.Clone(before), moves: moves}
 		move := &fileMove{}
 		for from, to := range map[string]string{"/beach.jpg": "/Beach.jpg", "/beach.xmp": "/Beach.xmp"} {
-			via, err := checkFree(drive, from, to)
+			via, err := checkFree(t.Context(), drive, from, to)
 			if want := map[string]string{"/beach.jpg": "/Beach (3).jpg", "/beach.xmp": "/Beach (2).xmp"}[from]; err != nil || via != want {
 				t.Fatalf("from %s to %s it goes through %q, %v, want %q", from, to, via, err, want)
 			}
@@ -70,14 +70,14 @@ func TestANameThatADriveTakesForTheSame(t *testing.T) {
 		}
 		err := move.run(t.Context(), drive)
 		drive.moves = 100
-		if settled := move.settle(t.Context(), drive); settled != nil || (err == nil) != (moves == 4) {
+		if settled := move.settle(t.Context(), drive, err); settled != nil || (err == nil) != (moves == 4) {
 			t.Fatalf("after %d moves: %v, %v", moves, err, settled)
 		}
 		if want := map[bool]map[string]string{true: after, false: before}[moves == 4]; !maps.Equal(drive.files, want) || move.arrived() != (moves == 4) {
 			t.Errorf("after %d moves the drive has %v, want %v", moves, drive.files, want)
 		}
 	}
-	if _, err := checkFree(&foldingDrive{files: before}, "/other.jpg", "/BEACH.jpg"); err != sourcemutation.ErrTaken { //nolint:errorlint
+	if _, err := checkFree(t.Context(), &foldingDrive{files: before}, "/other.jpg", "/BEACH.jpg"); err != sourcemutation.ErrTaken { //nolint:errorlint
 		t.Errorf("the name of another file: %v", err)
 	}
 }

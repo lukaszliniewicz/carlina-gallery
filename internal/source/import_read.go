@@ -1,6 +1,7 @@
 package source
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -53,6 +54,9 @@ type sourceAccess struct {
 	ConnectorUpdated time.Time
 	CanonicalUserID  string
 }
+
+// chosen is the path of the folder that somebody has chosen.
+func (access sourceAccess) chosen() string { return cmp.Or(access.FolderPath, access.RootReference) }
 
 const (
 	sourceAccessColumns = `source.kind, source.root_reference, COALESCE(source.local_root_path, ''),

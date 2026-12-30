@@ -51,7 +51,7 @@ func lockTrashedFile(ctx context.Context, tx pgx.Tx, assetID string) (file *tras
 	}
 	var may bool
 	if err := tx.QueryRow(ctx, `
-		SELECT state = 'active' AND may_change FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR SHARE`, found.source).Scan(&may); err != nil {
+		SELECT state = 'active' AND may_change AND kind = 'local_readonly' FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR SHARE`, found.source).Scan(&may); err != nil {
 		return nil, true, fmt.Errorf("lock the folder of a photo: %w", err)
 	}
 	var trashed bool

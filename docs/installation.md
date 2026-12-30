@@ -113,6 +113,16 @@ Photos in Nextcloud need no folder. An administrator enters the address of the s
 in the settings, and then everybody connects their own account. The address takes
 effect at once.
 
+In their own Nextcloud, people can make, rename, move and delete folders from the gallery,
+and move and rename photos, as far as Nextcloud lets them. Nobody else can, also not the
+owners of the library. The files keep their shares and favourites there, and what
+belongs to a photo goes along as described above. A deleted folder is in **Deleted files** in
+Nextcloud, for as long as Nextcloud keeps it, and the gallery never deletes it for good.
+
+Nextcloud takes a moment for each file, so a thousand photos need some minutes. If it does
+not say what has become of one, the gallery leaves that photo alone, looks again after a
+quarter of an hour, and then shows it where it is.
+
 ## Choose how the previews look
 
 The gallery makes smaller copies of all photos, so that its pages open quickly. An

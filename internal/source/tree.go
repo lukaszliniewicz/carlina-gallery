@@ -195,9 +195,10 @@ func (tree *nextcloudTree) List(ctx context.Context, path string) (listing, erro
 	return result, nil
 }
 
-// trash gives the identities of the files that Nextcloud keeps in the trash of the
-// account. It reports false if that is not certain.
-func (tree *nextcloudTree) trash(ctx context.Context) (identities []string, certain bool, err error) {
+// trash gives the identities of the files and folders that Nextcloud keeps in the trash
+// of the account, and of what is in some of these folders. It reports false if that is
+// not certain.
+func (tree *nextcloudTree) trash(ctx context.Context, folders []string) (identities []string, certain bool, err error) {
 	client, ok := tree.client.(davTrashLister)
 	if !ok {
 		return nil, false, nil
@@ -206,21 +207,64 @@ func (tree *nextcloudTree) trash(ctx context.Context) (identities []string, cert
 	if err != nil {
 		return nil, false, err
 	}
-	identities = make([]string, 0, len(entries))
+	identities, certain = make([]string, 0, len(entries)), true
+	// Without an ID it can be any of them.
+	add := func(id string) { identities, certain = append(identities, cloudIdentity+id), certain && id != "" }
 	for _, entry := range entries {
-		if entry.FileID == "" {
-			return nil, false, nil // It can be any of them.
+		if add(entry.FileID); !slices.Contains(folders, cloudIdentity+entry.FileID) {
+			continue
 		}
-		identities = append(identities, "fileid:"+entry.FileID)
+		able, ok := client.(davChangingClient)
+		if !ok {
+			return nil, false, nil
+		}
+		if err := tree.walkTrash(ctx, able, entry.Href, func(_ string, inside nextcloud.DAVEntry) error {
+			add(inside.FileID)
+			return nil
+		}); err != nil {
+			return nil, false, err
+		}
 	}
-	return identities, true, nil
+	return identities, certain, nil
+}
+
+// walkTrash calls visit for everything in a folder in the trash, with its path below it.
+func (tree *nextcloudTree) walkTrash(ctx context.Context, client davChangingClient, href string, visit func(string, nextcloud.DAVEntry) error) error {
+	return walkCloud(func(below string) ([]nextcloud.DAVEntry, error) {
+		return client.ListDAVTrashDirectory(ctx, tree.user, tree.login, tree.password, href+below)
+	}, visit)
+}
+
+func walkCloud(list func(below string) ([]nextcloud.DAVEntry, error), visit func(string, nextcloud.DAVEntry) error) error {
+	for waiting := []string{""}; len(waiting) > 0; {
+		last := len(waiting) - 1
+		folder := waiting[last]
+		waiting = waiting[:last]
+		entries, err := list(folder)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries[1:] {
+			below := folder + "/" + entry.Name
+			if err := visit(below, entry); err != nil {
+				return err
+			}
+			if entry.IsCollection {
+				waiting = append(waiting, below)
+			}
+		}
+	}
+	return nil
 }
 
 const maximumExternalIDBytes = 1024
 
+// cloudIdentity begins what a scan knows something in Nextcloud by. Its ID follows.
+const cloudIdentity = "fileid:"
+
 // nextcloudEntry identifies files by their ID, which stays when they move.
 func nextcloudEntry(entry nextcloud.DAVEntry) found {
-	item := found{ExternalID: "fileid:" + entry.FileID, Path: entry.Path, Name: entry.Name, ETag: entry.ETag,
+	item := found{ExternalID: cloudIdentity + entry.FileID, Path: entry.Path, Name: entry.Name, ETag: entry.ETag,
 		ModifiedAt: entry.ModifiedAt, Permissions: entry.Permissions, External: entry.MountType == "external"}
 	if entry.FileID == "" {
 		item.ExternalID = "path:" + entry.Path

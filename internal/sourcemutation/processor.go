@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 	"time"
 
@@ -699,8 +700,10 @@ func (p *Processor) finishNextcloudLifecycle(ctx context.Context, tx pgx.Tx, i e
 		// must never make that fresh location visible. Keep the remote-truth
 		// lifecycle active but quarantined; source-owned targeted qualification
 		// below may reactivate it only under the current root and policy.
-		setRestored = ",external_id='fileid:'||$7,path=$8,name=$9,etag=$10,content_length=$11,media_type=$12,modified_at=$13,permissions=$14,state='missing',missing_at=clock_timestamp()"
-		args = append(args, e.RemoteFileID, e.ObservedPath, e.ObservedName, e.ObservedETag, e.ObservedBytes, e.ObservedMediaType, e.ObservedModifiedAt, e.ObservedPermissions)
+		setRestored = ",external_id='fileid:'||$7,path=$8,name=$9,etag=$10,content_length=$11,media_type=$12,modified_at=$13,permissions=$14,state='missing',missing_at=clock_timestamp()" +
+			// Its folder can have another name by now. Then a scan finds the one where it is.
+			",folder_id=(SELECT folder_id FROM carlina.source_folders AS folder WHERE folder.folder_id=source_objects.folder_id AND folder.path=$15)"
+		args = append(args, e.RemoteFileID, e.ObservedPath, e.ObservedName, e.ObservedETag, e.ObservedBytes, e.ObservedMediaType, e.ObservedModifiedAt, e.ObservedPermissions, path.Dir(e.ObservedPath))
 	}
 	if tag, err := tx.Exec(ctx, `UPDATE carlina.source_objects SET mutation_generation=$3,mutation_state=$4,mutation_id=$5::uuid,updated_at=clock_timestamp()`+setRestored+` WHERE source_object_id=$1::uuid AND source_binding_id=$2::uuid AND mutation_generation=$6`, args...); err != nil {
 		return err

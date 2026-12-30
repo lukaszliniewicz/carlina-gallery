@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -27,10 +28,13 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/workers"
 )
 
-// changing is a gallery that may change its folder on this server.
+// changing is a gallery that may change its folder on this server, and the one in
+// Nextcloud.
 type changing struct {
 	*gallery
 	*testing.T
+	// source is the ID of the one that a test is about.
+	source    string
 	moves     *sourcemutation.Repository
 	processor *sourcemutation.Processor
 	purges    *managedpurge.Repository
@@ -141,7 +145,58 @@ func newChanging(t *testing.T) *changing {
 	g.processor.Folders, g.purger.Folders = g.sources, g.sources
 	g.worker.SetManagedPurgeProcessor(g.purger)
 	g.allow()
+	g.source = g.server
 	return g
+}
+
+// path is where a file of the source is for the gallery.
+func (g *changing) path(name string) string {
+	if g.source == g.nextcloud {
+		return path.Join(cloudFolder, name)
+	}
+	return path.Join("/", name)
+}
+
+// save is the same as in gallery, but for the source of the test.
+func (g *changing) save(t *testing.T, name, content string, age int) {
+	t.Helper()
+	if g.source == g.nextcloud {
+		name = "cloud:" + name
+	}
+	g.gallery.save(t, name, content, age)
+}
+
+// write saves a file that is no JPEG.
+func (g *changing) write(name, content string) {
+	g.Helper()
+	if g.source == g.nextcloud {
+		g.cloud.Put(g.path(name), []byte(content), photoTime)
+		return
+	}
+	place := filepath.Join(g.folder, name)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(place), 0o700), os.WriteFile(place, []byte(content), 0o600)); err != nil {
+		g.Fatal(err)
+	}
+}
+
+func (g *changing) remove(name string) {
+	g.Helper()
+	if g.source == g.nextcloud {
+		g.cloud.Remove(g.path(name))
+		g.cloud.EmptyTrash()
+	} else if err := os.Remove(filepath.Join(g.folder, name)); err != nil {
+		g.Fatal(err)
+	}
+}
+
+// content gives the files of the source by their paths. Those that are in the trash are
+// below it, also in Nextcloud.
+func (g *changing) content() map[string]string {
+	g.Helper()
+	if g.source == g.nextcloud {
+		return g.cloud.ContentOf(cloudFolder, trash)
+	}
+	return source.ContentOf(g.T, g.folder)
 }
 
 func (g *changing) allow() {
@@ -156,7 +211,7 @@ func (g *changing) photo(name string) string {
 	g.Helper()
 	return g.text(`
 		SELECT source_asset.asset_id::text FROM carlina.source_assets AS source_asset JOIN carlina.source_objects AS file USING (source_object_id)
-		WHERE file.source_binding_id = $1::uuid AND file.path = '/' || $2::text`, g.server, name)
+		WHERE file.source_binding_id = $1::uuid AND file.path = $2`, g.source, g.path(name))
 }
 
 func (g *changing) text(query string, arguments ...any) (text string) {
@@ -217,7 +272,7 @@ func (g *changing) wantState(photo, want string) {
 // wantFiles compares the folder with names and what is in the files.
 func (g *changing) wantFiles(want map[string]string) {
 	g.Helper()
-	got := source.ContentOf(g.T, g.folder)
+	got := g.content()
 	for name, content := range got {
 		got[name] = strings.TrimPrefix(content, jpegHeader)
 	}
@@ -226,8 +281,16 @@ func (g *changing) wantFiles(want map[string]string) {
 	}
 }
 
+// rename also takes paths of the gallery.
 func (g *changing) rename(from, to string) {
 	g.Helper()
+	if g.source == g.nextcloud {
+		if !strings.HasPrefix(from, "/") {
+			from, to = g.path(from), g.path(to)
+		}
+		g.cloud.Rename(from, to)
+		return
+	}
 	if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(g.folder, to)), 0o700),
 		os.Rename(filepath.Join(g.folder, from), filepath.Join(g.folder, to))); err != nil {
 		g.Fatal(err)
@@ -285,10 +348,33 @@ func (g *changing) wantEmptied(photo string, want bool) {
 	}
 }
 
-// inAnotherLibrary adds a folder to another library of the same person.
+// inAnotherLibrary adds a folder of the source to another library of the same person.
+func (g *changing) inAnotherLibrary(t *testing.T, name, folder string) (sourceID string) {
+	t.Helper()
+	if g.source == g.server {
+		return g.gallery.inAnotherLibrary(t, name, folder)
+	}
+	added, err := g.sources.CreateGrant(t.Context(), g.session, source.CreateGrantInput{
+		ConnectorAccountID: g.account, LibraryID: g.anotherLibrary(t, name), RootPath: g.path(folder)}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return added.Grant.ID
+}
+
+// inAnotherLibrary adds a folder on this server to another library of the same person.
 func (g *gallery) inAnotherLibrary(t *testing.T, name, folder string) (sourceID string) {
 	t.Helper()
-	var library string
+	added, err := g.sources.CreateLocalBinding(t.Context(), g.session,
+		source.CreateLocalBindingInput{LibraryID: g.anotherLibrary(t, name), RootID: "photos", RootPath: folder}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return added.Binding.ID
+}
+
+func (g *gallery) anotherLibrary(t *testing.T, name string) (library string) {
+	t.Helper()
 	if err := g.pool.QueryRow(t.Context(), `
 		WITH library AS (
 			INSERT INTO carlina.libraries (library_key, name, original_store_id, preview_store_id)
@@ -297,12 +383,7 @@ func (g *gallery) inAnotherLibrary(t *testing.T, name, folder string) (sourceID 
 		RETURNING library_id::text`, g.library, name, g.session.User.ID).Scan(&library); err != nil {
 		t.Fatal(err)
 	}
-	added, err := g.sources.CreateLocalBinding(t.Context(), g.session,
-		source.CreateLocalBindingInput{LibraryID: library, RootID: "photos", RootPath: folder}, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return added.Binding.ID
+	return library
 }
 
 const trash = ".carlina-trash/"
@@ -340,7 +421,7 @@ func TestWhoMayLetTheGalleryChangeAFolder(t *testing.T) {
 	if err := os.Chmod(g.folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if count := number(t, g, `SELECT count(*) FROM carlina.source_bindings WHERE may_change`); count != 0 {
+	if count := number(t, g, `SELECT count(*) FROM carlina.source_bindings WHERE may_change AND kind = 'local_readonly'`); count != 0 {
 		t.Fatal("the folder may change although nobody could decide that")
 	}
 	for range 2 {
@@ -420,8 +501,8 @@ type interruptedFolder struct {
 	interrupted
 }
 
-func (folders interrupted) OpenFolder(ctx context.Context, sourceID string) (sourcemutation.Folder, error) {
-	folder, err := folders.Folders.OpenFolder(ctx, sourceID)
+func (folders interrupted) OpenFolder(ctx context.Context, sourceID, identity string) (sourcemutation.Folder, error) {
+	folder, err := folders.Folders.OpenFolder(ctx, sourceID, identity)
 	return interruptedFolder{folder, folders}, err
 }
 

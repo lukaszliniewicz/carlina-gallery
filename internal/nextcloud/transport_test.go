@@ -308,7 +308,7 @@ func TestBoundClientMutationClientsRetainNoFollowBehavior(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := client.davMutationHTTPClient().CheckRedirect(request, nil); !errors.Is(err, http.ErrUseLastResponse) {
+	if err := withoutRedirects(client.httpClient).CheckRedirect(request, nil); !errors.Is(err, http.ErrUseLastResponse) {
 		t.Fatalf("mutation redirect error = %v", err)
 	}
 	if err := client.davUploadHTTPClient().CheckRedirect(request, nil); !errors.Is(err, http.ErrUseLastResponse) {

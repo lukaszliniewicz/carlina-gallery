@@ -14,10 +14,11 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 )
 
-// localFolder is the kind of a move whose file is in a folder on this server.
+// localFolder is the kind of a move whose file has a place that the gallery knows: in a
+// folder on this server, or in a folder that has gone to the trash of Nextcloud.
 const localFolder = "local_folder"
 
-// Why the gallery cannot change something in a folder on this server.
+// Why the gallery cannot change something in a folder.
 const (
 	FileChanged        = "changed"       // the file is gone, or not the one that the gallery knows
 	FolderAway         = "away"          // the folder or its drive is not there
@@ -25,6 +26,15 @@ const (
 	FolderNotPermitted = "not_permitted" // the user of the gallery may not write to it
 	DiskFull           = "disk_full"
 	DriveUnsuitable    = "drive_unsuitable" // the drive cannot move a file without replacing another one
+
+	// In Nextcloud.
+	Refused         = "refused"          // it does not allow this
+	Locked          = "locked"           // somebody else has the file open
+	NoRoom          = "no_room"          // the account has no space left
+	NoTrash         = "no_trash"         // it would not keep the folder so that it can come back
+	PasswordRefused = "password_refused" // it wants another app password
+	Unreachable     = "unreachable"      // it does not answer, and nothing has been sent
+	NoAnswer        = "no_answer"        // something has been sent, and nobody knows yet what has become of it
 )
 
 // CannotChange says why something in a folder is as it was.
@@ -44,10 +54,10 @@ func (problem *CannotChange) Unwrap() error { return problem.Cause }
 // ErrTaken means that something else already has the name.
 var ErrTaken = errors.New("another file has this name")
 
-// Folders are those on this server that the gallery may change. Package source
-// implements them.
+// Folders are those that the gallery may change. Package source implements them.
 type Folders interface {
-	OpenFolder(ctx context.Context, sourceID string) (Folder, error)
+	// OpenFolder opens the folder of a source for the file that a scan knows by an identity.
+	OpenFolder(ctx context.Context, sourceID, identity string) (Folder, error)
 	// PhotoReturned decides whether the chosen folders of a source include a file at
 	// its present path, and imports it if it is not the one that the gallery shows.
 	PhotoReturned(ctx context.Context, tx pgx.Tx, fileID string) error
@@ -60,7 +70,7 @@ type Folder interface {
 	// that are taken although nothing is there.
 	FreeInTrash(path string, taken []string) (string, error)
 	// Free is the path itself or, if something is there or it is taken, one with a number.
-	Free(path string, taken []string) (string, error)
+	Free(ctx context.Context, path string, taken []string) (string, error)
 	// Look gives the identity that the file has for a scan, or nothing if it is not
 	// there. If the whole folder is not there, that is an error.
 	Look(ctx context.Context, path, etag string) (identity string, err error)
@@ -74,7 +84,7 @@ type Folder interface {
 	Close()
 }
 
-// fileMove is the move of a photo whose file is in a folder on this server.
+// fileMove is the move of such a photo.
 type fileMove struct {
 	executionIntent
 	photo                            asset
@@ -86,7 +96,7 @@ type fileMove struct {
 	from, to string
 }
 
-// beginInFolder writes down that a file on this server is on its way. It returns
+// beginInFolder writes down that such a file is on its way. It returns
 // ErrUnsupported if the gallery may not change the folder, or if the file has
 // changed or is just getting another place.
 func beginInFolder(ctx context.Context, tx pgx.Tx, actor Actor, photo asset, operation Operation) (string, error) {
@@ -106,7 +116,7 @@ func beginInFolder(ctx context.Context, tx pgx.Tx, actor Actor, photo asset, ope
 		return "", ErrUnsupported
 	}
 	if err != nil {
-		return "", fmt.Errorf("lock a file on this server: %w", err)
+		return "", fmt.Errorf("lock a file: %w", err)
 	}
 	mutationID, err := insertIntent(ctx, tx, actor, photo, operation, localFolder)
 	if err != nil {
@@ -172,10 +182,10 @@ func (p *Processor) withFileMove(ctx context.Context, mutationID string, step fu
 	return err
 }
 
-// moveFile is one attempt to move a file on this server. The place where it is to go
-// is written down before. After the move, the gallery looks where the file is, and if
-// this worker does not come that far, the next one begins with that look. So a photo
-// stays where it was only if its file was seen there, or is certainly gone.
+// moveFile is one attempt to move a file to a place that the gallery knows. That place is
+// written down before. After the move, the gallery looks where the file is, and if this
+// worker does not come that far, the next one begins with that look. So a photo stays
+// where it was only if its file was seen there, or is certainly gone.
 //
 // The cause is why the photo stays, or why somebody has to look again.
 func (p *Processor) moveFile(ctx context.Context, job jobs.Job, mutationID string) (cause, err error) {
@@ -189,7 +199,7 @@ func (p *Processor) moveFile(ctx context.Context, job jobs.Job, mutationID strin
 	}); err != nil {
 		return nil, err
 	}
-	folder, err := p.Folders.OpenFolder(ctx, move.sourceID)
+	folder, err := p.Folders.OpenFolder(ctx, move.sourceID, move.identity)
 	if err != nil {
 		if move.to != "" {
 			return err, p.lookLater(ctx, job, mutationID)
@@ -254,7 +264,7 @@ func (p *Processor) choosePlace(ctx context.Context, job jobs.Job, move fileMove
 			if move.operation == Trash {
 				place, err = folder.FreeInTrash(move.original, taken)
 			} else {
-				place, err = folder.Free(move.original, taken)
+				place, err = folder.Free(ctx, move.original, taken)
 			}
 			if err != nil {
 				return "", until, err
@@ -271,7 +281,7 @@ func (p *Processor) choosePlace(ctx context.Context, job jobs.Job, move fileMove
 // takePlace writes down a place if the person may still move the file. A place in the
 // trash belongs to one photo also after somebody has taken its file out by hand: some
 // disks cannot tell that file from the next one there. Other libraries can have the same
-// folder, so all sources below the same root count. If two workers take the same place
+// folder, so all sources about the same files count. If two workers take the same place
 // at once, neither sees the other one, and PostgreSQL makes one of them try again.
 func (p *Processor) takePlace(ctx context.Context, job jobs.Job, mutationID, place string) (until time.Time, err error) {
 	err = p.withFileMove(ctx, mutationID, func(tx pgx.Tx, move fileMove) error {
@@ -282,6 +292,7 @@ func (p *Processor) takePlace(ctx context.Context, job jobs.Job, mutationID, pla
 				JOIN carlina.library_memberships AS member ON member.library_id = source.library_id AND member.user_id = $2::uuid
 				JOIN carlina.users AS person ON person.user_id = member.user_id
 				WHERE source.source_binding_id = $1::uuid AND source.state = 'active' AND source.may_change
+				  AND (source.kind = 'local_readonly' OR source.created_by = person.user_id)
 				  AND person.state = 'active' AND member.state = 'active' AND member.role IN ('owner', 'manager', 'contributor'))`,
 			move.sourceID, move.userID).Scan(&allowed); err != nil {
 			return fmt.Errorf("check who moves a photo: %w", err)
@@ -296,9 +307,8 @@ func (p *Processor) takePlace(ctx context.Context, job jobs.Job, mutationID, pla
 					SELECT source_object_id, source_binding_id FROM carlina.source_objects WHERE lower(normalize(trash_path)) = lower(normalize($3))
 					UNION ALL
 					SELECT source_object_id, source_binding_id FROM carlina.source_objects WHERE lower(normalize(moving_to)) = lower(normalize($3))
-				) AS other JOIN carlina.source_bindings AS its USING (source_binding_id)
-				WHERE other.source_object_id <> $1::uuid
-				  AND its.root_reference = (SELECT root_reference FROM carlina.source_bindings WHERE source_binding_id = $2::uuid))
+				) AS other
+				WHERE other.source_object_id <> $1::uuid AND other.source_binding_id IN (SELECT carlina.same_files($2::uuid)))
 				OR carlina.is_moving($2::uuid, $3)`,
 			move.fileID, move.sourceID, place).Scan(&taken); err != nil {
 			return fmt.Errorf("look for a photo that has a place already: %w", err)
@@ -459,7 +469,7 @@ func (r *Repository) rollBackFile(ctx context.Context, tx pgx.Tx, move fileMove,
 	return finishLifecycle(ctx, tx, move.executionIntent, false, failure)
 }
 
-// takeBackFile is TakeBack for a file on this server.
+// takeBackFile is TakeBack for such a file.
 func (r *Repository) takeBackFile(ctx context.Context, tx pgx.Tx, mutationID string) (bool, error) {
 	move, err := lockFileMove(ctx, tx, mutationID)
 	if errors.Is(err, ErrGeneration) || err == nil && move.to != "" {

@@ -55,7 +55,7 @@ func beginInNextcloud(ctx context.Context, tx pgx.Tx, actor Actor, photo asset, 
 		  AND CASE WHEN $3 = 'restore' THEN file.mutation_state = 'trashed' AND file.trash_emptied_at IS NULL AND trashed.mutation_id IS NOT NULL ELSE file.mutation_state = 'active' END
 		  AND file.identity_kind = 'fileid' AND file.external_id LIKE 'fileid:_%' AND strpos(upper(file.permissions), 'D') > 0
 		  AND file.etag IS NOT NULL AND file.content_length IS NOT NULL AND file.media_type IS NOT NULL
-		  AND (file.handled_version <> file.version) IS NOT TRUE
+		  AND (file.handled_version <> file.version) IS NOT TRUE AND NOT carlina.is_moving(source.source_binding_id, file.path)
 		  AND account.server_url = `+nextcloudsettings.SavedAddressSQL+` AND account.capabilities #>> '{files,undelete}' = 'true'
 		FOR UPDATE OF source_asset, file, source, folder, policy, decision, account, credential`,
 		photo.assetID, actor.UserID, operation).Scan(

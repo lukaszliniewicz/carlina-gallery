@@ -62,10 +62,12 @@ type Folder struct {
 // folderRights are those in the folders of some sources, by their IDs.
 func (search *search) folderRights(ctx context.Context) (map[string]FolderRights, error) {
 	rows, _ := search.transaction.Query(ctx, `
+		-- as in Coordinator.usableFolder
 		SELECT source.source_binding_id::text, membership.role IN ('owner', 'manager')
 		FROM carlina.source_bindings AS source
 		JOIN carlina.library_memberships AS membership ON membership.library_id = source.library_id AND membership.user_id = $2::uuid
 		WHERE source.source_binding_id = ANY($1::uuid[]) AND source.may_change AND source.state = 'active'
+		  AND (source.kind = 'local_readonly' OR source.created_by = membership.user_id)
 		  AND membership.state = 'active' AND membership.role <> 'viewer'`, search.sources(), search.userID)
 	rights := map[string]FolderRights{}
 	var id string

@@ -708,7 +708,10 @@ func (tree *inventedTree) settle() {
 		if want := photoTime.Add(time.Duration(file.age) * time.Minute); !exists || photo.Bytes != int64(len(jpegHeader+file.content)) || !photo.ModifiedAt.Equal(want) {
 			tree.t.Fatalf("the photo of %s is %+v (found: %t), want %d bytes of %s", name, photo, exists, len(jpegHeader+file.content), want)
 		}
-		if file.photo != "" && file.photo != photo.ID && !file.hidden {
+		// A file that comes back from the trash can find its photo with another one, which
+		// somebody has saved where it was before.
+		takenOver := !file.seen && photos[file.photo].Active
+		if file.photo != "" && file.photo != photo.ID && !file.hidden && !takenOver {
 			tree.t.Fatalf("%s is another photo now: %s, not %s", name, photo.ID, file.photo)
 		}
 		file.photo = photo.ID

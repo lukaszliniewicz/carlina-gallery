@@ -83,15 +83,20 @@ type LocalEntry struct {
 	// Skipped says why the gallery leaves the entry out. It then has a name, and
 	// a path if that can be one.
 	Skipped string
+	// Foreign is what somebody else has shared, or what is in external storage. In the
+	// trash of Nextcloud there is at best a copy of it, with another ID.
+	Foreign bool
 }
 
 // anyFolder is the mark of a folder on a drive that cannot tell folders apart.
 const anyFolder = "folder"
 
 // mark tells an entry from anything else that could be in its place: the ETag of a file,
-// and the identity of a folder.
+// and the identity of a folder. In Nextcloud a file has its ID as well.
 func (entry LocalEntry) mark() string {
 	switch {
+	case !entry.IsCollection && strings.HasPrefix(entry.ExternalID, cloudIdentity):
+		return entry.ExternalID + " " + entry.ETag
 	case !entry.IsCollection:
 		return entry.ETag
 	case entry.ExternalID == localPathIdentity(entry.Path):
