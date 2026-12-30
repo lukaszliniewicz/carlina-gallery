@@ -90,11 +90,27 @@ Once the gallery runs, an assistant can
 - You can choose [another model for the search](docs/search-models.md), or
   [a model that describes your photos](docs/description-models.md), at home or from a provider.
 
+## How it is built
+
+- **One compiled program,** written in Go, answers the browser, looks through your folders and
+  makes the previews. Next to it runs only a PostgreSQL database, which is not connected to any
+  network.
+- **Made for large collections.** Every change is tested in an invented library of 100,000 photos,
+  and does not pass if a page has to read too much of the database.
+- **Careful with every photo.** Each one is opened in a separate process without a network, and
+  with limits on time and memory. On most current Linux systems, this process cannot see your
+  other files either.
+- **No graphics card needed.** The models for faces and for the search run on an ordinary
+  processor.
+- **The interface** is made with SvelteKit. It comes from your own server and works on phones, too.
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says which part of the code does what.
+
 ## Questions, ideas and contributions
 
 If something does not work or is hard to understand, please
 [open an issue](https://github.com/lukaszliniewicz/carlina-gallery/issues). You do not have to be a
-programmer for that. [CONTRIBUTING.md](CONTRIBUTING.md) explains the code and the checks, and
+programmer for that. [CONTRIBUTING.md](CONTRIBUTING.md) also explains how to work on the code, and
 [SECURITY.md](SECURITY.md) how to report a vulnerability.
 
 ## Licences
