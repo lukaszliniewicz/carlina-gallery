@@ -42,7 +42,7 @@
   $effect(() => {
     if (!replacing) return;
     const under = new AbortController();
-    const soon = setTimeout(() => suggestions(text.trim(), { kind: 'tag' }, under.signal).then((tags) => (found = tags), () => {}), 150);
+    const soon = setTimeout(() => suggestions(text.trim(), { kind: 'any-tag' }, under.signal).then((tags) => (found = tags), () => {}), 150);
     return () => {
       clearTimeout(soon);
       under.abort();

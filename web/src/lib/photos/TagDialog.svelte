@@ -37,7 +37,7 @@
     const under = new AbortController();
     const soon = setTimeout(async () => {
       try {
-        found = await suggestions(wanted, { kind: 'tag' }, under.signal);
+        found = await suggestions(wanted, { kind: 'any-tag' }, under.signal);
       } catch {
         if (!under.signal.aborted) found = [];
       }

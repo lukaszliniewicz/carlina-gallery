@@ -91,7 +91,8 @@ export type Suggestion = {
   photos?: number;
 };
 
-export async function suggestions(text: string, more: { kind?: Suggestion['kind']; selection?: Selection } = {}, signal?: AbortSignal) {
+/** `any-tag` finds tags also before their first photo, for somebody who wants to give one. */
+export async function suggestions(text: string, more: { kind?: Suggestion['kind'] | 'any-tag'; selection?: Selection } = {}, signal?: AbortSignal) {
   const query = new URLSearchParams({ text });
   if (more.kind) query.set('kind', more.kind);
   if (more.selection) query.set('selection', JSON.stringify(more.selection));

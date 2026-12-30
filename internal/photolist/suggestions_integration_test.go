@@ -146,10 +146,11 @@ func TestSuggestions(t *testing.T) {
 		{viewer, "zoom", "", "", "album Zoom 2"},
 		{viewer, "", "album", "", "album Seaside 1, album Zoom 2"},
 		{viewer, "seagull", "", "", ""},
-		{viewer, "seagull", "tag", "", ""},
+		{viewer, "seagull", "any-tag", "", ""},
 		{viewer, "animals", "", "", ""},
-		{viewer, "animals", "tag", "", "tag Animals 0"},
-		{viewer, group, "tag", "", ""},
+		{viewer, "animals", "tag", "", ""},
+		{viewer, "animals", "any-tag", "", "tag Animals 0"},
+		{viewer, group, "any-tag", "", ""},
 		{viewer, "%", "", "", ""},
 		{viewer, "", "tag", "", "tag Sea 3, tag Black Sea 2, tag Łódź 1"},
 		{viewer, "", "tag", `{"camera":"Canon EOS 5D"}`, "tag Black Sea 1"},
@@ -176,9 +177,13 @@ func TestSuggestions(t *testing.T) {
 	}
 	// Also when there are too many to look at each of them.
 	for text, unused := range map[string]bool{"a": true, "": false} {
-		if got := suggested(t, pool, viewer, text, "tag", ""); strings.Contains(got+",", " 0,") != unused {
+		if got := suggested(t, pool, viewer, text, "any-tag", ""); strings.Contains(got+",", " 0,") != unused {
 			t.Errorf("%q in all tags: %s", text, got)
 		}
+	}
+	// Those without a photo do not take the place of the others.
+	if got := suggested(t, pool, viewer, "a", "tag", ""); got != "tag Sea 3, tag Black Sea 2" {
+		t.Errorf("tags of photos with an a: %s", got)
 	}
 	for words, want := range map[string]string{
 		"poland": "0 1", "USA": "", "july": "0 1 2", `"lipca 2023"`: "2", "summer 2024": "0 1", "2023": "2", "jul": "", "december": "",
