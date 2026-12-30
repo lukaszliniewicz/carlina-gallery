@@ -28,7 +28,8 @@ type (
 )
 
 // EXIF writes the directories for the photo, the camera and the place after the
-// signature and the byte order of the given kind, such as "II*\x00".
+// signature and the byte order of the given kind, such as "II*\x00". Without fields
+// for the camera, there is no directory for it either.
 func EXIF(signature string, photo, camera, place []EXIFField) []byte {
 	var order interface {
 		binary.ByteOrder
@@ -96,7 +97,10 @@ func EXIF(signature string, photo, camera, place []EXIFField) []byte {
 	// once it is written.
 	links := []uint32{0, 0}
 	for range 2 {
-		fields := append(photo[:len(photo):len(photo)], EXIFField{0x8769, links[0]}, EXIFField{0x8825, links[1]})
+		fields := append(photo[:len(photo):len(photo)], EXIFField{0x8825, links[1]})
+		if camera != nil {
+			fields = append(fields, EXIFField{0x8769, links[0]})
+		}
 		slices.SortFunc(fields, func(a, b EXIFField) int { return int(a.Tag) - int(b.Tag) })
 		result = result[:8]
 		write(fields)

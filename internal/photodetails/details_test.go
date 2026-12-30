@@ -103,6 +103,7 @@ func TestReadFile(t *testing.T) {
 	}{
 		"TIFF, little end first": {exif, fromEXIF()},
 		"TIFF, big end first":    {testmedia.EXIF("MM\x00*", photo, camera, place), fromEXIF()},
+		"phone, one directory":   {testmedia.EXIF("II*\x00", append(photo[:len(photo):len(photo)], camera...), nil, place), fromEXIF()},
 		"with XMP": {testmedia.EXIF("II*\x00", append(photo[:len(photo):len(photo)],
 			testmedia.EXIFField{Tag: tagXMP, Value: testmedia.Undefined(edited)}), camera, place), withEdit},
 		"Olympus":                      {testmedia.EXIF("IIRO", photo, camera, place), fromEXIF()},
