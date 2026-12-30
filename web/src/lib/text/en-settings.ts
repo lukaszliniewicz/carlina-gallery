@@ -170,7 +170,7 @@ export const settingsTexts = {
     take: 'Read from the disk',
     changing: 'Changing over…',
     done: 'The gallery reads this folder from the disk now.',
-    problem: 'This did not work, and nothing has changed. Try again.',
+    problem: 'This could not be finished. Load the page again to see what has changed, and then try again.',
     problems: {
       not_the_same: 'This is another folder, or Nextcloud encrypts its files. Too many of them are missing or different.',
       nothing_to_compare: 'The gallery knows no photo in this folder yet, so it has nothing to compare. Try again when the first ones are here.',

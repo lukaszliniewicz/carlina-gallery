@@ -172,7 +172,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
     take: 'Czytaj z dysku',
     changing: 'Przełączanie…',
     done: 'Galeria czyta teraz ten folder z dysku.',
-    problem: 'To się nie udało i nic się nie zmieniło. Spróbuj ponownie.',
+    problem: 'Nie udało się tego dokończyć. Odśwież stronę, żeby zobaczyć, co się zmieniło, i dopiero wtedy spróbuj ponownie.',
     problems: {
       not_the_same: 'To inny folder albo Nextcloud szyfruje swoje pliki. Zbyt wielu brakuje lub są inne.',
       nothing_to_compare: 'Galeria nie zna jeszcze żadnego zdjęcia z tego folderu, więc nie ma czego porównać. Spróbuj ponownie, gdy pojawią się pierwsze.',

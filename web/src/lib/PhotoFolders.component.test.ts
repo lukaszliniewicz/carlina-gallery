@@ -436,7 +436,7 @@ describe('what the gallery may do in a folder', () => {
         'POST /api/v1/sources/local-roots/other/directories': { path: '/', directories: [] },
         'POST /api/v1/sources/local-roots/cloud/directories': ({ body }: { body: { path: string } }) =>
           ({ path: body.path, directories: body.path === '/' ? [{ name: 'Pictures', path: '/Pictures' }] : [] }),
-        [put]: status(409, { error: { code: 'not_the_same', message: '' } })
+        [put]: { looked_at: 100, same: 98, missing: 1, different: 1 }
       });
       const user = userEvent.setup();
       show('admin', true);
@@ -448,6 +448,8 @@ describe('what the gallery may do in a folder', () => {
       await user.click(await question.findByRole('button', { name: /Pictures/ }));
       await user.click(await question.findByRole('button', { name: 'Compare with “Pictures”' }));
       expect((await question.findByRole('alert')).textContent).toContain('This is another folder');
+
+      expect(question.getByRole('button', { name: /All folders/ })).toBeTruthy();
 
       server.on(put, { looked_at: 1000, same: 995, missing: 4, different: 1 });
       await user.click(question.getByRole('button', { name: 'Compare with “Pictures”' }));
