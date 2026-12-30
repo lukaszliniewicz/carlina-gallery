@@ -19,8 +19,8 @@
 
   let folder = $state.raw<Folder>();
   let failed = $state<'gone' | 'problem'>();
-  /** The chosen folder that this one belongs to, if the person can upload into it. */
-  let destination = $state.raw<Destination>();
+  /** Where this person can upload to. */
+  let places = $state.raw<Destination[]>([]);
   /** Whether there is anything above the folder of a source. */
   let several = $state(false);
 
@@ -36,14 +36,13 @@
   // They stay the same when the folder is loaded again.
   const source = $derived(folder && (folder.path[0]?.id ?? folder.id));
   const isSource = $derived(folder?.path.length === 0);
+  /** The chosen folder that this one belongs to, if the person can upload into it. */
+  const destination = $derived(places.find((place) => place.folder === source));
   $effect(() => {
-    if (!source) return;
-    const under = new AbortController();
-    if (session.config?.browser_upload_enabled) {
-      destinations(under.signal).then((found) => (destination = found.destinations.find(({ folder }) => folder === source)), () => {});
-    }
-    if (isSource) sourceFolders(under.signal).then((found) => (several = found.length > 1), () => {});
-    return () => under.abort();
+    if (source && session.config?.browser_upload_enabled) return keepTrying(destinations, (found) => (places = found.destinations), () => {});
+  });
+  $effect(() => {
+    if (isSource) return keepTrying(sourceFolders, (found) => (several = found.length > 1), () => {});
   });
 
   const within = $derived(`?inside=${id}`);

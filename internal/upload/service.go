@@ -425,6 +425,9 @@ func (repository *Repository) recordManagedInspection(ctx context.Context, prepa
 		return Status{}, fmt.Errorf("begin upload inspection record: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
+	if _, err := lockInspection(ctx, transaction, result.JobID, result.RevisionID); err != nil {
+		return Status{}, err
+	}
 	status, err := scanStatus(transaction.QueryRow(ctx, `
 		UPDATE carlina.upload_intents AS intent
 		SET state = CASE revision.state WHEN 'ready' THEN 'ready' WHEN 'failed' THEN 'failed' ELSE 'inspecting' END,

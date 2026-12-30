@@ -64,6 +64,7 @@ func TestChangesOfPhotos(t *testing.T) {
 		"look only":   {"changes", good, "[a b] ", "not_allowed", albums.ErrNotAllowed, 403},
 		"broken":      {"changes", good, "[a b] ", "photos_failed", errors.New("secret"), 500},
 		"summary":     {"summary", `{"photos":["a","b"]}`, "", `{"photos":0,"bytes":0,"tags":[],"albums":[]}`, nil, 200},
+		"within":      {"within", `{"photos":["a","b"],"selection":{"trashed":true}}`, "", `{"photos":["a"]}`, nil, 200},
 	} {
 		send := func(changes *stubPhotoChanges, csrf bool) *httptest.ResponseRecorder {
 			handler := New(Dependencies{

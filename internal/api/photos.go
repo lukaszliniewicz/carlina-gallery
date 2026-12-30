@@ -32,6 +32,7 @@ type PhotoLists interface {
 	Places(ctx context.Context, text string) ([]placenames.Place, error)
 	PlacesOfPhotos(ctx context.Context, userID string) ([]photolist.Town, error)
 	Summary(ctx context.Context, userID string, which photolist.Which) (photolist.Summary, error)
+	Within(ctx context.Context, userID string, which photolist.Which) ([]string, error)
 	Proposed(ctx context.Context, userID string) ([]photolist.Proposed, error)
 	Suggestions(ctx context.Context, userID, text, kind string, selection photolist.Selection) ([]photolist.Suggestion, error)
 	Labels(ctx context.Context, userID, selection string) ([]photolist.Label, error)
@@ -111,6 +112,11 @@ func registerPhotoRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("POST /api/v1/photos/summary", askAboutPhotos(dependencies,
 		func(request *http.Request, session identity.Session, which photolist.Which) (any, error) {
 			return lists.Summary(request.Context(), session.User.ID, which)
+		}))
+	mux.HandleFunc("POST /api/v1/photos/within", askAboutPhotos(dependencies,
+		func(request *http.Request, session identity.Session, which photolist.Which) (any, error) {
+			photos, err := lists.Within(request.Context(), session.User.ID, which)
+			return map[string]any{"photos": photos}, err
 		}))
 	registerPhotoArchiveRoutes(mux, dependencies)
 	mux.HandleFunc("POST /api/v1/photos/changes", changePhotos(dependencies))

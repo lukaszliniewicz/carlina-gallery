@@ -81,6 +81,12 @@ func (lists *stubPhotoLists) Summary(_ context.Context, userID string, which pho
 	return photolist.Summary{Tags: []photolist.Given{}, Albums: []photolist.Given{}}, lists.err
 }
 
+func (lists *stubPhotoLists) Within(_ context.Context, userID string, which photolist.Which) ([]string, error) {
+	lists.calls++
+	lists.userID, lists.which = userID, which
+	return which.Photos[:1], lists.err
+}
+
 func (lists *stubPhotoLists) Suggestions(_ context.Context, userID, _, _ string, _ photolist.Selection) ([]photolist.Suggestion, error) {
 	lists.calls++
 	lists.userID = userID

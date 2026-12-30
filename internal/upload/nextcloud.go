@@ -468,7 +468,7 @@ func (repository *Repository) recordReconciliation(ctx context.Context, session 
 		return Status{}, fmt.Errorf("begin the record of an upload: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
-	// Whoever ends the import or the inspection waits, and then finds the upload.
+	// Whoever ends the import waits, and then finds the upload.
 	var imported, assetID, revisionID, jobID string
 	err = transaction.QueryRow(ctx, `
 		SELECT state, asset_id::text, COALESCE(revision_id::text, ''), COALESCE(inspection_job_id::text, '')
@@ -483,10 +483,9 @@ func (repository *Repository) recordReconciliation(ctx context.Context, session 
 	state, failure := StateReconciling, ""
 	switch imported {
 	case "cached":
-		var inspected string
-		if err := transaction.QueryRow(ctx, `
-			SELECT state FROM carlina.asset_revisions WHERE revision_id = $1::uuid FOR SHARE`, revisionID).Scan(&inspected); err != nil {
-			return Status{}, fmt.Errorf("read the photo of an upload: %w", err)
+		inspected, err := lockInspection(ctx, transaction, jobID, revisionID)
+		if err != nil {
+			return Status{}, err
 		}
 		switch inspected {
 		case "ready":

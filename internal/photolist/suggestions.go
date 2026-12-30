@@ -102,6 +102,12 @@ type candidate struct {
 	photos int
 }
 
+// unusedToo says whether it is worth saying without any photo: whoever looks for a
+// tag to give wants to know that it is there, also before its first photo.
+func (thing thing) unusedToo(text, wanted string) bool {
+	return thing.ready && wanted == "tag" && text != ""
+}
+
 // Suggestions returns the best things for a text that somebody has typed, or the
 // most frequent ones without a text. wanted limits them to one kind.
 func (repository *Repository) Suggestions(ctx context.Context, userID, text, wanted string, selection Selection) ([]Suggestion, error) {
@@ -151,8 +157,7 @@ func (repository *Repository) Suggestions(ctx context.Context, userID, text, wan
 					return fmt.Errorf("count the photos of a suggestion: %w", err)
 				}
 			}
-			// Whoever gives a tag wants to know that it is there, also before its first photo.
-			if one.photos > 0 || one.ready && wanted == "tag" && text != "" {
+			if one.photos > 0 || one.unusedToo(text, wanted) {
 				best = append(best, one)
 			}
 		}
@@ -229,7 +234,7 @@ func (search *search) candidates(ctx context.Context, text, wanted string) ([]ca
 		if text == "" && one.often >= len(sample) {
 			return true // what all photos have in common helps nobody
 		}
-		return one.often == 0 && !one.smart && (text == "" || len(sample) < sampleSize)
+		return one.often == 0 && !one.smart && (text == "" || len(sample) < sampleSize) && !one.unusedToo(text, wanted)
 	})
 	slices.SortStableFunc(found, func(a, b candidate) int { return cmp.Compare(b.often, a.often) })
 	if text == "" {

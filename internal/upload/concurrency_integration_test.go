@@ -14,8 +14,12 @@ import (
 	"sync"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 func TestManyUploadsAtOncePostgreSQL(t *testing.T) {
@@ -109,6 +113,67 @@ func TestAnUploadIsLinkedWithItsPhotoLaterPostgreSQL(t *testing.T) {
 		if err != nil || after.AssetID != want || want != "" && (after.State != before.State || after.RevisionID != before.RevisionID || after.JobID != before.JobID || after.Bytes != before.Bytes) {
 			t.Errorf("after %s the upload is %+v, %v", age, after, err)
 		}
+	}
+}
+
+// The inspection of a photo can end just when its upload is linked with it.
+func TestAnUploadKnowsHowTheInspectionHasEndedPostgreSQL(t *testing.T) {
+	for name, link := range map[string]func(inspectionLeaseFixture, catalog.IngestResult) error{
+		"at once": func(f inspectionLeaseFixture, result catalog.IngestResult) error {
+			_, err := f.uploads.recordManagedInspection(f.ctx, preparedIntent{UploadID: f.upload.UploadID}, f.actor, "linked", result)
+			return err
+		},
+		"later": func(f inspectionLeaseFixture, _ catalog.IngestResult) error {
+			_, err := f.uploads.Expire(f.ctx)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newInspectionLeaseFixture(t)
+			result := catalog.IngestResult{JobID: f.upload.JobID, AssetID: f.upload.AssetID, RevisionID: f.upload.RevisionID, Bytes: f.upload.Bytes, MediaType: "image/png"}
+			if err := f.pool.QueryRow(f.ctx, `SELECT library_id::text, sha256 FROM carlina.upload_intents WHERE upload_id = $1::uuid`, f.upload.UploadID).Scan(&result.LibraryID, &result.SHA256); err != nil {
+				t.Fatal(err)
+			}
+			testsupport.Exec(t, f.pool, `
+				UPDATE carlina.upload_intents SET state = 'receiving', asset_id = NULL, revision_id = NULL, job_id = NULL, byte_length = NULL, sha256 = NULL,
+					detected_media_type = NULL, updated_at = clock_timestamp() - interval '25 hours' WHERE upload_id = $1::uuid`, f.upload.UploadID)
+			testsupport.Exec(t, f.pool, `UPDATE carlina.jobs SET failure_count = max_attempts - 1 WHERE job_id = $1::uuid`, f.claimed.ID)
+
+			holder, err := f.pool.Begin(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(f.ctx) //nolint:errcheck
+			if _, err := holder.Exec(f.ctx, `SELECT FROM carlina.upload_intents WHERE upload_id = $1::uuid FOR UPDATE`, f.upload.UploadID); err != nil {
+				t.Fatal(err)
+			}
+			waiting := func(want int) bool {
+				var found int
+				if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&found); err != nil {
+					t.Fatal(err)
+				}
+				return found >= want
+			}
+			linked, inspected := make(chan error, 1), make(chan error, 1)
+			go func() { linked <- link(f, result) }()
+			for !waiting(1) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			go func() {
+				_, err := f.catalog.FailInspection(f.ctx, f.claimed.CurrentLease(), media.InspectionVersion, jobs.Failure{Code: "test.broken", Message: "a broken file"})
+				inspected <- err
+			}()
+			for len(inspected) == 0 && !waiting(2) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if err := errors.Join(holder.Rollback(f.ctx), <-linked, <-inspected); err != nil {
+				t.Fatal(err)
+			}
+			after, err := f.uploads.Get(f.ctx, f.actor, f.upload.UploadID)
+			if err != nil || after.State != StateFailed || after.AssetID != f.upload.AssetID {
+				t.Errorf("the upload is %+v, %v", after, err)
+			}
+		})
 	}
 }
 

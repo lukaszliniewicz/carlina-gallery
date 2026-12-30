@@ -74,6 +74,34 @@ describe('chosen photos', () => {
     expect(chosen.which()).toEqual({ selection: { all: [{ album: 'a' }, { not: { photos: [ids('2024-08')[0]] } }] }, expected: 8 });
   });
 
+  it('stay chosen after a change as far as they still belong to the page, loaded or not', async () => {
+    const [here, gone] = [photos['2024-09'][0], photos['2024-07'][0]];
+    chosen.mark([here, gone], true);
+    server.on('POST /api/v1/photos/within', status(500));
+    await chosen.settle();
+    expect(chosen.count).toBe(2);
+    server.on('POST /api/v1/photos/within', { photos: [here.id] });
+    await chosen.settle();
+    expect(chosen.which()).toEqual({ photos: [here.id] });
+    expect(list.present).toEqual([]);
+
+    let answer = (_: object) => {};
+    server.on('POST /api/v1/photos/within', () => new Promise((resolve) => (answer = resolve)));
+    const late = chosen.settle();
+    chosen.mark([photos['2024-08'][0]], true);
+    answer({ photos: [] });
+    await late;
+    expect(chosen.which()).toEqual({ photos: [ids('2024-08')[0]] });
+
+    chosen.all();
+    server.on('POST /api/v1/photos/summary', { photos: 9, bytes: 1, tags: [], albums: [] });
+    await chosen.settle();
+    expect(chosen.count).toBe(9);
+    server.on('POST /api/v1/photos/summary', { photos: 8, bytes: 1, tags: [], albums: [] });
+    await chosen.settle();
+    expect(chosen.count).toBe(0);
+  });
+
   it('are none again after the last one is taken out', () => {
     chosen.all();
     for (const month of months) chosen.mark(photos[month], false);

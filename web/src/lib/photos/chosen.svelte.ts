@@ -1,6 +1,6 @@
 import { SvelteSet } from 'svelte/reactivity';
 import type { Photo } from './api';
-import { summaryOf, type Which } from './changes';
+import { summaryOf, within, type Which } from './changes';
 import type { PhotoList } from './list.svelte';
 
 /** The photos of a list that somebody has chosen to do something with them. */
@@ -69,14 +69,19 @@ export class Chosen {
     if (!selection || !this.count) return;
     const { turn } = this;
     const which = this.which();
-    const [here, before] = 'photos' in which ? [{ all: [selection, { photos: which.photos }] }, which.photos.length] : [which.selection, which.expected];
-    const photos = await summaryOf({ selection: here }).then((found) => found.photos, () => before);
-    if (turn !== this.turn || photos === before) return;
-    if (this.everything) return this.clear();
-    await this.list.refresh(this.list.monthsWith((id) => this.marked.has(id)));
-    if (turn !== this.turn) return;
-    for (const id of [...this.marked]) if (!this.list.known(id)) this.marked.delete(id);
-    if (!this.marked.size) this.clear();
+    // Without an answer, they stay chosen.
+    if ('photos' in which) {
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Nothing on the page looks at it.
+      const here = new Set(await within(which.photos, selection).catch(() => which.photos));
+      const gone = which.photos.filter((id) => !here.has(id));
+      if (!gone.length) return;
+      if (!this.everything) for (const id of gone) this.marked.delete(id);
+      else if (turn === this.turn) this.clear();
+      if (!this.count) this.clear();
+    } else {
+      const { photos } = await summaryOf({ selection: which.selection }).catch(() => ({ photos: which.expected }));
+      if (turn === this.turn && photos !== which.expected) this.clear();
+    }
   }
 
   /** The chosen photos, as the server takes them. */

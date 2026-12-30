@@ -105,11 +105,8 @@ describe('chosen photos', () => {
 
   it('are not chosen any more when they do not belong to the page', async () => {
     const { chosen, user } = await show({ selection: { tag: 'c' } });
-    server.on('POST /api/v1/photos/summary', ({ body }: RecordedRequest) => {
-      const { selection, expected } = body as { selection?: object; expected?: number };
-      if (selection && expected !== undefined && expected !== 1) return status(409, { error: { code: 'other_number', message: '' } });
-      return { photos: selection ? 1 : 2, bytes: 1, tags: [{ id: 'c', name: 'Café', photos: 2 }], albums: [] };
-    });
+    server.on('POST /api/v1/photos/summary', { photos: 2, bytes: 1, tags: [{ id: 'c', name: 'Café', photos: 2 }], albums: [] });
+    server.on('POST /api/v1/photos/within', { photos: [photos[1].id] });
     server.on('GET /api/v1/photos/suggestions', { suggestions: [] });
     chosen.mark(photos.slice(0, 2), true);
     await user.click(await screen.findByRole('button', { name: 'Add or remove tags' }));
@@ -119,9 +116,7 @@ describe('chosen photos', () => {
     server.on('GET /api/v1/photos/months', { months: [summary('2024-07', photos.slice(1))], undated: { photos: 0, width: 0 } });
     await user.click(screen.getByRole('button', { name: 'Save', hidden: true }));
     await waitFor(() => expect(chosen.which()).toEqual({ photos: [photos[1].id] }));
-    expect(server.calls('POST /api/v1/photos/summary').at(-1)!.body).toEqual({
-      selection: { all: [{ tag: 'c' }, { photos: photos.slice(0, 2).map(({ id }) => id) }] }
-    });
+    expect(server.calls('POST /api/v1/photos/within').at(-1)!.body).toEqual({ selection: { tag: 'c' }, photos: photos.slice(0, 2).map(({ id }) => id) });
   });
 
   it('do not close the next dialog when a change ends whose dialog is closed already', async () => {
