@@ -173,16 +173,13 @@ func (repository *Repository) createNextcloud(ctx context.Context, session ident
 		// of polling a state that cannot advance on its own.
 		return status, mapSourceError(err)
 	}
-	status, err = repository.recordReconciliation(ctx, session, normalized, prepared.UploadID, prepared.LibraryID, reconciled)
-	if err != nil {
+	if err := repository.recordReconciliation(ctx, session, normalized, prepared.UploadID, prepared.LibraryID, reconciled); err != nil {
 		return Status{}, err
 	}
-	if err := repository.spool.Remove(context.Background(), prepared.SpoolToken); err != nil {
-		// The durable remote/source facts are authoritative. A leftover exact
-		// spool is bounded cleanup work, not grounds to replay publication.
-		return status, nil
-	}
-	return status, nil
+	// The durable remote/source facts are authoritative. A leftover exact spool is
+	// bounded cleanup work, not grounds to replay publication.
+	_ = repository.spool.Remove(context.Background(), prepared.SpoolToken)
+	return repository.Get(ctx, session, prepared.UploadID)
 }
 
 // normalizeSourceRequest checks a request to put a file into a folder of a source.
@@ -458,14 +455,15 @@ func (repository *Repository) recordNextcloudVerified(ctx context.Context, sessi
 // the upload before, so the import counts as it is now: it can be over already.
 //
 // Nobody has to have the right to upload here. The file is in its folder and was recorded
-// for somebody who had it, and this only says what has become of it.
+// for somebody who had it, and this only writes down what has become of it. The answer
+// for the browser comes from Get, which looks whether they are still in the library.
 func (repository *Repository) recordReconciliation(ctx context.Context, session identity.Session,
 	request CreateRequest, uploadID, libraryID string, result source.UploadReconcileResult,
-) (Status, error) {
+) error {
 	materialization := result.Materialization
 	transaction, err := repository.pool.Begin(ctx)
 	if err != nil {
-		return Status{}, fmt.Errorf("begin the record of an upload: %w", err)
+		return fmt.Errorf("begin the record of an upload: %w", err)
 	}
 	defer transaction.Rollback(ctx) //nolint:errcheck
 	// Whoever ends the import waits, and then finds the upload.
@@ -475,17 +473,17 @@ func (repository *Repository) recordReconciliation(ctx context.Context, session 
 		FROM carlina.source_materializations WHERE materialization_id = $1::uuid FOR SHARE`, materialization.ID).Scan(
 		&imported, &assetID, &revisionID, &jobID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Status{}, ErrConflict
+		return ErrConflict
 	}
 	if err != nil {
-		return Status{}, fmt.Errorf("read the import of an upload: %w", err)
+		return fmt.Errorf("read the import of an upload: %w", err)
 	}
 	state, failure := StateReconciling, ""
 	switch imported {
 	case "cached":
 		inspected, err := lockInspection(ctx, transaction, jobID, revisionID)
 		if err != nil {
-			return Status{}, err
+			return err
 		}
 		switch inspected {
 		case "ready":
@@ -501,7 +499,7 @@ func (repository *Repository) recordReconciliation(ctx context.Context, session 
 	default:
 		assetID, revisionID, jobID = "", "", ""
 	}
-	status, err := scanStatus(transaction.QueryRow(ctx, `
+	linked, err := transaction.Exec(ctx, `
 		UPDATE carlina.upload_intents
 		SET source_object_id = $2::uuid, materialization_id = $3::uuid, state = $4,
 			asset_id = NULLIF($5, '')::uuid, revision_id = NULLIF($6, '')::uuid,
@@ -512,26 +510,23 @@ func (repository *Repository) recordReconciliation(ctx context.Context, session 
 		  AND remote_outcome = 'verified'
 		  AND state IN ('reconciling', 'inspecting')
 		  AND (source_object_id IS NULL OR source_object_id = $2::uuid)
-		  AND (materialization_id IS NULL OR materialization_id = $3::uuid)
-		RETURNING upload_id::text, state, COALESCE(job_id::text, ''), COALESCE(asset_id::text, ''),
-			COALESCE(revision_id::text, ''), COALESCE(byte_length, 0),
-			COALESCE(detected_media_type, ''), filename, created_at, updated_at`,
+		  AND (materialization_id IS NULL OR materialization_id = $3::uuid)`,
 		uploadID, result.SourceObjectID, materialization.ID, state, assetID, revisionID, jobID,
-		failure, session.User.ID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Status{}, ErrConflict
-	}
+		failure, session.User.ID)
 	if err != nil {
-		return Status{}, fmt.Errorf("record the file of an upload: %w", err)
+		return fmt.Errorf("record the file of an upload: %w", err)
+	}
+	if linked.RowsAffected() == 0 {
+		return ErrConflict
 	}
 	if err := insertAudit(ctx, transaction, session, libraryID, "upload.source_reconciled", uploadID,
 		request.RequestID, map[string]any{"materialization_id": materialization.ID}); err != nil {
-		return Status{}, err
+		return err
 	}
 	if err := transaction.Commit(ctx); err != nil {
-		return Status{}, fmt.Errorf("commit the file of an upload: %w", err)
+		return fmt.Errorf("commit the file of an upload: %w", err)
 	}
-	return status, nil
+	return nil
 }
 
 func (repository *Repository) handleNextcloudPublishError(ctx context.Context, session identity.Session,

@@ -87,7 +87,10 @@ func (repository *Repository) createInFolder(ctx context.Context, session identi
 	if err != nil {
 		return Status{}, mapSourceError(err)
 	}
-	return repository.recordReconciliation(ctx, session, request, upload.id, target.LibraryID, recorded)
+	if err := repository.recordReconciliation(ctx, session, request, upload.id, target.LibraryID, recorded); err != nil {
+		return Status{}, err
+	}
+	return repository.Get(ctx, session, upload.id)
 }
 
 // beginFolderUpload gives each request a part of its own. That of an earlier one is
@@ -110,11 +113,16 @@ func (repository *Repository) beginFolderUpload(ctx context.Context, session ide
 				return folderUpload{}, mapSourceError(err)
 			}
 		}
-		err = repository.pool.QueryRow(ctx, `
-			UPDATE carlina.upload_intents SET spool_token = $2
-			WHERE upload_id = $1::uuid AND spool_token IS NOT DISTINCT FROM NULLIF($3, '')
-			RETURNING COALESCE(remote_outcome, ''), COALESCE(remote_etag, ''), COALESCE(sha256, ''), materialization_id IS NOT NULL`,
-			upload.id, upload.part, upload.earlier).Scan(&upload.outcome, &upload.etag, &upload.sha256, &upload.imported)
+		err = pgx.BeginFunc(ctx, repository.pool, func(tx pgx.Tx) error {
+			if err := repository.mayPutThere(ctx, tx, session, target); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `
+				UPDATE carlina.upload_intents SET spool_token = $2
+				WHERE upload_id = $1::uuid AND spool_token IS NOT DISTINCT FROM NULLIF($3, '')
+				RETURNING COALESCE(remote_outcome, ''), COALESCE(remote_etag, ''), COALESCE(sha256, ''), materialization_id IS NOT NULL`,
+				upload.id, upload.part, upload.earlier).Scan(&upload.outcome, &upload.etag, &upload.sha256, &upload.imported)
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // One more request has come in between, and has a part as well.
 		}
@@ -123,6 +131,27 @@ func (repository *Repository) beginFolderUpload(ctx context.Context, session ide
 		}
 		return upload, nil
 	}
+}
+
+// mayPutThere checks the session, the library and the folder of an upload, and holds them
+// until the end of the transaction.
+func (repository *Repository) mayPutThere(ctx context.Context, tx pgx.Tx, session identity.Session, target source.UploadTarget) error {
+	if err := repository.requireCurrentSession(ctx, tx, session, true); err != nil {
+		return err
+	}
+	if _, err := requireWriteMembership(ctx, tx, session.User.ID, target.LibraryID); err != nil {
+		return err
+	}
+	var mayChange bool
+	if err := tx.QueryRow(ctx, `
+		SELECT source.may_change AND `+source.ReadableSourceSQL+` FROM carlina.source_bindings AS source
+		WHERE source.source_binding_id = $1::uuid FOR SHARE OF source`, target.SourceBindingID).Scan(&mayChange); err != nil {
+		return fmt.Errorf("check the folder of an upload: %w", err)
+	}
+	if !mayChange {
+		return ErrForbidden
+	}
+	return nil
 }
 
 // prepareFolderUpload stores an upload, or finds the one that the browser goes on with.
@@ -243,21 +272,8 @@ func (repository *Repository) recordWritten(ctx context.Context, session identit
 	length int64, digest string,
 ) error {
 	return pgx.BeginFunc(ctx, repository.pool, func(tx pgx.Tx) error {
-		if err := repository.requireCurrentSession(ctx, tx, session, true); err != nil {
+		if err := repository.mayPutThere(ctx, tx, session, upload.target); err != nil {
 			return err
-		}
-		if _, err := requireWriteMembership(ctx, tx, session.User.ID, upload.target.LibraryID); err != nil {
-			return err
-		}
-		var mayChange bool
-		if err := tx.QueryRow(ctx, `
-			SELECT source.may_change AND `+source.ReadableSourceSQL+` FROM carlina.source_bindings AS source
-			WHERE source.source_binding_id = $1::uuid FOR SHARE OF source`,
-			upload.target.SourceBindingID).Scan(&mayChange); err != nil {
-			return fmt.Errorf("check the folder of an upload: %w", err)
-		}
-		if !mayChange {
-			return ErrForbidden
 		}
 		stored, err := tx.Exec(ctx, `
 			UPDATE carlina.upload_intents
