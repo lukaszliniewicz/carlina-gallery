@@ -29,8 +29,7 @@ type RendererOptions struct {
 	FaceModel       string
 	SFaceModel      string
 	BuffaloLModel   string
-	// CameraPictureCommand is scripts/libraw-capabilities.cpp. Without it, all RAW photos
-	// are developed.
+	// CameraPictureCommand is CameraPictureProgram if it is empty.
 	CameraPictureCommand string
 }
 
@@ -101,6 +100,9 @@ func newRenderer(options RendererOptions, runner commandRunner) (*Renderer, erro
 	options.VIPSCommand = strings.TrimSpace(options.VIPSCommand)
 	if options.VIPSCommand == "" {
 		options.VIPSCommand = "vips"
+	}
+	if options.CameraPictureCommand == "" {
+		options.CameraPictureCommand = CameraPictureProgram
 	}
 	if options.MaximumSourceBytes == 0 {
 		options.MaximumSourceBytes = defaultInspectionMaximumBytes

@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
+#include <memory>
 #include <new>
 #include <string>
 #include <sys/stat.h>
@@ -436,26 +437,29 @@ Bytes orientation_block(int orientation) {
           0, 0, 0, 0, 0, 0};
 }
 
-// Cameras that are set to Adobe RGB say so in the RAW file and not in the JPEG.
+// Cameras that are set to Adobe RGB say so in the RAW file and not in the JPEG. All values
+// here are fixed, so this fails only if there is too little memory.
 Bytes adobe_rgb_block() {
   const cmsCIExyY white{0.3127, 0.3290, 1.0};
   const cmsCIExyYTRIPLE primaries{{0.64, 0.33, 1.0}, {0.21, 0.71, 1.0}, {0.15, 0.06, 1.0}};
-  cmsToneCurve *const gamma = cmsBuildGamma(nullptr, 563.0 / 256.0);
-  cmsToneCurve *const curves[3] = {gamma, gamma, gamma};
-  const cmsHPROFILE profile = cmsCreateRGBProfile(&white, &primaries, curves);
+  const std::unique_ptr<cmsToneCurve, void (*)(cmsToneCurve *)> gamma(
+      cmsBuildGamma(nullptr, 563.0 / 256.0), cmsFreeToneCurve);
+  if (!gamma) {
+    throw std::bad_alloc();
+  }
+  cmsToneCurve *const curves[3] = {gamma.get(), gamma.get(), gamma.get()};
+  const std::unique_ptr<void, cmsBool (*)(cmsHPROFILE)> profile(
+      cmsCreateRGBProfile(&white, &primaries, curves), cmsCloseProfile);
   cmsUInt32Number size = 0;
+  if (!profile || !cmsSaveProfileToMem(profile.get(), nullptr, &size)) {
+    throw std::bad_alloc();
+  }
   Bytes block{'I', 'C', 'C', '_', 'P', 'R', 'O', 'F', 'I', 'L', 'E', 0, 1, 1};
   const std::size_t name = block.size();
-  if (profile != nullptr && cmsSaveProfileToMem(profile, nullptr, &size)) {
-    block.resize(name + size);
-    if (!cmsSaveProfileToMem(profile, block.data() + name, &size)) {
-      block.clear();
-    }
+  block.resize(name + size);
+  if (!cmsSaveProfileToMem(profile.get(), block.data() + name, &size)) {
+    throw std::bad_alloc();
   }
-  if (profile != nullptr) {
-    cmsCloseProfile(profile);
-  }
-  cmsFreeToneCurve(gamma);
   return block;
 }
 

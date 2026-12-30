@@ -99,6 +99,13 @@ func TestCameraPicturesWithLibvips(t *testing.T) {
 			}
 			previews("previews made again", original)
 
+			original.Reader = bytes.NewReader(test.contents)
+			samples, err := NewSampleMaker(NewConverter(0)).Make(t.Context(), original, PreviewJPEG)
+			if err != nil {
+				t.Fatalf("%v: %s", err, Cause(err))
+			}
+			looks("comparison of the qualities", bytes.NewReader(samples.Pictures[QualityBalanced]))
+
 			plan, err := DeepZoomPlanForDimensions(test.width, test.height)
 			if err != nil {
 				t.Fatal(err)

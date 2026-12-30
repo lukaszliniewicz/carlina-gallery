@@ -20,7 +20,9 @@ type cameraRunner struct {
 	fails error
 	// broken is a part of the name of a file that cannot be decoded, for the reason why.
 	broken, why string
-	decoded     []string
+	// header is what goes wrong while the size of the JPEG is read.
+	header  string
+	decoded []string
 }
 
 func (runner *cameraRunner) Run(_ context.Context, command string, args ...string) ([]byte, error) {
@@ -31,6 +33,8 @@ func (runner *cameraRunner) Run(_ context.Context, command string, args ...strin
 		return rawCaptureTestJSON("present", "2026:08:04 12:34:56", "absent", "", "absent", ""), nil
 	case args[0] == "--inspection-json-v1" && args[1] == "raw":
 		return inspectionHeaderJSON(map[string]string{"width": "2844", "height": "4284", "bands": "3", "interpretation": "rgb16"}), nil
+	case args[0] == "--inspection-json-v1" && runner.header != "":
+		return []byte(runner.header), errors.New("exit status 1")
 	case args[0] == "--inspection-json-v1":
 		return inspectionHeaderJSON(map[string]string{"width": "4256", "height": "2832", "bands": "3", "interpretation": "srgb", "orientation": "8"}), nil
 	}
@@ -58,6 +62,10 @@ func TestRawPhotosAreReadFromTheJPEGOfTheCamera(t *testing.T) {
 			2844, 4284, []string{"source.nef"}, []int64{developed}, ""},
 		"damaged JPEG": {cameraRunner{says: "2832 4256\n", broken: "camera.jpg", why: "premature end of JPEG image"},
 			2844, 4284, []string{"camera.jpg", "source.nef"}, []int64{camera, developed}, ""},
+		"JPEG without a size": {cameraRunner{says: "2832 4256\n", header: "not a JPEG file"},
+			2844, 4284, []string{"source.nef"}, []int64{developed}, ""},
+		"no memory for its size": {cameraRunner{says: "2832 4256\n", header: "out of memory"},
+			0, 0, nil, nil, CodeToolResources},
 		"no memory for the JPEG": {cameraRunner{says: "2832 4256\n", broken: "camera.jpg", why: "out of memory"},
 			0, 0, []string{"camera.jpg"}, []int64{camera}, CodeToolResources},
 		"no memory to look for one": {cameraRunner{says: "libraw capture error: out of memory\n", fails: errors.New("exit status 1")},

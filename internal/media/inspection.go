@@ -369,6 +369,9 @@ func (inspector *VIPSInspector) fromCamera(ctx context.Context, photo photoFile)
 	if ctx.Err() != nil {
 		return photoFile{}, pictureSize{}, ctx.Err()
 	}
+	if code, _, _ := ClassifyInspectionError(err); IsOutage(code) {
+		return photoFile{}, pictureSize{}, err
+	}
 	return photoFile{}, pictureSize{}, nil
 }
 

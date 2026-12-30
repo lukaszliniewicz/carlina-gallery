@@ -285,7 +285,7 @@ func (renderer *Renderer) prepare(ctx context.Context, source Original) (directo
 // fromCamera returns the JPEG of the camera in place of a RAW file if the photo was
 // inspected with it.
 func (renderer *Renderer) fromCamera(ctx context.Context, photo photoFile, source Original) (photoFile, error) {
-	if !photo.raw || !source.CameraPicture || renderer.options.CameraPictureCommand == "" {
+	if !photo.raw || !source.CameraPicture {
 		return photo, nil
 	}
 	path, size, output, err := cameraPicture(ctx, renderer.runner, renderer.options.CameraPictureCommand,

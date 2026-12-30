@@ -8,6 +8,9 @@ import (
 	"strconv"
 )
 
+// CameraPictureProgram is the name of scripts/libraw-capabilities.cpp in the image.
+const CameraPictureProgram = "carlina-libraw-capabilities"
+
 // photoFile is the file that a photo is read from, in the private folder of a job. raw
 // says that its picture has to be developed first.
 type photoFile struct {

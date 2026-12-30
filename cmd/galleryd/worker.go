@@ -163,7 +163,7 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	tools := media.Tools{Pictures: media.PicturesProgram, Faces: "carlina-faces", FaceModel: models + "yunet.onnx", SFaceModel: models + "sface.onnx"}
 	flags.StringVar(&tools.VIPS, "vips-command", "vips", "name or path of libvips")
 	flags.StringVar(&tools.VIPSHeader, "vipsheader-command", "carlina-vipsheader-fields", "name or path of the helper that describes images")
-	flags.StringVar(&tools.LibRaw, "libraw-capabilities-command", "carlina-libraw-capabilities", "name or path of the helper that describes RAW photos")
+	flags.StringVar(&tools.LibRaw, "libraw-capabilities-command", media.CameraPictureProgram, "name or path of the helper that describes RAW photos")
 	flags.StringVar(&tools.ICCProfile, "icc-profile", "", "path of an sRGB profile; without it, the profile of the system is used")
 	watch := flags.Bool("watch", false, "continue polling for newly queued work")
 	pollInterval := flags.Duration("poll-interval", 2*time.Second, "idle poll interval in watch mode")
