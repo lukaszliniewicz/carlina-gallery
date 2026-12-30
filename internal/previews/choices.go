@@ -31,7 +31,10 @@ type Choice struct {
 	// in addition to those that are there.
 	Bytes     int64 `json:"bytes"`
 	MoreBytes int64 `json:"more_bytes"`
-	Seconds   int64 `json:"seconds"`
+	// AgainBytes is what it takes to make all previews again. The large ones that somebody
+	// has opened are then made again as well, also without LargeInAdvance.
+	AgainBytes int64 `json:"again_bytes"`
+	Seconds    int64 `json:"seconds"`
 	// OpensMS is how long somebody waits for a large preview, and FirstOpensMS the same
 	// for one that has to be made first.
 	OpensMS      int `json:"opens_ms"`
@@ -118,9 +121,10 @@ func (choice Choice) makingSeconds() (seconds float64) {
 func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFaces bool) (Choices, error) {
 	var found Choices
 	var slower float64
+	var there map[media.PreviewSize]int
 	scale, stored := map[media.PreviewSize]float64{}, map[media.PreviewSize]float64{}
 	err := pgx.BeginTxFunc(ctx, repository.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) (err error) {
-		if found.Ready, err = readScale(ctx, transaction, scale, stored); err != nil {
+		if there, err = readScale(ctx, transaction, scale, stored); err != nil {
 			return err
 		}
 		if slower, err = readSpeed(ctx, transaction, searchFaces); err != nil {
@@ -132,6 +136,7 @@ func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFac
 	if err != nil {
 		return Choices{}, fmt.Errorf("what the choices for previews mean: %w", err)
 	}
+	found.Ready = there[media.PreviewMedium]
 	found.Measured = found.Ready >= enoughPhotos
 	for _, format := range media.PreviewFormats {
 		for _, quality := range media.Qualities {
@@ -153,6 +158,10 @@ func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFac
 				}
 				choice.Bytes = int64(float64(found.Photos) * each)
 				choice.MoreBytes = max(0, choice.Bytes-int64(replaced))
+				choice.AgainBytes = choice.Bytes
+				if !inAdvance {
+					choice.AgainBytes += int64(float64(there[media.PreviewLarge]) * bytes(media.PreviewLarge))
+				}
 				unread, ready := float64(max(found.Photos-found.Ready, 0)), float64(found.Ready)
 				choice.Seconds = int64(math.Ceil(slower * (unread*(newSeconds+choice.makingSeconds())/gain(float64(atOnce), searchFaces) +
 					ready*(againSeconds+choice.makingSeconds())/gain(float64(atOnce), false))))
@@ -193,17 +202,18 @@ func blend(photos int, times, otherwise float64) float64 {
 }
 
 // readScale compares the files of the previews with the table, for each size. stored gets
-// what they take.
-func readScale(ctx context.Context, transaction pgx.Tx, scale, stored map[media.PreviewSize]float64) (ready int, err error) {
+// what they take, and photos how many there are.
+func readScale(ctx context.Context, transaction pgx.Tx, scale, stored map[media.PreviewSize]float64) (photos map[media.PreviewSize]int, err error) {
 	rows, err := transaction.Query(ctx, `
 		SELECT preview.size, preview.format, preview.quality, count(*), sum(preview.byte_length)::float8
 		FROM carlina.previews AS preview
 		JOIN carlina.assets AS asset ON asset.asset_id = preview.asset_id AND asset.current_revision_id = preview.revision_id
 		WHERE asset.state = 'active' GROUP BY 1, 2, 3`)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	photos, usual := map[media.PreviewSize]int{}, map[media.PreviewSize]float64{}
+	photos = map[media.PreviewSize]int{}
+	usual := map[media.PreviewSize]float64{}
 	var size media.PreviewSize
 	var encoding media.PreviewEncoding
 	var count int
@@ -214,7 +224,7 @@ func readScale(ctx context.Context, transaction pgx.Tx, scale, stored map[media.
 		usual[size] += float64(count) * usualBytes[encoding][size]
 		return nil
 	}); err != nil {
-		return 0, err
+		return nil, err
 	}
 	otherwise := 1.0
 	for _, size := range []media.PreviewSize{media.PreviewSmall, media.PreviewMedium, media.PreviewLarge} {
@@ -224,7 +234,7 @@ func readScale(ctx context.Context, transaction pgx.Tx, scale, stored map[media.
 		}
 		scale[size] = otherwise
 	}
-	return photos[media.PreviewMedium], nil
+	return photos, nil
 }
 
 // readSpeed says how many times as long as in the table the last photos took that were

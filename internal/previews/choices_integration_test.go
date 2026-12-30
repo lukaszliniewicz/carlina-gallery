@@ -88,6 +88,10 @@ func TestWhatTheChoicesMeanForAGallery(t *testing.T) {
 		}
 		about("the space that is still needed", same.MoreBytes, float64(same.Bytes)-there)
 	}
+	// Those that are there are made again in any case.
+	two, three := choice(media.PreviewJPEG, media.QualityBalanced, false), choice(media.PreviewJPEG, media.QualityBalanced, true)
+	about("the space for making all again", two.AgainBytes, float64(two.Bytes)+float64(three.Bytes-two.Bytes)/float64(choices.Photos))
+	about("the same with large ones in advance", three.AgainBytes, float64(three.Bytes))
 	if smaller := choice(media.PreviewJXL, media.QualityCompact, false); smaller.MoreBytes != 0 {
 		t.Errorf("smaller previews need %d more bytes", smaller.MoreBytes)
 	}
