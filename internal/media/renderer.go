@@ -43,6 +43,9 @@ type Original struct {
 	Width  int
 	Height int
 	Format imageformat.Format
+	// CameraPicture says that the photo was inspected with the JPEG that the camera has
+	// put into the RAW file. Everything made of it comes from there as well.
+	CameraPicture bool
 	// verified is the file to read, if this package has copied and checked the one in
 	// Reader already. It then needs no further copy.
 	verified photoFile

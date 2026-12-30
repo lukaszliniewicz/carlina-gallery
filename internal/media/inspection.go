@@ -75,6 +75,9 @@ type Inspection struct {
 	Width        int
 	Height       int
 	Orientation  int
+	// CameraPicture says that all this is about the JPEG that the camera has put into a
+	// RAW file, and not about the photo that would be developed.
+	CameraPicture bool
 	// CapturedLocal is what the clock of the camera showed. Its location means
 	// nothing.
 	CapturedLocal         *time.Time
@@ -278,6 +281,7 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 		Width:                 displayWidth,
 		Height:                displayHeight,
 		Orientation:           size.orientation,
+		CameraPicture:         descriptor.Raw && !photo.raw,
 		CapturedLocal:         clock,
 		CapturedOffsetMinutes: offset,
 		Warnings:              normalizeInspectionWarnings(captureWarnings),
@@ -291,7 +295,7 @@ func (inspector *VIPSInspector) Inspect(ctx context.Context, source InspectionSo
 		defer copied.Close()
 		source.Then(Original{
 			Reader: copied, Bytes: source.Bytes, SHA256: source.SHA256, Width: displayWidth, Height: displayHeight,
-			Format: source.Format, verified: photo, decoded: decoded,
+			Format: source.Format, CameraPicture: inspection.CameraPicture, verified: photo, decoded: decoded,
 		})
 	}
 	return inspection, nil

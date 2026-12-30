@@ -215,14 +215,14 @@ func (repository *Repository) CompleteInspection(
 			captured_local = $10, captured_offset_minutes = $11,
 			name_date = $12, name_date_is_day = $15,
 			inspection_version = $13, inspection_error_code = NULL,
-			inspection_warnings = $14, inspected_at = clock_timestamp()
+			inspection_warnings = $14, camera_picture = $16, inspected_at = clock_timestamp()
 		WHERE revision_id = $1::uuid AND asset_id = $2::uuid
 		  AND library_id = $3::uuid AND inspection_job_id = $4::uuid
 		  AND state = 'pending_metadata'
 	`, target.RevisionID, target.AssetID, target.LibraryID, lease.JobID,
 		inspection.SourceWidth, inspection.SourceHeight, inspection.Width,
 		inspection.Height, inspection.Orientation, inspection.CapturedLocal, inspection.CapturedOffsetMinutes,
-		target.NameDate, inspection.Version, warnings, target.NameDateIsDay)
+		target.NameDate, inspection.Version, warnings, target.NameDateIsDay, inspection.CameraPicture)
 	if err != nil {
 		return jobs.Job{}, fmt.Errorf("publish media inspection facts: %w", err)
 	}

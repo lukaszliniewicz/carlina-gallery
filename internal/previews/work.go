@@ -67,7 +67,7 @@ func (repository *Repository) LoadPhoto(ctx context.Context, assetID string) (Wo
 	err := repository.pool.QueryRow(ctx, `
 		SELECT asset.asset_id::text, asset.library_id::text, revision.revision_id::text,
 			revision.sha256, revision.byte_length, revision.width, revision.height,
-			revision.source_filename, revision.media_type,
+			revision.source_filename, revision.media_type, revision.camera_picture,
 			COALESCE(store.store_id::text, ''), COALESCE(store.backend_key, '')
 		FROM `+currentPhoto+`
 		JOIN carlina.libraries AS library ON library.library_id = asset.library_id
@@ -75,7 +75,7 @@ func (repository *Repository) LoadPhoto(ctx context.Context, assetID string) (Wo
 		WHERE asset.asset_id = $1::uuid AND `+mayHavePreviews, assetID).Scan(
 		&work.AssetID, &work.LibraryID, &work.RevisionID,
 		&work.Source.SHA256, &work.Source.Bytes, &work.Source.Width, &work.Source.Height,
-		&filename, &mediaType, &work.StoreID, &work.BackendKey)
+		&filename, &mediaType, &work.Source.CameraPicture, &work.StoreID, &work.BackendKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Work{}, ErrGone
 	}

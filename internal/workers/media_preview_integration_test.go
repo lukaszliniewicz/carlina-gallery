@@ -45,6 +45,8 @@ type previewFixture struct {
 	worker   *MediaWorker
 	photos   int
 	opened   int // how often the worker opened an original
+	// fromCamera is what the last picture was to be made of.
+	fromCamera bool
 	// before runs in place of rendering and may refuse it.
 	before func(context.Context) error
 }
@@ -92,6 +94,7 @@ func (store countingStore) Open(ctx context.Context, key string, offset, length 
 func (f *previewFixture) RenderPreviews(
 	ctx context.Context, source media.Original, sizes []media.PreviewSize, encoding media.PreviewEncoding, use func(media.PreviewFile) error,
 ) error {
+	f.fromCamera = source.CameraPicture
 	if err := f.before(ctx); err != nil {
 		return err
 	}

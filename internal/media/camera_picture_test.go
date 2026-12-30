@@ -60,6 +60,8 @@ func TestRawPhotosAreReadFromTheJPEGOfTheCamera(t *testing.T) {
 			2844, 4284, []string{"camera.jpg", "source.nef"}, []int64{camera, developed}, ""},
 		"no memory for the JPEG": {cameraRunner{says: "2832 4256\n", broken: "camera.jpg", why: "out of memory"},
 			0, 0, []string{"camera.jpg"}, []int64{camera}, CodeToolResources},
+		"no memory to look for one": {cameraRunner{says: "libraw capture error: out of memory\n", fails: errors.New("exit status 1")},
+			0, 0, nil, nil, CodeToolResources},
 		"no space for the JPEG": {cameraRunner{says: "libraw camera picture error: No space left on device\n", fails: errors.New("exit status 1")},
 			0, 0, nil, nil, "media.temporary_storage"},
 	} {
@@ -72,13 +74,13 @@ func TestRawPhotosAreReadFromTheJPEGOfTheCamera(t *testing.T) {
 			}
 			source := rawInspectionSource(imageformat.FormatNEF)
 			var memory []int64
-			held, handedOver := 0, photoFile{}
+			held, handedOver := 0, Original{}
 			source.Reserve = func(bytes int64) (func(), error) {
 				memory, held = append(memory, bytes), held+1
 				return func() { held-- }, nil
 			}
 			source.Then = func(original Original) {
-				handedOver = original.verified
+				handedOver = original
 				if held != 1 {
 					t.Errorf("memory is held %d times while the previews are made", held)
 				}
@@ -112,27 +114,29 @@ func TestRawPhotosAreReadFromTheJPEGOfTheCamera(t *testing.T) {
 			if inspection.CapturedLocal == nil {
 				t.Error("the date of the RAW file is missing")
 			}
-			if last := read[len(read)-1]; !strings.HasSuffix(handedOver.path, last) || handedOver.raw != (last == "source.nef") {
-				t.Errorf("the previews are made from %+v", handedOver)
+			last := read[len(read)-1]
+			if fromCamera := last == "camera.jpg"; inspection.CameraPicture != fromCamera || handedOver.CameraPicture != fromCamera ||
+				handedOver.verified.raw == fromCamera || !strings.HasSuffix(handedOver.verified.path, last) {
+				t.Errorf("the inspection says %v, and the previews are made from %+v", inspection.CameraPicture, handedOver)
 			}
 		})
 	}
 }
 
 // A photo keeps the picture that it was inspected with. Whoever marks faces or zooms in
-// must not find something else than the previews show.
-func TestTheSizeOfARawPhotoSaysWhichPictureIsMeant(t *testing.T) {
+// must not find something else than the previews show, also if both have the same size.
+func TestARawPhotoKeepsThePictureItWasInspectedWith(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
-		answer        string
-		fails         error
-		width, height int
-		want, code    string
+		fromCamera bool
+		answer     string
+		fails      error
+		want, code string
 	}{
-		"the JPEG of the camera": {"2832 4256\n", nil, 2832, 4256, "camera.jpg[access=sequential,fail-on=error]", ""},
-		"the developed photo":    {"2832 4256\n", nil, 2844, 4284, "source.nef[access=sequential,fail-on=error,bitdepth=16]", ""},
-		"none in the file":       {"", nil, 2844, 4284, "source.nef[access=sequential,fail-on=error,bitdepth=16]", ""},
-		"no space for the JPEG":  {"No space left on device\n", errors.New("exit status 1"), 2832, 4256, "", "media.temporary_storage"},
+		"the JPEG of the camera": {true, "2832 4256\n", nil, "camera.jpg[access=sequential,fail-on=error]", ""},
+		"the developed photo":    {false, "2832 4256\n", nil, "source.nef[access=sequential,fail-on=error,bitdepth=16]", ""},
+		"another JPEG than then": {true, "2000 3000\n", nil, "source.nef[access=sequential,fail-on=error,bitdepth=16]", ""},
+		"no space for the JPEG":  {true, "No space left on device\n", errors.New("exit status 1"), "", "media.temporary_storage"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -144,7 +148,9 @@ func TestTheSizeOfARawPhotoSaysWhichPictureIsMeant(t *testing.T) {
 				return previews.Run(ctx, command, args...)
 			}))
 			renderer.options.CameraPictureCommand = "helper"
-			err := renderer.RenderPreviews(t.Context(), previewSource([]byte("photo"), test.width, test.height, imageformat.FormatNEF),
+			source := previewSource([]byte("photo"), 2832, 4256, imageformat.FormatNEF)
+			source.CameraPicture = test.fromCamera
+			err := renderer.RenderPreviews(t.Context(), source,
 				[]PreviewSize{PreviewSmall}, balancedJPEG, func(PreviewFile) error { return nil })
 			if test.code != "" {
 				if code, _, retryable := ClassifyRenderError(err); code != test.code || !retryable {

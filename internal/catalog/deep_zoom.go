@@ -68,6 +68,7 @@ type DeepZoomPyramidTarget struct {
 	SourceWidth           int
 	SourceHeight          int
 	SourceFormat          imageformat.Format
+	CameraPicture         bool
 	DestinationBackendKey string
 	Generation            int
 	Plan                  media.DeepZoomPlan

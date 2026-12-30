@@ -99,7 +99,7 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	offset := int16(120)
 	inspector := fixedInspector{sourceFormat: imageformat.FormatJPEG, result: media.Inspection{
 		Version:     media.InspectionVersion,
-		SourceWidth: 24, SourceHeight: 16, Width: 16, Height: 24, Orientation: 6,
+		SourceWidth: 24, SourceHeight: 16, Width: 16, Height: 24, Orientation: 6, CameraPicture: true,
 		CapturedLocal: &capturedLocal, CapturedOffsetMinutes: &offset,
 		Warnings: []string{"test_warning"},
 		Details:  photodetails.Details{Location: &photodetails.Location{Latitude: 50.05833333333333, Longitude: 19.9375, AltitudeM: new(250.3)}},
@@ -121,24 +121,25 @@ func TestMediaWorkerCommitsInspectionLocationAndJobAtomically(t *testing.T) {
 	var storedCapturedLocal time.Time
 	var storedOffset int16
 	var warnings []string
+	var cameraPicture bool
 	if err := pool.QueryRow(ctx, `
 		SELECT state, source_width, source_height, width, height, orientation,
 			captured_local, captured_offset_minutes,
-			inspection_version, inspection_warnings
+			inspection_version, inspection_warnings, camera_picture
 		FROM carlina.asset_revisions WHERE revision_id = $1::uuid
 	`, ingest.RevisionID).Scan(
 		&revisionState, &sourceWidth, &sourceHeight, &width, &height, &orientation,
-		&storedCapturedLocal, &storedOffset, &inspectionVersion, &warnings,
+		&storedCapturedLocal, &storedOffset, &inspectionVersion, &warnings, &cameraPicture,
 	); err != nil {
 		t.Fatalf("read completed revision: %v", err)
 	}
 	if revisionState != "ready" || sourceWidth != 24 || sourceHeight != 16 || width != 16 || height != 24 ||
 		orientation != 6 || inspectionVersion != media.InspectionVersion || storedOffset != 120 ||
-		!storedCapturedLocal.Equal(capturedLocal) ||
+		!storedCapturedLocal.Equal(capturedLocal) || !cameraPicture ||
 		len(warnings) != 1 || warnings[0] != "test_warning" {
-		t.Fatalf("revision facts state=%s source=%dx%d display=%dx%d orientation=%d captured=%v offset=%d version=%s warnings=%v",
+		t.Fatalf("revision facts state=%s source=%dx%d display=%dx%d orientation=%d captured=%v offset=%d version=%s warnings=%v camera=%v",
 			revisionState, sourceWidth, sourceHeight, width, height, orientation,
-			storedCapturedLocal, storedOffset, inspectionVersion, warnings)
+			storedCapturedLocal, storedOffset, inspectionVersion, warnings, cameraPicture)
 	}
 	var sourceLongitude, sourceLatitude float64
 	if err := pool.QueryRow(ctx, `

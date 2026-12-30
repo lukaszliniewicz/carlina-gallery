@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
+#include <new>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -211,6 +212,14 @@ void exif_callback(void *context, int tag, int type, int len,
 int fail(const char *classification) {
   std::fprintf(stderr, "libraw capture error: %s\n", classification);
   return 1;
+}
+
+// The gallery tries again later if it reads this.
+constexpr const char *kOutOfMemory = "out of memory";
+
+// LibRaw has two answers for that, depending on who asked for the memory.
+bool out_of_memory(int status) {
+  return status == LIBRAW_UNSUFFICIENT_MEMORY || status == LIBRAW_MEMPOOL_OVERFLOW;
 }
 
 void write_json_string(const std::string &value) {
@@ -492,9 +501,12 @@ int run_camera_picture(const char *path, std::uint64_t maximum_bytes,
     return fail("input_file");
   }
   LibRaw raw;
-  if (raw.open_file(path) != LIBRAW_SUCCESS ||
-      raw.adjust_sizes_info_only() != LIBRAW_SUCCESS) {
-    return fail("open_file");
+  int status = raw.open_file(path);
+  if (status == LIBRAW_SUCCESS) {
+    status = raw.adjust_sizes_info_only();
+  }
+  if (status != LIBRAW_SUCCESS) {
+    return fail(out_of_memory(status) ? kOutOfMemory : "open_file");
   }
   // The size that LibRaw would develop, which is upright.
   const int width = raw.imgdata.sizes.iwidth;
@@ -511,7 +523,11 @@ int run_camera_picture(const char *path, std::uint64_t maximum_bytes,
   });
   for (const int index : pictures) {
     const auto &found = raw.imgdata.thumbnail;
-    if (raw.unpack_thumb_ex(index) != LIBRAW_SUCCESS ||
+    status = raw.unpack_thumb_ex(index);
+    if (out_of_memory(status)) {
+      return fail(kOutOfMemory);
+    }
+    if (status != LIBRAW_SUCCESS ||
         found.tformat != LIBRAW_THUMBNAIL_JPEG || found.thumb == nullptr) {
       continue;
     }
@@ -565,6 +581,8 @@ int run(int argc, char **argv) {
 int main(int argc, char **argv) {
   try {
     return run(argc, argv);
+  } catch (const std::bad_alloc &) {
+    return fail(kOutOfMemory);
   } catch (...) {
     return fail("internal");
   }

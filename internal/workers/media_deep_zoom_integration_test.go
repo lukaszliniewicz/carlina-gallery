@@ -15,6 +15,7 @@ import (
 
 // BeginDeepZoom makes tiles that contain their own coordinates.
 func (f *previewFixture) BeginDeepZoom(ctx context.Context, source media.Original, plan media.DeepZoomPlan) (media.DeepZoomPyramid, error) {
+	f.fromCamera = source.CameraPicture
 	if err := f.before(ctx); err != nil {
 		return nil, err
 	}
@@ -58,6 +59,27 @@ func TestDeepZoomWorkerPublishesTheTiles(t *testing.T) {
 	defer tile.Reader.Close() //nolint:errcheck
 	if content, err := io.ReadAll(tile.Reader); err != nil || string(content) != deepZoomWorkerCoordinate(1, 0, 0) {
 		t.Fatalf("tile = %q, %v", content, err)
+	}
+}
+
+// What is made of a RAW photo later shows the picture that it was read from.
+func TestPreviewsAndZoomComeFromTheSamePicture(t *testing.T) {
+	for _, fromCamera := range []bool{false, true} {
+		f := newPreviewFixture(t)
+		photo := f.unseenPhoto(t)
+		testsupport.Exec(t, f.pool, `UPDATE carlina.asset_revisions SET camera_picture = $2 WHERE revision_id = $1::uuid`, photo.RevisionID, fromCamera)
+		f.request(t, photo)
+		f.fromCamera = !fromCamera
+		f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+		if f.fromCamera != fromCamera {
+			t.Errorf("the previews are made from the camera's picture: %v, want %v", f.fromCamera, fromCamera)
+		}
+		f.prepareDeepZoom(t, photo)
+		f.fromCamera = !fromCamera
+		f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+		if f.fromCamera != fromCamera {
+			t.Errorf("the zoom is made from the camera's picture: %v, want %v", f.fromCamera, fromCamera)
+		}
 	}
 }
 

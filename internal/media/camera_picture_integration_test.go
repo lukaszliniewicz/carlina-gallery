@@ -41,7 +41,7 @@ func TestCameraPicturesWithLibvips(t *testing.T) {
 	picture := func(width, height int) []byte {
 		return previewJPEG(t, previewPhoto(image.NewNRGBA(image.Rect(0, 0, width, height)), previewRed, previewBlue))
 	}
-	whole, small := picture(62, 46), picture(32, 24)
+	whole, small, same := picture(62, 46), picture(32, 24), picture(64, 48)
 	for _, test := range []struct {
 		name          string
 		contents      []byte
@@ -51,6 +51,8 @@ func TestCameraPicturesWithLibvips(t *testing.T) {
 		{"whole photo", testmedia.DNGWithJPEG(held, whole, 62, 46), 46, 62, true},
 		{"picture for the screen of the camera", testmedia.DNGWithJPEG(held, small, 32, 24), 48, 64, false},
 		{"damaged JPEG", testmedia.DNGWithJPEG(held, whole[:len(whole)-40], 62, 46), 48, 64, false},
+		{"JPEG of the same size", testmedia.DNGWithJPEG(held, same, 64, 48), 48, 64, true},
+		{"damaged JPEG of the same size", testmedia.DNGWithJPEG(held, same[:len(same)-40], 64, 48), 48, 64, false},
 		{"no JPEG", testmedia.EXIF("II*\x00", testmedia.WithPicture(held, true), nil, nil), 48, 64, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -82,6 +84,7 @@ func TestCameraPicturesWithLibvips(t *testing.T) {
 				}
 			}
 			original := previewSource(test.contents, test.width, test.height, imageformat.FormatDNG)
+			original.CameraPicture = test.fromCamera
 			for _, keep := range []bool{false, true} {
 				inspection, err := inspector.Inspect(t.Context(), InspectionSource{
 					Reader: bytes.NewReader(test.contents), Bytes: original.Bytes, SHA256: original.SHA256, Format: original.Format,
@@ -90,8 +93,8 @@ func TestCameraPicturesWithLibvips(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%v: %s", err, Cause(err))
 				}
-				if inspection.Width != test.width || inspection.Height != test.height {
-					t.Errorf("the photo is %dx%d", inspection.Width, inspection.Height)
+				if inspection.Width != test.width || inspection.Height != test.height || inspection.CameraPicture != test.fromCamera {
+					t.Errorf("the photo is %dx%d, from the camera: %v", inspection.Width, inspection.Height, inspection.CameraPicture)
 				}
 			}
 			previews("previews made again", original)
