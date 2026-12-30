@@ -603,3 +603,67 @@ func TestAMarkIsNotTakenBackOnceTheFaceIsFound(t *testing.T) {
 	}
 	g.expect(t, "Anna: a1*")
 }
+
+// In the new version, somebody else may be where the mark was.
+func TestADeletedMarkDoesNotComeBackInAnotherVersion(t *testing.T) {
+	g := newGallery(t)
+	g.facesOn(t, true)
+	photo := g.emptyPhoto(t)
+	face, _, err := g.markName(t, g.UserID, photo.AssetID, "Anna", box(0.05, 0.2, 0.2, 0.2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	undo, err := g.DeleteMark(t.Context(), g.by(t, g.UserID), face.Face.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.ReplaceOriginal(t, photo.AssetID, testsupport.Original{Width: 2000, Height: 3000})
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), undo); !errors.Is(err, ErrChangedSince) {
+		t.Errorf("bring the mark back: %v", err)
+	}
+	g.expect(t, "")
+}
+
+// Whichever of two faces of a person counts for the photo, it does so again when the
+// other one is taken back.
+func TestTakingBackASecondFaceOfAPersonInAPhoto(t *testing.T) {
+	g := newGallery(t)
+	g.facesOn(t, true)
+	var photo testsupport.Photo
+	for tries := 0; g.ids["u"] >= g.ids["a"]; tries++ {
+		if tries == 50 {
+			t.Fatal("the second face never comes first")
+		}
+		photo = g.photo(t, seen{name: "a"}, seen{name: "u", score: 0.7})
+	}
+	anna := g.name(t, "Anna", "a")
+	face, undo, err := g.markName(t, g.UserID, photo.AssetID, "Anna", box(0.05, 0.2, 0.2, 0.2))
+	if err != nil || face.Face.ID != g.ids["u"] {
+		t.Fatalf("marked %+v, %v", face, err)
+	}
+	g.check(t)
+	undoStep(t, g, undo)
+	g.check(t)
+	if person, err := g.Person(t.Context(), g.UserID, anna); err != nil || person.Photos != 1 {
+		t.Errorf("Anna = %+v, %v", person, err)
+	}
+}
+
+// Anna is in another photo too, so she stays visible.
+func TestAFaceInAPhotoThatIsOutOfSightIsNotTakenBack(t *testing.T) {
+	g := newGallery(t)
+	g.facesOn(t, true)
+	g.photo(t, seen{name: "a"})
+	g.name(t, "Anna", "a")
+	photo := g.AddFolderPhoto(t, testsupport.Original{Width: 3000, Height: 2000})
+	g.find(t, photo, seen{name: "u", score: 0.7})
+	_, undo, err := g.markName(t, g.UserID, photo.AssetID, "Anna", box(0, 0.25, 0.1, 0.1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.WithdrawFolder(t)
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), undo); !errors.Is(err, ErrChangedSince) {
+		t.Errorf("take it back without seeing the photo: %v", err)
+	}
+	g.expect(t, "Anna: a* u*")
+}
