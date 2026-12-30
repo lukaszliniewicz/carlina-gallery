@@ -91,6 +91,16 @@ func TestDiskCopyReadsImportsAndOriginalsFromTheDisk(t *testing.T) {
 	if requests := g.cloud.Requests(); len(requests) != 0 {
 		t.Fatalf("a range of an original asked Nextcloud for %v", requests)
 	}
+	for part, want := range map[string]source.Original{
+		"":          {StatusCode: http.StatusOK, ContentLength: 9},
+		"bytes=4-8": {StatusCode: http.StatusPartialContent, ContentLength: 5, ContentRange: "bytes 4-8/9"},
+	} {
+		content, original, err = g.open(t, g.session, g.nextcloud, photo, source.OriginalRequest{Method: http.MethodHead, Range: part})
+		if err != nil || content != "" || original.StatusCode != want.StatusCode || original.ContentLength != want.ContentLength ||
+			original.ContentRange != want.ContentRange || original.TotalLength != 9 {
+			t.Errorf("only the headers of %q = %q, %+v, %v", part, content, original, err)
+		}
+	}
 
 	g.later(t)
 	g.fetch(t)

@@ -27,11 +27,6 @@ func localOriginalAnswer(target originalTarget, file *localFile, method, normali
 		StatusCode: http.StatusOK, ContentLength: target.Bytes, TotalLength: target.Bytes,
 		ETag: target.ETag, ModifiedAt: target.ModifiedAt, Body: file,
 	}
-	if method == http.MethodHead {
-		_ = file.Close()
-		original.Body = http.NoBody
-		return original, nil
-	}
 	if normalizedRange != "" {
 		start, end, err := localRangeBounds(normalizedRange)
 		if err == nil {
@@ -43,6 +38,10 @@ func localOriginalAnswer(target originalTarget, file *localFile, method, normali
 		}
 		original.StatusCode, original.ContentLength = http.StatusPartialContent, end-start+1
 		original.ContentRange = fmt.Sprintf("bytes %d-%d/%d", start, end, target.Bytes)
+	}
+	if method == http.MethodHead {
+		_ = file.Close()
+		original.Body = http.NoBody
 	}
 	return original, nil
 }
