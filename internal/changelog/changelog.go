@@ -65,6 +65,8 @@ type Entry struct {
 
 // Step takes a part of a change back.
 type Step struct {
+	// Number is that of a step from the log.
+	Number int64
 	Photos []string
 	// LeftAs has a Hash of what the program has made of each photo, or is empty if
 	// that does not matter.
@@ -128,6 +130,41 @@ func Note(ctx context.Context, transaction pgx.Tx, userID, sessionID, about, wha
 		return fmt.Errorf("log a change: %w", err)
 	}
 	return nil
+}
+
+// TakenBack says that photos of a step are as they were before, in the transaction that
+// does that. If another request has been faster, it returns ErrChangedSince: a person may
+// have chosen the same as the program since then, and nothing is taken back twice.
+func TakenBack(ctx context.Context, transaction pgx.Tx, id string, step int64, photos []string) error {
+	taken, err := transaction.Exec(ctx, `
+		UPDATE carlina.change_log_undo AS part SET (photos, left_as) = (
+			SELECT COALESCE(array_agg(given.photo ORDER BY given.position), '{}'),
+				array_agg(given.left_as ORDER BY given.position) FILTER (WHERE given.left_as IS NOT NULL)
+			FROM unnest(part.photos, part.left_as) WITH ORDINALITY AS given (photo, left_as, position)
+			WHERE given.photo <> ALL ($3::uuid[]))
+		WHERE part.change_id = $1::uuid AND part.step = $2
+		  AND (SELECT count(*) FROM unnest(part.photos) AS photo WHERE photo = ANY ($3::uuid[])) = cardinality($3::uuid[])`, id, step, photos)
+	if err != nil {
+		return fmt.Errorf("log that photos were taken back: %w", err)
+	}
+	if taken.RowsAffected() == 0 {
+		return ErrChangedSince
+	}
+	return nil
+}
+
+// DoneOnce is Done in the transaction that takes a change back. If another request has
+// been faster, it returns ErrChangedSince.
+func DoneOnce(ctx context.Context, transaction pgx.Tx, entry Entry) error {
+	var waiting bool
+	if err := transaction.QueryRow(ctx, `
+		SELECT EXISTS (SELECT FROM carlina.change_log_undo WHERE change_id = $1::uuid AND step <= $2)`, entry.ID, entry.LastStep).Scan(&waiting); err != nil {
+		return fmt.Errorf("look whether a change was taken back: %w", err)
+	}
+	if !waiting {
+		return ErrChangedSince
+	}
+	return Done(ctx, transaction, entry)
 }
 
 // Done says that a change from the log has been taken back.

@@ -3,22 +3,26 @@ package observability
 import (
 	"errors"
 	"io/fs"
+	"net/textproto"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 )
 
-// Cause says for a log what went wrong. It leaves out the names of files and the
-// addresses of requests, which name people and their folders.
+var quoted = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+
+// Cause says for a log what went wrong. It leaves out the names of files, the addresses
+// of requests, and what a server has answered, which name people and their folders.
 func Cause(err error) string {
 	if err == nil {
 		return ""
 	}
 	text := err.Error()
 	for _, private := range privateParts(err) {
-		quoted := strconv.Quote(private)
-		for _, written := range []string{private, quoted[1 : len(quoted)-1]} {
+		escaped := strconv.Quote(private)
+		for _, written := range []string{private, escaped[1 : len(escaped)-1]} {
 			if written != "" {
 				text = strings.ReplaceAll(text, written, "...")
 			}
@@ -31,6 +35,12 @@ func privateParts(err error) (parts []string) {
 	switch err := err.(type) { //nolint:errorlint // every error of the chain is looked at
 	case *url.Error:
 		parts = append(parts, err.URL)
+		if err.Err != nil {
+			// If an answer makes no sense, the error quotes from it.
+			parts = append(parts, quoted.FindAllString(err.Err.Error(), -1)...)
+		}
+	case textproto.ProtocolError:
+		parts = append(parts, string(err)) // it ends with a line of the answer
 	case *fs.PathError:
 		parts = append(parts, err.Path)
 	case *os.LinkError:

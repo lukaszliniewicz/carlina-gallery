@@ -165,7 +165,7 @@ func (repository *Repository) applyTaxonomyOnce(ctx context.Context, actor Actor
 		return TaxonomyStatus{}, err
 	}
 	if input.undo != nil {
-		err = changelog.Done(ctx, tx, input.undo.entry)
+		err = changelog.DoneOnce(ctx, tx, input.undo.entry)
 	} else {
 		err = log(ctx, tx, actor, input, newNodeID, oldNodes, nodes)
 	}

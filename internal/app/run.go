@@ -534,7 +534,7 @@ func runUploadExpiry(ctx context.Context, uploads *upload.Repository, stores []s
 			err = errors.Join(err, storeErr)
 		}
 		if err != nil && ctx.Err() == nil {
-			logger.Error("clean up after uploads", "error", err)
+			logger.Error("clean up after uploads", "error", observability.Cause(err))
 		}
 		if ended > 0 {
 			logger.Info("uploads that nobody finished have expired", "uploads", ended)

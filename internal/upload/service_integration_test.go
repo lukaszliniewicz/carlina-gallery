@@ -500,8 +500,33 @@ func TestManagedBrowserUploadIntentsAgainstPostgreSQL(t *testing.T) {
 			t.Fatalf("an old upload = %+v, %v; want %s", status, err, want)
 		}
 	}
-	// The page may still be open and send the files again.
+	// The page may still be open and send the files again. Without the folder, nothing goes on.
 	published := remoteAuthority.publishCalls
+	for _, right := range [][2]string{
+		{`UPDATE carlina.source_grants SET state = 'revoked', revoked_at = clock_timestamp() WHERE source_grant_id = $1::uuid`,
+			`UPDATE carlina.source_grants SET state = 'active', revoked_at = NULL WHERE source_grant_id = $1::uuid`},
+		{`UPDATE carlina.source_bindings SET state = 'revoked' WHERE source_binding_id = $1::uuid`,
+			`UPDATE carlina.source_bindings SET state = 'active' WHERE source_binding_id = $1::uuid`},
+	} {
+		withoutTriggers := func(statement string) {
+			t.Helper()
+			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, statement, bindingID)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		withoutTriggers(right[0])
+		_, err := remoteService.Create(ctx, owner, arrivedRequest, bytes.NewReader(firstBytes))
+		withoutTriggers(right[1])
+		if still, getErr := remoteService.Get(ctx, owner, arrived.UploadID); !errors.Is(err, ErrForbidden) || getErr != nil || still.State != StateFailed {
+			t.Fatalf("after %q: %v, and the upload is %+v, %v", right[0], err, still, getErr)
+		}
+	}
 	for _, request := range []CreateRequest{arrivedRequest, missingCarrierRequest} {
 		again, err := remoteService.Create(ctx, owner, request, bytes.NewReader(firstBytes))
 		if !errors.Is(err, ErrFailed) || again.State != StateReconciling {

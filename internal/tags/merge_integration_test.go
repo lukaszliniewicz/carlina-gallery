@@ -258,6 +258,21 @@ func TestWhatAProgramDoesWithTagsGoesBack(t *testing.T) {
 		f.must(t, TaxonomyInput{Operation: TaxonomyRestore, RestoreVersionID: start.VersionID})
 	}
 
+	// Two requests to take a change back, and between them somebody makes it again.
+	rename := TaxonomyInput{Operation: TaxonomyRename, NodeID: boat, Label: "Raft"}
+	if err := f.do(t, program, rename); err != nil {
+		t.Fatal(err)
+	}
+	twice := latest()
+	if err := f.repository.TakeBack(t.Context(), f.actor, twice); err != nil {
+		t.Fatal(err)
+	}
+	f.must(t, rename)
+	if err := f.repository.TakeBack(t.Context(), f.actor, twice); !errors.Is(err, changelog.ErrChangedSince) || f.now(t)[boat].Label != "Raft" {
+		t.Errorf("a second request: %v", err)
+	}
+	f.must(t, TaxonomyInput{Operation: TaxonomyRename, NodeID: boat, Label: "Boat"})
+
 	// A new tag is hidden, because photos can have it by now.
 	if err := f.do(t, program, TaxonomyInput{Operation: TaxonomyCreate, ParentNodeID: subject, Label: "Kite", Description: "in the air"}); err != nil {
 		t.Fatal(err)

@@ -66,6 +66,23 @@ describe('connected programs', () => {
     expect(screen.queryByText(/cg_secret/)).toBeNull();
   });
 
+  it('are listed as they are now, also if an older answer comes late', async () => {
+    const user = userEvent.setup();
+    let answer = (_: unknown) => {};
+    server.on('GET /api/v1/account/programs', () => new Promise((resolve) => (answer = resolve)));
+    server.on('POST /api/v1/account/programs', { ...claude, id: 'n', name: 'Tagger', key: 'cg_secret' });
+    render(Programs);
+    await user.click(screen.getByRole('button', { name: 'Connect a program' }));
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Tagger');
+    server.on('GET /api/v1/account/programs', { programs: [claude, { ...claude, id: 'n', name: 'Tagger' }] });
+    await user.click(screen.getByRole('button', { name: 'Connect' }));
+    await user.click(await screen.findByRole('button', { name: 'Done' }));
+    expect(await screen.findByText('Tagger')).toBeTruthy();
+    answer({ programs: [claude] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByText('Tagger')).toBeTruthy();
+  });
+
   it('can get exactly the rights that somebody ticks', async () => {
     const user = userEvent.setup();
     session.signedIn(signedIn({ user: { system_role: 'user' } }));
@@ -84,7 +101,7 @@ describe('connected programs', () => {
     const user = userEvent.setup();
     render(Programs);
     const entry = (await screen.findByText('Claude on my laptop')).closest('li')!;
-    expect(entry.textContent!.replace(/\s+/g, ' ')).toMatch(/Look Last used 26 Dec 2026, \d\d:03 by claude-code 2\.3\. Works until 1 March 2099\./);
+    expect(entry.textContent!.replace(/\s+/g, ' ')).toMatch(/Look Last used 26 Dec 2026, 14:03 by claude-code 2\.3\. Works until 1 March 2099\./);
     server.on('DELETE /api/v1/account/programs/c', status(204));
     await user.click(within(entry).getByRole('button', { name: 'Disconnect Claude on my laptop' }));
     expect(server.calls('DELETE /api/v1/account/programs/c')).toHaveLength(0);
@@ -116,6 +133,21 @@ describe('what programs have done', () => {
     await waitFor(() => expect(screen.getAllByText('Undone')).toHaveLength(3));
     expect(screen.queryByRole('button', { name: /^Undo/ })).toBeNull();
     expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('shows earlier ones once, however often somebody clicks', async () => {
+    const user = userEvent.setup();
+    server.on('GET /api/v1/changes', { changes: [deed()], next: 'd' });
+    render(Deeds);
+    const more = await screen.findByRole('button', { name: 'Show earlier ones' });
+    let answer = (_: unknown) => {};
+    server.on('GET /api/v1/changes', () => new Promise((resolve) => (answer = resolve)));
+    await user.click(more);
+    expect(more).toHaveProperty('disabled', true);
+    await user.click(more);
+    answer({ changes: [deed({ id: 'e', photos: 7 })] });
+    expect(await screen.findByText('7 photos added to Hel 2026')).toBeTruthy();
+    expect(server.calls('GET /api/v1/changes').map(({ query }) => query.get('before'))).toEqual([null, 'd']);
   });
 
   it('says what an undo has left as it is, and keeps what can follow later', async () => {

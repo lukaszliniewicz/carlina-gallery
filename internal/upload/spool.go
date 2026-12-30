@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
@@ -54,6 +55,9 @@ func spoolFailure(err error) error {
 // tokens and immutable content facts in the database.
 type Spool struct {
 	root string
+	// unused is held while a file is deleted because nobody uses it, and while somebody
+	// begins to use it again.
+	unused sync.RWMutex
 }
 
 // SpoolObject is the durable, private object identity used to reopen an upload
@@ -204,6 +208,8 @@ func (spool *Spool) Receive(ctx context.Context, token string, source io.Reader,
 	if err != nil {
 		return SpoolObject{}, err
 	}
+	spool.unused.RLock()
+	defer spool.unused.RUnlock()
 	linkErr := os.Link(temporaryPath, finalPath)
 	if linkErr == nil {
 		if err := os.Remove(temporaryPath); err != nil {
@@ -302,14 +308,7 @@ func (spool *Spool) RemoveUnused(ctx context.Context, cutoff time.Time) error {
 		if !spoolFilePattern.MatchString(entry.Name()) {
 			continue
 		}
-		info, err := entry.Info()
-		if errors.Is(err, os.ErrNotExist) || err == nil && (!validSpoolFile(info) || !info.ModTime().Before(cutoff)) {
-			continue
-		}
-		if err != nil {
-			return spoolFailure(err)
-		}
-		if err := os.Remove(filepath.Join(spool.root, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := spool.removeUnused(filepath.Join(spool.root, entry.Name()), cutoff); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return spoolFailure(err)
 		}
 	}
@@ -317,6 +316,16 @@ func (spool *Spool) RemoveUnused(ctx context.Context, cutoff time.Time) error {
 		return spoolFailure(err)
 	}
 	return nil
+}
+
+func (spool *Spool) removeUnused(path string, cutoff time.Time) error {
+	spool.unused.Lock()
+	defer spool.unused.Unlock()
+	info, err := os.Lstat(path)
+	if err != nil || !validSpoolFile(info) || !info.ModTime().Before(cutoff) {
+		return err
+	}
+	return os.Remove(path)
 }
 
 func (spool *Spool) createTemporary(token string) (*os.File, string, error) {

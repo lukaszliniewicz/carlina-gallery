@@ -295,6 +295,8 @@ func TestAProgramChangesPhotosAndAlbumsWithTools(t *testing.T) {
 	rated := id(check("change_photos", map[string]any{"selection": everything, "expected": 2, "change": map[string]any{"rating": 5}}, `"changed":2`))
 
 	album := id(check("change_album", map[string]any{"name": "Trip", "description": "To the sea"}, `"description":"To the sea"`))
+	// A photo cannot be the cover before it is in the album, and the program learns which one it is.
+	check("change_album", map[string]any{"name": "Trees", "cover": photos[0]}, "the album is there now, with the ID ")
 	check("change_photos", map[string]any{"photos": photos, "change": map[string]any{"add_to_album": album}}, `"changed":2`)
 	check("change_album", map[string]any{"album": album, "photos": []string{photos[1], photos[0]}, "cover": photos[1]}, `"order":"hand","photos":2`)
 	check("change_album", map[string]any{"album": album, "delete": true}, "The album is deleted.")

@@ -95,7 +95,7 @@ func (repository *Repository) Create(ctx context.Context, actor Actor, album New
 			album.Library, actor.UserID, album.Private, name, album.Selection).Scan(&id); err != nil {
 			return err
 		}
-		return log(ctx, transaction, actor, id, nil)
+		return log(ctx, transaction, actor, id, nil, false)
 	})
 	return id, failed("create an album", err)
 }
@@ -153,7 +153,9 @@ func (repository *Repository) Change(ctx context.Context, actor Actor, id string
 	if change.Order != nil && *change.Order != "date" && *change.Order != "hand" {
 		return photolist.InputError(`the order of an album is "date" or "hand"`)
 	}
-	return repository.change(ctx, actor, id, func(transaction pgx.Tx, album locked) error {
+	// Only the first time in the order by hand, the photos get new places.
+	places := change.Order != nil && *change.Order == "hand"
+	return repository.change(ctx, actor, id, places, func(transaction pgx.Tx, album locked) error {
 		if album.Selection != nil && (change.Order != nil && *change.Order == "hand" || change.Cover != nil && *change.Cover != "") {
 			return errSmart
 		}
@@ -167,7 +169,7 @@ func (repository *Repository) Change(ctx context.Context, actor Actor, id string
 				return err
 			}
 		}
-		if change.Order != nil && *change.Order == "hand" {
+		if places {
 			// The first time, nothing moves on the page.
 			if _, err := transaction.Exec(ctx, `
 				WITH album AS (
@@ -223,7 +225,7 @@ func mayHide(ctx context.Context, transaction pgx.Tx, userID, id string, album l
 // Delete removes an album. Its photos stay. If a program does it, the changelog can
 // bring the album back.
 func (repository *Repository) Delete(ctx context.Context, actor Actor, id string) error {
-	return repository.change(ctx, actor, id, func(transaction pgx.Tx, _ locked) error {
+	return repository.change(ctx, actor, id, true, func(transaction pgx.Tx, _ locked) error {
 		_, err := transaction.Exec(ctx, `DELETE FROM carlina.albums WHERE album_id = $1::uuid`, id)
 		return err
 	})
@@ -240,7 +242,7 @@ func (repository *Repository) Move(ctx context.Context, actor Actor, id string, 
 	if slices.Contains(photoIDs, before) {
 		return photolist.InputError("a photo cannot be moved in front of itself")
 	}
-	return repository.change(ctx, actor, id, func(transaction pgx.Tx, album locked) error {
+	return repository.change(ctx, actor, id, true, func(transaction pgx.Tx, album locked) error {
 		if album.Selection != nil {
 			return errSmart
 		}
@@ -273,7 +275,9 @@ func (repository *Repository) Move(ctx context.Context, actor Actor, id string, 
 	})
 }
 
-func (repository *Repository) change(ctx context.Context, actor Actor, id string, change func(pgx.Tx, locked) error) error {
+// change does something with an album, and writes it down if a program does it. photos
+// says that the photos of the album, or their order, can change.
+func (repository *Repository) change(ctx context.Context, actor Actor, id string, photos bool, change func(pgx.Tx, locked) error) error {
 	return failed("change an album", repository.begin(ctx, actor, func(transaction pgx.Tx) error {
 		album, err := lock(ctx, transaction, actor.UserID, id)
 		if err != nil {
@@ -282,14 +286,14 @@ func (repository *Repository) change(ctx context.Context, actor Actor, id string
 		if actor.ProgramID == "" {
 			return change(transaction, album)
 		}
-		before, err := read(ctx, transaction, id)
+		before, err := read(ctx, transaction, id, photos)
 		if err != nil {
 			return err
 		}
 		if err := change(transaction, album); err != nil {
 			return err
 		}
-		return log(ctx, transaction, actor, id, before)
+		return log(ctx, transaction, actor, id, before, photos)
 	}))
 }
 

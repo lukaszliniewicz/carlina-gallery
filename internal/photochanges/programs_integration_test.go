@@ -3,6 +3,7 @@
 package photochanges_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -164,6 +165,58 @@ func TestWhatAPersonHasChangedSinceStays(t *testing.T) {
 	}
 }
 
+// Somebody clicks twice, or goes on with an undo that ended half-way. What the person has
+// chosen in between can look like what the program has made, and stays.
+func TestNothingIsTakenBackTwice(t *testing.T) {
+	f := open(t)
+	program := photochanges.Actor(f.ConnectProgram(t, f.UserID, "Claude"))
+	one, two := f.AddPhoto(t, testsupport.Original{Name: "one.jpg"}).AssetID, f.AddPhoto(t, testsupport.Original{Name: "two.jpg"}).AssetID
+	find := func(id string) changelog.Entry {
+		t.Helper()
+		change, err := changelist.New(f.pool).Find(t.Context(), changelog.Actor{UserID: f.UserID}, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return change
+	}
+
+	change := find(f.apply(program, `{"favourite":true}`, one, two).ID)
+	if _, err := f.service.TakeBack(t.Context(), f.owner, change, func(photochanges.Progress) {}); err != nil {
+		t.Fatal(err)
+	}
+	f.apply(f.owner, `{"favourite":true}`, one)
+	chosen := f.everything(one, two)
+	if back, err := f.service.TakeBack(t.Context(), f.owner, change, func(photochanges.Progress) {}); !errors.Is(err, changelog.ErrChangedSince) {
+		t.Errorf("the second of two requests: %+v, %v", back, err)
+	}
+	f.sameAs("the second of two requests", chosen)
+
+	f.apply(f.owner, `{"add_tags":["Sea"]}`, one, two)
+	f.apply(f.owner, `{"add_tags":["Dog"]}`, two)
+	before := f.everything(two)
+	removed := f.apply(program, `{"remove_tags":["Sea","Dog"]}`, one, two)
+	if change = find(removed.ID); len(change.Undo) != 2 || !slices.Equal(change.Undo[0].Photos, []string{one}) {
+		t.Fatalf("the steps are %+v", change.Undo)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	half, err := f.service.TakeBack(ctx, f.owner, change, func(progress photochanges.Progress) {
+		if progress.Changed {
+			stop()
+		}
+	})
+	if err != nil || half.Changed != 1 || half.RefusedTotal != 1 || f.logged(removed.ID).Undo != "possible" {
+		t.Fatalf("half of it: %+v, %v", half, err)
+	}
+	f.apply(f.owner, `{"remove_tags":["Sea"]}`, one)
+	chosen = f.everything(one)
+	if rest, err := f.undo(removed.ID); err != nil || rest.Changed != 1 || rest.Unchanged != 0 || f.logged(removed.ID).Undo != "done" {
+		t.Errorf("the rest: %+v, %v", rest, err)
+	}
+	f.sameAs("the rest", before)
+	f.sameAs("what was taken back already", chosen)
+}
+
 // A program works on the same photos several times. The latest change goes first.
 func TestSeveralChangesLeadBackOneAfterTheOther(t *testing.T) {
 	f := open(t)
@@ -206,6 +259,15 @@ func TestAProgramReplacesATagThatExcludesOthers(t *testing.T) {
 	}
 	f.sameAs("only the program has chosen", before)
 	f.sameAs("the person has chosen since", since)
+
+	result = f.apply(program, `{"remove_tags":["`+kinds[0]+`","`+kinds[2]+`"]}`, one, other)
+	f.apply(f.owner, `{"add_tags":["`+kinds[1]+`"]}`, other)
+	since = f.everything(other)
+	if back, err := f.undo(result.ID); err != nil || back.Changed != 1 {
+		t.Errorf("a tag that the program has removed: %+v, %v", back, err)
+	}
+	f.sameAs("only the program has removed one", before)
+	f.sameAs("the person has chosen another one since", since)
 }
 
 // An AI service has seen the same as a program since then.
@@ -223,6 +285,27 @@ func TestATagOfAnAIServiceStays(t *testing.T) {
 		t.Fatal(err)
 	}
 	if now := f.everything(photo)[photo]; !strings.Contains(now, "tags Sea of ai") || !strings.Contains(now, "own \n") || !strings.Contains(now, "hidden \n") {
+		t.Errorf("the photo is\n%s", now)
+	}
+}
+
+// The file of a photo has got a keyword since then that is called like the tag.
+func TestAKeywordOfTheFileStays(t *testing.T) {
+	f := open(t)
+	program := photochanges.Actor(f.ConnectProgram(t, f.UserID, "Claude"))
+	photo := f.AddPhoto(t, testsupport.Original{})
+	added := f.apply(program, `{"add_tags":["Sea"]}`, photo.AssetID)
+	testsupport.Exec(t, f.pool, `
+		WITH keyword AS (
+			INSERT INTO carlina.file_keywords (keyword_id, library_id, path, ancestors) VALUES (md5('SEA')::uuid, $1::uuid, '{SEA}', '{}') RETURNING keyword_id
+		)
+		INSERT INTO carlina.revision_keywords (revision_id, keyword_id, library_id) SELECT $2::uuid, keyword_id, $1::uuid FROM keyword`, f.LibraryID, photo.RevisionID)
+	testsupport.Exec(t, f.pool, `
+		INSERT INTO carlina.photo_tags (asset_id, tag_id, origin) SELECT asset_id, tag_id, origin FROM carlina.photo_tags_now ON CONFLICT DO NOTHING`)
+	if _, err := f.undo(added.ID); err != nil {
+		t.Fatal(err)
+	}
+	if now := f.everything(photo.AssetID)[photo.AssetID]; !strings.Contains(now, "tags SEA of file") || !strings.Contains(now, "own \n") || !strings.Contains(now, "hidden \n") {
 		t.Errorf("the photo is\n%s", now)
 	}
 }

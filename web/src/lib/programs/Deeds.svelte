@@ -16,6 +16,7 @@
   let known = $state.raw<Deed[]>();
   let next = $state<string>();
   let busy = $state('');
+  let fetching = $state(false);
   /** What went wrong, and with which deed. Without one, the list could not be loaded. */
   let problem = $state.raw<{ id?: string; text: string }>();
   /** What an undo has left as it was, by the deeds. */
@@ -26,6 +27,8 @@
   onMount(() => void load());
 
   async function load(before?: string) {
+    if (fetching) return;
+    fetching = true;
     try {
       const { changes, next: more } = await deeds({ files, before });
       known = before ? [...(known ?? []), ...changes] : changes;
@@ -33,6 +36,8 @@
       problem = undefined;
     } catch {
       problem = { text: t.common.loadProblem };
+    } finally {
+      fetching = false;
     }
   }
 
@@ -79,7 +84,7 @@
     </ul>
   {/if}
   {#if problem && !problem.id}<p class="form-message error" role="alert">{problem.text}</p>{/if}
-  {#if next}<div class="actions"><button class="secondary-action" type="button" onclick={() => load(next)}>{t.programs.more}</button></div>{/if}
+  {#if next}<div class="actions"><button class="secondary-action" type="button" disabled={fetching} onclick={() => load(next)}>{t.programs.more}</button></div>{/if}
 </section>
 
 <style>

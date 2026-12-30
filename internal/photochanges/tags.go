@@ -212,6 +212,10 @@ func (tagging *addTags) apply(ctx context.Context, batch *batch) error {
 			if group != "" && len(tagging.insteadOf) > 0 && !slices.Contains(tagging.insteadOf, replaced) {
 				continue
 			}
+			// The program has only removed the tag, so somebody else has chosen this one since.
+			if batch.undoing != "" && len(tagging.insteadOf) == 0 && replaced != "" {
+				continue
+			}
 			now.own[id] = true
 			if replaced == "" {
 				added = append(added, id)
@@ -240,8 +244,10 @@ func (tagging *removeTags) apply(ctx context.Context, batch *batch) error {
 					delete(now.own, id)
 					own = append(own, id)
 				}
-				// If a program has given the tag, an AI service may have said the same since.
-				if (now.shown[id] || wasOwn) && now.said[id] && !slices.Contains(now.hidden, id) && !(wasOwn && batch.undoing) {
+				// If a program has given the tag, an AI service may have said the same since,
+				// or the file may have got a keyword of that name.
+				stays := batch.undoing != "" && (wasOwn || !slices.Contains(tagging.names, id))
+				if (now.shown[id] || wasOwn) && now.said[id] && !slices.Contains(now.hidden, id) && !stays {
 					now.hidden = append(now.hidden, id)
 					said = append(said, id)
 				}

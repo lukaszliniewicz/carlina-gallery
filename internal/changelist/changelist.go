@@ -234,7 +234,8 @@ func (repository *Repository) Find(ctx context.Context, actor changelog.Actor, i
 	rows, _ := repository.pool.Query(ctx, `
 		SELECT step, photos::text[], left_as, change FROM carlina.change_log_undo WHERE change_id = $1::uuid ORDER BY step`, id)
 	if entry.Undo, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (step changelog.Step, err error) {
-		err = row.Scan(&entry.LastStep, &step.Photos, &step.LeftAs, &step.Change)
+		err = row.Scan(&step.Number, &step.Photos, &step.LeftAs, &step.Change)
+		entry.LastStep = step.Number
 		return step, err
 	}); err != nil {
 		return changelog.Entry{}, fmt.Errorf("read how to take a change back: %w", err)

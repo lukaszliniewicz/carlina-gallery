@@ -245,6 +245,9 @@ func (repository *Repository) prepareNextcloudIntent(ctx context.Context, sessio
 	if err := repository.requireCurrentSession(ctx, transaction, session, true); err != nil {
 		return nextcloudPreparedIntent{}, err
 	}
+	if err := requireNextcloudFolder(ctx, transaction, session.User.ID, target.SourceBindingID); err != nil {
+		return nextcloudPreparedIntent{}, err
+	}
 	membershipRevision, err := requireWriteMembership(ctx, transaction, session.User.ID, target.LibraryID)
 	if err != nil {
 		return nextcloudPreparedIntent{}, err
@@ -312,6 +315,28 @@ func (repository *Repository) prepareNextcloudIntent(ctx context.Context, sessio
 		return nextcloudPreparedIntent{}, fmt.Errorf("commit Nextcloud upload intent: %w", err)
 	}
 	return prepared, nil
+}
+
+// requireNextcloudFolder makes sure that the library still has the folder, and the person
+// their account, until the end of the transaction. The locks have the same order as where
+// package source resolves the target.
+func requireNextcloudFolder(ctx context.Context, transaction pgx.Tx, userID, sourceID string) error {
+	var there bool
+	err := transaction.QueryRow(ctx, `
+		SELECT TRUE FROM carlina.source_bindings AS binding
+		JOIN carlina.source_grants AS source_grant ON source_grant.source_grant_id = binding.nextcloud_source_grant_id
+		JOIN carlina.connector_accounts AS connector ON connector.connector_account_id = source_grant.connector_account_id
+		WHERE binding.source_binding_id = $1::uuid AND binding.state = 'active'
+		  AND source_grant.state = 'active' AND source_grant.grant_revision = binding.authority_revision
+		  AND connector.user_id = $2::uuid AND connector.state = 'active'
+		FOR SHARE OF binding, source_grant, connector`, sourceID, userID).Scan(&there)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrForbidden
+	}
+	if err != nil {
+		return fmt.Errorf("check the folder of a Nextcloud upload: %w", err)
+	}
+	return nil
 }
 
 func queryNextcloudPrepared(row pgx.Row, request CreateRequest,
