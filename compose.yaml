@@ -5,7 +5,7 @@
 #
 #   GALLERY_PORT=8088
 #   GALLERY_ADDRESS=https://photos.example.com
-#   GALLERY_VERSION=1.0.0
+#   GALLERY_VERSION=0.9.0
 #
 # GALLERY_ADDRESS is the address in the browser. It is needed for https, behind
 # a proxy such as Caddy, nginx or Traefik. Without GALLERY_VERSION you get the

@@ -290,7 +290,9 @@ takes at any time, and it reads fewer photos at the same time to suit that. The 
 
 ## Let an assistant set it up
 
-An assistant such as Claude Code, Codex or opencode can do most of this with you.
+An assistant such as Claude Code, Codex or [OpenCode](https://opencode.ai) can do most of this
+with you. OpenCode is free and has free models for which you need no account. Some of them
+learn from what you write, so keep passwords and private things out of it.
 
 **Before the first account** it needs a terminal on the server. Give it this page. It can
 install and start the gallery, write your photo folders into `compose.override.yaml`, and
@@ -359,11 +361,11 @@ unless its configuration has `client_max_body_size 0;`.
 
 The database is brought up to date at the start.
 
-To choose the version yourself, write it into `.env`. With `1.0` you get only corrections of
-that version, and with `1.0.0` nothing changes until you change the number:
+To choose the version yourself, write it into `.env`. With `0.9` you get only corrections of
+that version, and with `0.9.0` nothing changes until you change the number:
 
 ```sh
-GALLERY_VERSION=1.0
+GALLERY_VERSION=0.9
 ```
 
 ## Back up and restore
