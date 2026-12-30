@@ -7,14 +7,14 @@ import { fakeServer, status, type RecordedRequest } from '../test/fake-server';
 import { session } from '../test/fixtures';
 
 const path = '/api/v1/admin/settings/previews';
-const usual = { format: 'jpeg', quality: 'balanced', large_in_advance: false, waiting: 0, failed: 0, others: 0 };
+const usual = { format: 'jpeg', quality: 'balanced', large_in_advance: false, waiting: 0, failed: 0, others: 0, photos: 100_000 };
 
 const meanings = (more: Partial<Meanings> = {}): Meanings => ({
   photos: 100_000, ready: 100_000, measured: false, free_bytes: 200e9,
   choices: [
-    { format: 'jpeg', quality: 'balanced', large_in_advance: false, bytes: 15.2e9, more_bytes: 0, seconds: 70_000, opens_ms: 330, first_opens_ms: 1350 },
-    { format: 'jpeg', quality: 'balanced', large_in_advance: true, bytes: 75.4e9, more_bytes: 60.2e9, seconds: 130_000, opens_ms: 330, first_opens_ms: 330 },
-    { format: 'jxl', quality: 'balanced', large_in_advance: false, bytes: 12.1e9, more_bytes: 0, seconds: 70_000, opens_ms: 310, first_opens_ms: 1350 }
+    { format: 'jpeg', quality: 'balanced', large_in_advance: false, bytes: 15.2e9, more_bytes: 0, again_bytes: 18e9, seconds: 70_000, opens_ms: 330, first_opens_ms: 1350 },
+    { format: 'jpeg', quality: 'balanced', large_in_advance: true, bytes: 75.4e9, more_bytes: 60.2e9, again_bytes: 75.4e9, seconds: 130_000, opens_ms: 330, first_opens_ms: 330 },
+    { format: 'jxl', quality: 'balanced', large_in_advance: false, bytes: 12.1e9, more_bytes: 0, again_bytes: 14e9, seconds: 70_000, opens_ms: 310, first_opens_ms: 1350 }
   ],
   ...more
 });
@@ -86,7 +86,7 @@ describe('preview settings', () => {
 
   it('warns when the files from before leave no space to make them again', async () => {
     const { user } = await show({}, { free_bytes: 10e9 });
-    const warning = await screen.findByText(/for another week, so this takes about 15 GB more for a while\. Only 10 GB are free\./);
+    const warning = await screen.findByText(/for another week, so this takes about 18 GB more for a while\. Only 10 GB are free\./);
     // Another choice has to be saved first, and has a warning of its own.
     await user.click(screen.getByRole('radio', { name: /^JPEG XL/ }));
     expect(warning.isConnected).toBe(false);
@@ -94,7 +94,37 @@ describe('preview settings', () => {
 
   it('counts only the previews from another choice if only these are made again', async () => {
     await show({ others: 50_000 }, { free_bytes: 7e9 });
-    expect(await screen.findByText(/this takes about 7\.6 GB more for a while/)).toBeTruthy();
+    expect(await screen.findByText(/this takes about 9 GB more for a while/)).toBeTruthy();
+  });
+
+  it('warns also when the photos have come, or the disk has got full, since the page was opened', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { server } = await show({ photos: 0 }, { photos: 0, ready: 0, free_bytes: 10e9, choices: meanings().choices.map((one) => ({ ...one, bytes: 0, again_bytes: 0 })) });
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(server.calls(`GET ${path}/choices`)).toHaveLength(1);
+    server.on(`GET ${path}`, usual);
+    server.on(`GET ${path}/choices`, meanings({ free_bytes: 17e9 }));
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(await screen.findByText(/Only 17 GB are free\./)).toBeTruthy();
+    server.on(`GET ${path}/choices`, meanings({ free_bytes: 6e9 }));
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(server.calls(`GET ${path}/choices`)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await screen.findByText(/Only 6 GB are free\./)).toBeTruthy();
+    vi.useRealTimers();
+  });
+
+  it('waits for slow numbers before it asks for them again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { server } = await show({}, { photos: 0, ready: 0 });
+    await vi.advanceTimersByTimeAsync(10);
+    const { promise, resolve } = Promise.withResolvers<Meanings>();
+    server.on(`GET ${path}/choices`, () => promise);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(server.calls(`GET ${path}/choices`)).toHaveLength(2);
+    resolve(meanings());
+    expect(await screen.findByText('For your 100,000 photos')).toBeTruthy();
+    vi.useRealTimers();
   });
 
   it('does not warn when there is space for both', async () => {

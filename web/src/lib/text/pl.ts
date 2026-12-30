@@ -672,7 +672,8 @@ export const pl: Text = {
     failed: 'Ostatnia zmiana się nie powiodła, więc wszystko jest tak jak było. Zapisz ją ponownie.',
     saved: 'Foldery są zapisane.',
     tooManyFolders: 'To zbyt wiele pojedynczych folderów i reguł. Zaznacz zamiast nich folder nadrzędny.',
-    changedElsewhere: 'Ktoś inny właśnie zmienił foldery. Tak wyglądają teraz.'
+    changedElsewhere: 'Ktoś inny właśnie zmienił foldery. Tak wyglądają teraz.',
+    changedUnseen: 'Ktoś inny właśnie zmienił foldery. Nie udało się wczytać, jak wyglądają teraz.'
   },
 
   rules: {

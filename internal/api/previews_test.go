@@ -354,7 +354,7 @@ func TestWhatTheChoicesForPreviewsMean(t *testing.T) {
 	var answer struct {
 		Free int64 `json:"free_bytes"`
 	}
-	const want = `"choices":[{"format":"jxl","quality":"fine","large_in_advance":true,"bytes":6,"more_bytes":0,"seconds":5,"opens_ms":4,"first_opens_ms":3}]}`
+	const want = `"choices":[{"format":"jxl","quality":"fine","large_in_advance":true,"bytes":6,"more_bytes":0,"again_bytes":0,"seconds":5,"opens_ms":4,"first_opens_ms":3}]}`
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK || answer.Free <= 0 ||
 		!strings.HasPrefix(response.Body.String(), `{"photos":9,"ready":7,"measured":false,"free_bytes":`) || !strings.HasSuffix(strings.TrimSpace(response.Body.String()), want) {
 		t.Errorf("status=%d body=%s, %v", response.Code, response.Body, err)

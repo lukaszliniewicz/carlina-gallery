@@ -14,23 +14,28 @@
   let adding = $state(false);
   let message = $state('');
   let problem = $state('');
-  let latest = 0;
+  let turns = 0;
+  /** Whether the newest answer is there. */
+  let latest = Promise.resolve(true);
 
-  onMount(load);
+  onMount(() => void load());
 
-  /** Says whether it worked, or whether somebody has asked again since. */
-  async function load() {
-    const turn = ++latest;
+  /** Says whether the page has what is true now. If somebody asks again meanwhile, the later answer decides. */
+  function load() {
+    return (latest = read(++turns));
+  }
+
+  async function read(turn: number): Promise<boolean> {
     try {
       const [{ users }, directory] = await Promise.all([listUsers(), listLibraryDirectory()]);
-      if (turn !== latest) return true;
+      if (turn !== turns) return latest;
       libraries = directory.libraries;
       // Accounts that are switched off come last.
       people = users.toSorted((a, b) => Number(a.state !== 'active') - Number(b.state !== 'active') || a.display_name.localeCompare(b.display_name));
       problem = '';
       return true;
     } catch {
-      if (turn !== latest) return true;
+      if (turn !== turns) return latest;
       problem = t.common.loadProblem;
       return false;
     }

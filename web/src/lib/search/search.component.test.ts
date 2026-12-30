@@ -156,6 +156,10 @@ describe('search', () => {
     expect(added({ from: '2026-11-29T10:00:00', before: '2026-12-03T10:00:00' })).toMatch(/^Added 29 November\s–\s3 December 2026 or X-T5$/);
     expect(added({ from: '2026-11-29T10:00:00' })).toBe('Added since 29 Nov 2026 or X-T5');
     expect(added({ before: '2026-11-30' })).toBe('Added up to 29 Nov 2026 or X-T5');
+    // The last day can be one of which only a moment counts.
+    expect(added({ before: '2026-11-30T00:00:00' })).toBe('Added up to 29 Nov 2026 or X-T5');
+    expect(added({ before: '2026-11-30T00:00:00.5' })).toBe('Added up to 30 Nov 2026 or X-T5');
+    expect(added({ from: '2026-11-30', before: '2026-11-30T00:00:30' })).toBe('Added 30 November 2026 or X-T5');
   });
 
   it('asks for names that it does not know, and says when there is none', async () => {

@@ -9,9 +9,9 @@
 
   /**
    * `waiting` counts the photos that lack a picture, `failed` those whose file cannot be read, and `others` those with
-   * pictures that were made after another choice.
+   * pictures that were made after another choice. `photos` are all of them.
    */
-  type Status = Choice & { waiting: number; failed: number; others: number };
+  type Status = Choice & { waiting: number; failed: number; others: number; photos: number };
 
   let { auth }: { auth: AuthenticatedSession } = $props();
 
@@ -28,6 +28,8 @@
   const setting = new LiveSetting<Status>('previews', t.previewSettings.loadProblem, (current) => {
     if (!now || same(choice, now)) choice = choiceOf(current);
     now = choiceOf(current);
+    // Photos arrive, and the disk gets full, while the page is open.
+    if (answered === turns && (Date.now() - explained > 60_000 || (current.photos && meanings?.photos === 0))) void explain();
   });
   const status = $derived(setting.status);
   const changed = $derived(!!now && !same(choice, now));
@@ -35,11 +37,24 @@
   /** What it takes to make previews again, because the files from before stay for another week. */
   const again = $derived.by(() => {
     const present = meanings?.choices.find((one) => now && same(one, now));
-    return present && meanings?.photos && status ? present.bytes * Math.min(1, (status.others || meanings.photos) / meanings.photos) : 0;
+    return present && meanings?.photos && status ? present.again_bytes * Math.min(1, (status.others || meanings.photos) / meanings.photos) : 0;
   });
 
+  /** When the page last asked for the numbers. */
+  let explained = 0;
+  let turns = 0;
+  /** The last turn with an answer. Until then, the page does not ask again by itself. */
+  let answered = 0;
+
   // Without these numbers one can choose all the same.
-  const explain = async () => (meanings = await getMeanings().catch(() => meanings));
+  async function explain() {
+    const turn = ++turns;
+    explained = Date.now();
+    const found = await getMeanings().catch(() => meanings);
+    if (turn !== turns) return;
+    meanings = found;
+    answered = turn;
+  }
 
   onMount(() => {
     void explain();

@@ -231,6 +231,24 @@ describe('accounts', () => {
     expect(screen.queryByText(/This is how it is now/)).toBeNull();
   });
 
+  it('does not call old access the present one either if somebody has asked again meanwhile', async () => {
+    const own = `PUT ${members}/${bea.id}`;
+    const { server, user } = show({ [own]: () => status(409, { error: { code: 'access_changed', message: 'x' } }) });
+    const [first, second] = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+    const answers = [first.promise, second.promise];
+    const role = async (name: string) => (await entry(name)).getByLabelText('Access to My photos');
+    const [hers, his] = [await role('Bea'), await role('Cyril')];
+    server.on('GET /api/v1/admin/libraries', () => answers.shift());
+    await user.selectOptions(hers, 'manager');
+    await waitFor(() => expect(answers).toHaveLength(1));
+    await user.selectOptions(his, 'viewer');
+    await waitFor(() => expect(answers).toHaveLength(0));
+    first.resolve(status(503));
+    second.resolve(status(503));
+    expect(await screen.findByText(/Somebody else has just changed this access\. Load the page again/)).toBeTruthy();
+    expect(screen.queryByText(/This is how it is now/)).toBeNull();
+  });
+
   it('sets a new password for somebody who has forgotten theirs', async () => {
     const address = `POST /api/v1/admin/users/${bea.id}/password`;
     const { server, user } = show({ [address]: status(204) });

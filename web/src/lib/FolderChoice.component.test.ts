@@ -252,6 +252,29 @@ describe('choosing folders', () => {
     vi.useRealTimers();
   });
 
+  it('knows that it was too late to stop, and does not say that this was somebody else', async () => {
+    const activation = { id: uuid(600), policy_id: uuid(500), state: 'running' };
+    const after = present(policy('include'), { activation: { ...activation, state: 'completed' } });
+    let next: unknown = after;
+    const server = serve({ [`POST ${base}/selection/activations/${uuid(600)}/cancel`]: () => {
+      server.on(`GET ${base}/selection`, next);
+      return status(409, { error: { code: 'source_conflict', message: 'x' } });
+    } });
+    const person = userEvent.setup();
+    for (next of [after, status(503)]) {
+      server.on(`GET ${base}/selection`, present(policy('exclude'), { activation }));
+      const { unmount } = show();
+      await person.click(await screen.findByRole('button', { name: 'Stop' }));
+      if (next === after) {
+        await screen.findByText('The folders are saved.');
+        expect((await box('Photos')).checked).toBe(true);
+        expect(onchanged).toHaveBeenCalledOnce();
+        expect(screen.queryByRole('alert')).toBeNull();
+      } else expect((await screen.findByRole('alert')).textContent).toBe('This could not be loaded. Try again');
+      unmount();
+    }
+  });
+
   it('asks how far it is only once at a time, so that no late answer undoes a new choice', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const activation = { id: uuid(600), policy_id: uuid(500), state: 'running' };
@@ -328,6 +351,10 @@ describe('choosing folders', () => {
     show();
     await person.click(await box('Work'));
     await person.click(screen.getByRole('button', { name: 'Save' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('This could not be loaded. Try again');
+    expect((await screen.findByRole('alert')).textContent).toBe('Somebody else has just changed the folders. How they are now could not be loaded. Try again');
+    server.on(`GET ${base}/selection`, present(policy('exclude', rule('include', '/2024'))));
+    await person.click(screen.getByRole('button', { name: 'Try again' }));
+    expect((await box('2024')).checked).toBe(true);
+    expect(screen.getByRole('alert').textContent!.trim()).toBe('Somebody else has just changed the folders. This is how they are now.');
   });
 });
