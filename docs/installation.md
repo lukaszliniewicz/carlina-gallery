@@ -344,19 +344,20 @@ unless its configuration has `client_max_body_size 0;`.
 
 ## Update
 
-Make a [backup](#back-up-and-restore) first, because an older version cannot read the
-database of a newer one. Then, in the folder of the gallery:
+1. Make a [backup](#back-up-and-restore), because an older version cannot read the database
+   of a newer one.
+2. Look under [Releases](https://github.com/lukaszliniewicz/carlina-gallery/releases) what is
+   new. If it says there that `compose.yaml` or the scripts have changed, run the first line of
+   [Start it](#start-it) again, in the folder above that of the gallery. Your `.env` and
+   `compose.override.yaml` stay as they are.
+3. In the folder of the gallery, get the new version and start it:
 
-```sh
-docker compose pull
-docker compose up --detach
-```
+   ```sh
+   docker compose pull
+   docker compose up --detach
+   ```
 
-The database is brought up to date at the start. What is new is under
-[Releases](https://github.com/lukaszliniewicz/carlina-gallery/releases). If a version also
-changes `compose.yaml` or the scripts, it says so there. Run the first line of
-[Start it](#start-it) again then, in the folder above. Your `.env` and
-`compose.override.yaml` stay as they are.
+The database is brought up to date at the start.
 
 To choose the version yourself, write it into `.env`. With `1.0` you get only corrections of
 that version, and with `1.0.0` nothing changes until you change the number:

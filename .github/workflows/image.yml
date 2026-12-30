@@ -17,8 +17,9 @@ jobs:
     name: Build the image
     runs-on: ubuntu-24.04
     env:
-      IMAGE: ghcr.io/${{ github.repository }}
-      # Compose uses the images of this version, which are only here.
+      # The name in compose.yaml, also in a copy of this repository, and a version that is
+      # only here. So Compose takes the images that were built just now.
+      IMAGE: ghcr.io/lukaszliniewicz/carlina-gallery
       GALLERY_VERSION: test
     steps:
       - name: Check out repository
