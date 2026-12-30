@@ -90,7 +90,7 @@ func TestTheHistoryOfTheTagsOfALibraryStays(t *testing.T) {
 	assertPostgresCode(t, err, "55000")
 
 	other := testsupport.NewGallery(t, pool, "other-tags")
-	_, err = pool.Exec(ctx, `INSERT INTO carlina.taxonomy_stable_nodes(library_id,node_id,node_key) VALUES($1::uuid,$2::uuid,'schema35-global-unique')`, other.LibraryID, nodeID)
+	_, err = pool.Exec(ctx, `INSERT INTO carlina.taxonomy_stable_nodes(library_id,node_id,node_key) VALUES($1::uuid,$2::uuid,'global-unique')`, other.LibraryID, nodeID)
 	assertPostgresCode(t, err, "23505")
 }
 

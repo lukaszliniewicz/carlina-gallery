@@ -119,7 +119,7 @@ func connectPerson(t *testing.T, address string) connectedPerson {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	fixture, err := testsupport.NewSchema54Fixture(ctx, pool, testsupport.Schema54Suffix("nextcloud-change"))
+	fixture, err := testsupport.NewLibraryFixture(ctx, pool, testsupport.LibrarySuffix("nextcloud-change"))
 	if err != nil {
 		t.Fatal(err)
 	}

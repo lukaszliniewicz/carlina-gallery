@@ -27,7 +27,7 @@ func TestProcessingSelectionAgainstPostgreSQL(t *testing.T) {
 		t.Fatal("open processing selection database:", err)
 	}
 	defer pool.Close()
-	fixture, err := testsupport.NewSchema54Fixture(ctx, pool, "processing."+strconv.FormatInt(time.Now().UnixNano(), 36))
+	fixture, err := testsupport.NewLibraryFixture(ctx, pool, "processing."+strconv.FormatInt(time.Now().UnixNano(), 36))
 	if err != nil {
 		t.Fatal(err)
 	}
