@@ -617,6 +617,70 @@ func TestAnotherFileOnTheWayOutOfTheTrash(t *testing.T) {
 	}
 }
 
+// Nobody hears whether Nextcloud has taken a photo out of the trash. It can still do that
+// later, so the photo keeps the place where it is to go. A refusal is certain.
+func TestARestoreWithoutAnAnswer(t *testing.T) {
+	files := map[string]string{"in/a.jpg": "a", "b.jpg": "b"}
+	begin := func(t *testing.T, answer func(do func() error) error) (g *changing, photo string, attempt func()) {
+		g = inNextcloud(t, files)
+		photo = g.photo("in/a.jpg")
+		if _, err := g.trashFolder(g.at("in"), 1, 0); err != nil {
+			t.Fatal(err)
+		}
+		g.cloud.Answer = func(request, _ string, do func() error) error {
+			if request == "restore" {
+				return answer(do)
+			}
+			return do()
+		}
+		g.begin(photo, sourcemutation.Restore)
+		return g, photo, func() {
+			t.Helper()
+			g.later(t)
+			if _, err := g.worker.RunOnce(t.Context(), 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	place := `SELECT COALESCE(moving_to, '') FROM carlina.source_objects JOIN carlina.source_assets USING (source_object_id) WHERE asset_id = $1::uuid`
+	for name, happens := range map[string]bool{"done after some looks": true, "never done": false} {
+		t.Run(name, func(t *testing.T) {
+			var late func() error
+			g, photo, attempt := begin(t, func(do func() error) error { late = do; return errLost })
+			for range 7 { // More often than a job may fail.
+				attempt()
+				if to := g.text(place, photo); to != g.path("in/a.jpg") {
+					t.Fatalf("the place of the photo is %q", to)
+				}
+			}
+			g.wantState(photo, "restore_pending requested")
+			if happens {
+				if err := late(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g.cloud.Answer = nil
+			attempt()
+			g.wantState(photo, "active completed")
+			g.wantFiles(files)
+		})
+	}
+	t.Run("refused", func(t *testing.T) {
+		g, photo, attempt := begin(t, func(func() error) error { return nextcloud.ErrDAVForbidden })
+		attempt()
+		g.wantState(photo, "trashed rolled_back source.refused")
+		if to := g.text(place, photo); to != "" {
+			t.Errorf("the photo keeps the place %q", to)
+		}
+	})
+	t.Run("only its folder has no answer", func(t *testing.T) {
+		g, photo, attempt := begin(t, func(do func() error) error { return do() })
+		g.cloud.Answer = func(string, string, func() error) error { return errLost }
+		attempt()
+		g.wantState(photo, "trashed rolled_back source.unreachable")
+	})
+}
+
 // What is in the trash of Nextcloud is deleted for good only there.
 func TestNothingInNextcloudIsDeletedForGood(t *testing.T) {
 	g := inNextcloud(t, map[string]string{"in/a.jpg": "a", "b.jpg": "b"})

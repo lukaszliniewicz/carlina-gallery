@@ -594,14 +594,19 @@ func (photo *photoInCloudTrash) Look(ctx context.Context, place, _ string) (stri
 }
 
 func (photo *photoInCloudTrash) Move(ctx context.Context, from, to, _ string) error {
-	if err := photo.makeFolders(ctx, path.Dir(to)); err != nil {
+	if err := photo.makeFolders(ctx, path.Dir(to)); hasNoAnswer(err) {
+		return cloudRefuses(sourcemutation.Unreachable, err) // That was not about the photo.
+	} else if err != nil {
 		return err
 	}
 	find := func() (nextcloud.DAVTrashEntry, error) { return photo.find(ctx, from) }
 	err := cannotChange(photo.outOfTrash(ctx, to, photo.identity, find))
+	if hasNoAnswer(err) {
+		return fmt.Errorf("%w: %s", sourcemutation.ErrMayStillMove, err) //nolint:errorlint
+	}
 	if _, refused := errors.AsType[*CannotChange](err); refused {
 		// Whoever says why a photo cannot move says that it is where it was.
-		if _, left := find(); left != nil || hasNoAnswer(err) {
+		if _, left := find(); left != nil {
 			return fmt.Errorf("a photo has not come all the way out of the trash: %s", err) //nolint:errorlint
 		}
 	}

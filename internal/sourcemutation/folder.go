@@ -52,8 +52,12 @@ func (problem *CannotChange) Error() string {
 }
 func (problem *CannotChange) Unwrap() error { return problem.Cause }
 
-// ErrTaken means that something else already has the name.
-var ErrTaken = errors.New("another file has this name")
+var (
+	// ErrTaken means that something else already has the name.
+	ErrTaken = errors.New("another file has this name")
+	// ErrMayStillMove means that Nextcloud can still move a file, wherever it is now.
+	ErrMayStillMove = errors.New("nobody knows yet what becomes of a file")
+)
 
 // Folders are those that the gallery may change. Package source implements them.
 type Folders interface {
@@ -77,7 +81,7 @@ type Folder interface {
 	Look(ctx context.Context, path, etag string) (identity string, err error)
 	// Move never replaces anything, and does not begin when ctx is over. If the error is
 	// a CannotChange, this call has not moved the file. After any other one, only a look
-	// tells where it is.
+	// tells where it is, and after ErrMayStillMove only a look at some later time.
 	Move(ctx context.Context, from, to, etag string) error
 	// PutBack returns whatever is in the trash at to, if anything is. If its old place
 	// is taken, it gets one with a number.
@@ -219,10 +223,12 @@ func (p *Processor) moveFile(ctx context.Context, job jobs.Job, mutationID strin
 			switch {
 			case err != nil:
 				return errors.Join(cause, err), p.lookLater(ctx, job, mutationID)
-			case place == "":
-				return p.fileStays(ctx, job, mutationID, &CannotChange{Reason: FileChanged, Cause: cause})
 			case place == move.to:
 				return cause, p.fileMoved(ctx, job, mutationID, identity)
+			case errors.Is(cause, ErrMayStillMove):
+				return cause, p.lookLater(ctx, job, mutationID)
+			case place == "":
+				return p.fileStays(ctx, job, mutationID, &CannotChange{Reason: FileChanged, Cause: cause})
 			case errors.Is(cause, ErrTaken):
 				move.to = ""
 			case cause != nil:
