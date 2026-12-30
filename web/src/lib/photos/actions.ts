@@ -11,7 +11,8 @@ import { refusalWords } from './refusals';
 /** The photos with which something is to be done. */
 export type Target = {
   which: () => Which;
-  has: (id: string) => boolean;
+  /** Says of each loaded photo whether it is one of them now, whatever somebody chooses later. */
+  meant: () => (id: string) => boolean;
   /** The photos are about to leave the list, so a page that shows one of them can go on to the next. */
   leave?: () => void;
   /** They are there again. */
@@ -20,7 +21,7 @@ export type Target = {
   above?: string[];
 };
 
-export const only = (photo: Photo): Target => ({ which: () => ({ photos: [photo.id] }), has: (id) => id === photo.id });
+export const only = (photo: Photo): Target => ({ which: () => ({ photos: [photo.id] }), meant: () => (id) => id === photo.id });
 
 function tooMany(which: Which) {
   if (!('photos' in which) || which.photos.length <= most) return false;
@@ -52,8 +53,7 @@ export async function act(
   const which = target.which();
   if (tooMany(which)) return false;
   // While the server works, somebody can choose other photos. These are not meant.
-  const named = 'photos' in which && new Set(which.photos);
-  const meant = (id: string) => (named ? named.has(id) : target.has(id));
+  const meant = target.meant();
   const months = new Set<string>();
   const undo: Back[] = [];
   let changed = 0;

@@ -11,7 +11,7 @@ it('says that a day without a time only moves by whole days', async () => {
   fakeServer({});
   const user = userEvent.setup();
   const photos = monthOfPhotos('2024-07', 2).map((photo) => ({ ...photo, taken: '2024-07-28T00:00:00', day_only: true }));
-  render(DateDialog, { props: { list: new PhotoList({}), target: { which: () => ({ photos: [] }), has: () => true }, count: 2, photos, onclose: () => {} } });
+  render(DateDialog, { props: { list: new PhotoList({}), target: { which: () => ({ photos: [] }), meant: () => () => true }, count: 2, photos, onclose: () => {} } });
   await user.selectOptions(screen.getByRole('combobox'), 'earlier');
   expect(screen.getByText(/becomes/).textContent).toBe('28 July 2024 becomes 28 July 2024.');
   const [days, hours] = screen.getAllByRole('spinbutton');

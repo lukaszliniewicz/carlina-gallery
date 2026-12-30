@@ -24,6 +24,14 @@ export class Chosen {
     return this.everything !== this.marked.has(id);
   }
 
+  /** The same for the photos that are chosen now, also when somebody has chosen others. */
+  meant() {
+    const { everything, marked } = this;
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- It must not change any more.
+    const then = new Set(marked);
+    return (id: string) => everything !== then.has(id);
+  }
+
   mark(photos: Photo[], on: boolean) {
     this.turn += 1;
     for (const { id } of photos) {

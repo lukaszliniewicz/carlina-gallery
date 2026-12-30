@@ -40,7 +40,7 @@
     busy = true;
     const { id, name, path } = to;
     const photos: Target = {
-      which: () => target.which(), has: (photo) => target.has(photo), leave: () => target.leave?.(), back: () => target.back?.(),
+      which: () => target.which(), meant: () => target.meant(), leave: () => target.leave?.(), back: () => target.back?.(),
       above: path.map((folder) => folder.id)
     };
     if (await act(list, photos, [{ move: { to: id, number } }], (moved, along) => t.done.move(moved, name, along))) onclose(true);
