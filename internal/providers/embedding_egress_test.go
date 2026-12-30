@@ -118,13 +118,7 @@ func TestEmbeddingDisclosureMetadataUsesValidatedTransport(t *testing.T) {
 		endpoint string
 		requires bool
 	}{
-		{search.ProviderOpenCLIP, "http://127.0.0.1:9000", false},
-		{search.ProviderOpenCLIP, "http://[::1]:9000", false},
-		{search.ProviderOpenCLIP, "http://localhost:9000", false},
-		{search.ProviderOpenCLIP, "http://openclip:8096", false},
-		{search.ProviderOpenCLIP, "http://192.168.1.20:8096", false},
-		{search.ProviderOpenCLIP, "https://127.0.0.1:9000", false},
-		{search.ProviderOpenCLIP, "https://embedding.example.test", true},
+		{search.ProviderOwn, "", false},
 		{search.ProviderVertex, "", true},
 		{search.ProviderLlamaCPP, "http://127.0.0.1:9000", true},
 		{search.ProviderOpenAIMultimodal, "http://127.0.0.1:9000", true},

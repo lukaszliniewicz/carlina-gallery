@@ -3,7 +3,7 @@
 BEGIN;
 SET LOCAL session_replication_role = replica;
 INSERT INTO carlina.embedding_provider_profiles (provider_id, provider_key, kind, display_name, config_digest, capabilities, requires_disclosure, state)
-VALUES ('00000000-0000-4000-8000-0000000000a1', 'library', 'openclip', 'Model of the library', repeat('a', 64), '{}', false, 'active');
+VALUES ('00000000-0000-4000-8000-0000000000a1', 'library', 'own', 'Model of the library', repeat('a', 64), '{}', false, 'active');
 INSERT INTO carlina.embedding_spaces (space_id, provider_id, space_key, version, display_name, model_id, model_revision, dimension, native_dimension,
     adapter_contract, preprocessing_digest, input_recipe_key, input_format_key, definition_digest, state)
 VALUES ('00000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-0000000000a1', 'library', 1, 'Model of the library', 'library', '1', 768, 768,

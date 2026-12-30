@@ -9,7 +9,7 @@ import { extraOf } from './api';
 
 const path = '/api/v1/admin/settings/ai';
 const local = {
-  key: 'local', kind: 'openclip', name: 'Search service', endpoint: 'http://search.home:8096', has_credential: true, timeout_seconds: 60, can_describe: false,
+  key: 'local', kind: 'openai_multimodal', name: 'Search service', endpoint: 'http://search.home:8096', has_credential: true, timeout_seconds: 60, can_describe: false,
   models: [{ space_id: uuid(1), name: 'SigLIP2', dimension: 768, state: 'ready', problem: '' }]
 };
 const google = {

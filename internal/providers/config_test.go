@@ -12,14 +12,11 @@ import (
 // models. Another value would make all photos be processed again.
 func TestTheIdentityOfTheKnownModelsNeverChanges(t *testing.T) {
 	t.Parallel()
-	for kind, want := range map[search.ProviderKind]string{
-		search.ProviderOpenCLIP: "8824fccca0038a34488cfd062538667895b59f451a78981cbea254b16d6ae74e",
-		search.ProviderVertex:   "a58796f4aeb8e82a2c85940e924488d752a1c3dce91ec48139a1a11e6406d1aa",
+	vertex, _ := Builtin(search.ProviderVertex)
+	for want, config := range map[string]ProviderConfig{
+		"58a9827c75a4fcf2108059476d84ec743d8b642a96d27679f57f16f9409555e9": Own(),
+		"a58796f4aeb8e82a2c85940e924488d752a1c3dce91ec48139a1a11e6406d1aa": vertex,
 	} {
-		config, known := Builtin(kind)
-		if !known {
-			t.Fatalf("%s is not known", kind)
-		}
 		// PostgreSQL sorts the keys of a saved record anew.
 		var preprocessing map[string]any
 		if err := json.Unmarshal(config.Spaces[0].Preprocessing, &preprocessing); err != nil {
@@ -28,8 +25,8 @@ func TestTheIdentityOfTheKnownModelsNeverChanges(t *testing.T) {
 		reordered := config.Spaces[0]
 		reordered.Preprocessing, _ = json.MarshalIndent(preprocessing, "", "  ")
 		for _, space := range []SpaceConfig{config.Spaces[0], reordered} {
-			if digest, err := DefinitionDigest(kind, space); err != nil || digest != want {
-				t.Errorf("%s: digest %s, %v, want %s", kind, digest, err, want)
+			if digest, err := DefinitionDigest(config.Kind, space); err != nil || digest != want {
+				t.Errorf("%s: digest %s, %v, want %s", config.Kind, digest, err, want)
 			}
 		}
 	}
@@ -37,7 +34,7 @@ func TestTheIdentityOfTheKnownModelsNeverChanges(t *testing.T) {
 
 func TestOnlyTheDestinationAndTheKeyFenceAProvider(t *testing.T) {
 	t.Parallel()
-	config := testProvider("http://127.0.0.1:18096", search.ProviderOpenCLIP)
+	config := testProvider("http://127.0.0.1:18096", search.ProviderOpenAIMultimodal)
 	_, base := testRegistryAndSpace(t, config, "")
 	for name, test := range map[string]struct {
 		change func(*ProviderConfig)
@@ -64,7 +61,7 @@ func TestOnlyTheDestinationAndTheKeyFenceAProvider(t *testing.T) {
 
 func TestNormalizeFillsInDefaultsAndRefusesWhatCannotWork(t *testing.T) {
 	t.Parallel()
-	normalized, err := testProvider("http://openclip:8096", search.ProviderOpenCLIP).Normalize()
+	normalized, err := testProvider("http://models:8096", search.ProviderOpenAIMultimodal).Normalize()
 	if err != nil || normalized.RequestTimeout != "60s" || normalized.MaxImageBytes != 16<<20 {
 		t.Fatalf("defaults = %+v, %v", normalized, err)
 	}
@@ -81,13 +78,13 @@ func TestNormalizeFillsInDefaultsAndRefusesWhatCannotWork(t *testing.T) {
 		"no space":        {func(config *ProviderConfig) { config.Spaces = nil }, "between 1 and 32 spaces"},
 		"duplicate space": {func(config *ProviderConfig) { config.Spaces = append(config.Spaces, config.Spaces[0]) }, "duplicated"},
 	} {
-		config := testProvider("http://127.0.0.1:18096", search.ProviderOpenCLIP)
+		config := testProvider("http://127.0.0.1:18096", search.ProviderOpenAIMultimodal)
 		test.change(&config)
 		if _, err := config.Normalize(); err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "secret") {
 			t.Errorf("%s: %v, want containing %q", name, err, test.want)
 		}
 	}
-	config := testProvider("http://127.0.0.1:18096", search.ProviderOpenCLIP)
+	config := testProvider("http://127.0.0.1:18096", search.ProviderOpenAIMultimodal)
 	registry, _ := testRegistryAndSpace(t, config, "")
 	if err := registry.Add(config, nil); err == nil || !strings.Contains(err.Error(), "duplicated") {
 		t.Fatalf("the same provider twice: %v", err)
@@ -129,12 +126,12 @@ func TestModelsBehindAChangeableNameNeedAnAttestation(t *testing.T) {
 			want:   "must be supplied together",
 		},
 		{
-			name: "incomplete pair", kind: search.ProviderOpenCLIP,
-			mutate: func(space *SpaceConfig) { space.AttestationText = "canary" },
+			name: "incomplete pair", kind: search.ProviderOpenAIMultimodal,
+			mutate: func(space *SpaceConfig) { space.AttestationSHA256, space.AttestationImageSHA256 = "", "" },
 			want:   "supplied together",
 		},
 		{
-			name: "uppercase digest", kind: search.ProviderOpenCLIP,
+			name: "uppercase digest", kind: search.ProviderOpenAIMultimodal,
 			mutate: func(space *SpaceConfig) {
 				space.AttestationText = "canary"
 				space.AttestationSHA256 = strings.ToUpper(strings.Repeat("a", 64))

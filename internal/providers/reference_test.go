@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -19,26 +20,24 @@ func TestAProviderIsRecognisedByAnswersThatAreClose(t *testing.T) {
 	// drift is added to every answer; swapped stands for another model.
 	var drift atomic.Int64
 	var swapped atomic.Bool
-	builtin, _ := Builtin(search.ProviderOpenCLIP)
-	known := builtin.Spaces[0]
+	config := testProvider("", search.ProviderOpenAIMultimodal)
+	known := config.Spaces[0]
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		if request.URL.Path == "/v1/models" {
-			_ = json.NewEncoder(writer).Encode(map[string]any{"models": []any{map[string]any{
-				"id": known.ModelID, "revision": known.ModelRevision, "dimension": known.Dimension,
-			}}})
+			_ = json.NewEncoder(writer).Encode(map[string]any{"data": []any{map[string]any{"id": known.ModelID}}})
 			return
 		}
-		var payload openCLIPEmbeddingRequest
+		var payload openAIMultimodalEmbeddingRequest
 		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil || len(payload.Input) != 1 {
 			http.Error(writer, "bad request", http.StatusBadRequest)
 			return
 		}
 		contrast, _ := contrastAttestationImagePNG()
 		vector := testVector(known.Dimension, 3, 4)
-		if payload.Input[0].Type == "image" {
+		if picture := payload.Input[0].Content[0].ImageURL; picture != nil {
 			vector = testVector(known.Dimension, 5, 12)
-			if payload.Input[0].Data == base64.StdEncoding.EncodeToString(contrast) {
+			if strings.HasSuffix(picture.URL, base64.StdEncoding.EncodeToString(contrast)) {
 				vector = testVector(known.Dimension, 12, -5)
 			}
 		}
@@ -47,13 +46,11 @@ func TestAProviderIsRecognisedByAnswersThatAreClose(t *testing.T) {
 			vector[0], vector[3] = 0, vector[0]
 		}
 		_ = json.NewEncoder(writer).Encode(map[string]any{
-			"model": known.ModelID, "revision": known.ModelRevision, "dimension": known.Dimension,
-			"data": []any{map[string]any{"index": 0, "embedding": vector}},
+			"model": known.ModelID, "data": []any{map[string]any{"index": 0, "embedding": vector}},
 		})
 	}))
 	defer server.Close()
 
-	config := builtin
 	config.Endpoint = server.URL
 	digest, err := DefinitionDigest(config.Kind, known)
 	if err != nil {

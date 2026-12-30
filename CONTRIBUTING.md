@@ -27,13 +27,13 @@ pgvector and PostGIS, holds the catalogue and the job queue.
 | `internal/previews`, `internal/faces` | Which photos have their previews, which were searched for faces, the vectors of these faces, and which files can go |
 | `internal/people` | Whose these faces are: the job that sorts them, what somebody says about them, and the way back |
 | `internal/search`, `internal/providers` | Search by meaning, and the AI services it can use |
+| `internal/searchmodel` | The model for it that the gallery runs itself. `python3 scripts/make_search_model.py` makes its files |
 | `internal/consents` | Which photos an AI service outside the house may have |
 | `internal/queue`, `internal/descriptions` | The queue of photos that AI models describe, and what they have seen |
 | `internal/placenames` | The list of places and where a photo was taken. `python3 scripts/make_places.py` makes a new list |
 | `internal/identity` | Accounts, sessions, libraries and their members |
 | `db/migrations` | The database schema |
 | `web` | The web interface |
-| `services/openclip` | The optional local search model, in Python |
 | `dev` | The development environment and the browser checks |
 
 ## Set up and run
