@@ -2,7 +2,9 @@ package source
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"sync/atomic"
 	"time"
 )
@@ -115,7 +117,11 @@ func (scan *scan) watch(folder scanFolder) error {
 	if scan.selection.leavesOut(below) {
 		return nil
 	}
-	if lookout.watches.add(tree.folder, folder.Path) != nil {
+	err = lookout.watches.add(tree.folder, folder.Path)
+	if errors.Is(err, fs.ErrPermission) && below != "/" {
+		return nil // The watch of the folder above says when the gallery may read it.
+	}
+	if err != nil {
 		// Other programs share the limit. With only some of the folders watched, they
 		// would have nothing left, and the scans would have to be as frequent.
 		lookout.close()
