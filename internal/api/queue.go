@@ -143,13 +143,14 @@ func registerQueueRoutes(mux *routes, dependencies Dependencies) {
 			Name string          `json:"name"`
 			As   json.RawMessage `json:"as"`
 		}) (any, error) {
+			var word string
 			var known struct {
 				Tag string `json:"tag"`
 			}
 			decision := queue.Decision{Name: body.Name, KnownOnly: !isFor(person.Session, identity.ScopeTagList)}
-			switch as := string(body.As); {
-			case as == `"new"`:
-			case as == `"ignore"`:
+			switch aWord := json.Unmarshal(body.As, &word) == nil; {
+			case aWord && word == "new":
+			case aWord && word == "ignore":
 				decision.Ignore = true
 			case json.Unmarshal(body.As, &known) == nil && known.Tag != "":
 				decision.Tag = known.Tag

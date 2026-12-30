@@ -269,8 +269,13 @@ func Give(ctx context.Context, transaction pgx.Tx, actor Actor, libraryID, provi
 	if len(sourceIDs) > maximumSources || slices.ContainsFunc(sourceIDs, func(id string) bool { return !uuidPattern.MatchString(id) }) {
 		return ErrInvalid
 	}
-	// Who stores a vector holds this row, and it stands for the consents as well. The
-	// sources come after it, as everywhere.
+	// Who stores a vector holds this row, and it stands for the consents as well. A library
+	// without the settings of search has none yet. The sources come after it, as everywhere.
+	if _, err := transaction.Exec(ctx, `
+		INSERT INTO carlina.library_search (library_id, enabled, changed_by) VALUES ($1::uuid, false, $2::uuid)
+		ON CONFLICT (library_id) DO NOTHING`, libraryID, actor.UserID); err != nil {
+		return fmt.Errorf("prepare the consents of a library: %w", err)
+	}
 	for _, lock := range []string{
 		`SELECT FROM carlina.library_search WHERE library_id = $1::uuid FOR UPDATE`,
 		`SELECT FROM carlina.source_bindings WHERE library_id = $1::uuid ORDER BY source_binding_id FOR SHARE`,

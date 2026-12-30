@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/consents"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/queue"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
@@ -127,6 +128,46 @@ func TestAPauseEndsAProblem(t *testing.T) {
 	f.wait(11)
 	f.same("jobs after a claim has run out", jobs(), "[{ {home small} false}]")
 	f.same("the entry", f.counts(id), "waiting 1: 0 done, 0 skipped, 0 failed")
+}
+
+// Somebody orders more from a model that is in trouble. One photo shows whether that is
+// over. If not, the new entry waits as long as the others.
+func TestANewEntryOfAModelInTrouble(t *testing.T) {
+	f := open(t)
+	f.photos(3)
+	itself := f.itself()
+	f.allow(true, false)
+	f.add(order(atHome))
+	writer := queue.Writer{Provider: "home", Model: "small"}
+	f.must(f.queue.Rest(t.Context(), writer, queue.ProblemLimit))
+	f.wait(20)
+	f.must(f.queue.Rest(t.Context(), writer, queue.ProblemLimit))
+	f.add(order(atHome))
+	jobs, err := f.queue.Jobs(t.Context())
+	f.must(err)
+	if len(jobs) != 1 || !jobs[0].Trying {
+		t.Errorf("jobs with a new entry = %+v", jobs)
+	}
+	f.must(f.queue.GiveBack(t.Context(), itself, f.next(itself, "", 1).Claim, 0))
+	f.must(f.queue.Rest(t.Context(), writer, queue.ProblemLimit))
+	f.same("the rests in minutes", f.query(`SELECT string_agg(round(EXTRACT(epoch FROM rests_until - now()) / 60)::text, ' ') FROM carlina.queue_entries`), "20 20")
+	f.same("problems", f.query(`SELECT count(DISTINCT problem_since)::text FROM carlina.queue_entries`), "1")
+	f.must(f.queue.Works(t.Context(), writer))
+	jobs, err = f.queue.Jobs(t.Context())
+	f.must(err)
+	if len(jobs) != 1 || jobs[0].Trying {
+		t.Errorf("jobs when it works again = %+v", jobs)
+	}
+}
+
+func TestAModelMayHaveALongName(t *testing.T) {
+	f := open(t)
+	f.photos(1)
+	itself := f.itself()
+	f.allow(true, false)
+	itself.Model = strings.Repeat("m", providers.MaximumModelNameLength)
+	f.add(order(func(order *queue.Order) { order.Writer = queue.Writer{Provider: "home", Model: itself.Model} }))
+	f.same("photos for it", len(f.next(itself, "", 1).Photos), 1)
 }
 
 // Between the claim and the moment at which the picture leaves the house, everything can

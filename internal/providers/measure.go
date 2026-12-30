@@ -18,8 +18,10 @@ const (
 	// is still the same shows in its answers to the attestation inputs.
 	unversionedModel = "unversioned"
 
-	maximumListedModels    = 50
-	maximumModelNameLength = 200
+	maximumListedModels = 50
+
+	// MaximumModelNameLength limits the name of a model wherever somebody gives one.
+	MaximumModelNameLength = 200
 )
 
 // Measure finds out what a model that somebody runs or rents returns. The config
@@ -120,7 +122,7 @@ func modelNotFound(names []string) error {
 		if len(models) == maximumListedModels {
 			break
 		}
-		if name != "" && len(name) <= maximumModelNameLength && strings.IndexFunc(name, func(character rune) bool {
+		if name != "" && len(name) <= MaximumModelNameLength && strings.IndexFunc(name, func(character rune) bool {
 			return character == unicode.ReplacementChar || !unicode.IsPrint(character)
 		}) < 0 {
 			models = append(models, name)

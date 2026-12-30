@@ -16,6 +16,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
@@ -121,7 +122,7 @@ type Task struct {
 // is over.
 func (service *Service) Next(ctx context.Context, worker Worker, wanted Wanted) (Batch, error) {
 	var err error
-	if worker.Model, err = tidy("the name of the model", worker.Model, 1, 128); err != nil {
+	if worker.Model, err = tidy("the name of the model", worker.Model, 1, providers.MaximumModelNameLength); err != nil {
 		return Batch{}, err
 	}
 	if err := wanted.Check(); err != nil {
@@ -149,13 +150,10 @@ func (service *Service) Next(ctx context.Context, worker Worker, wanted Wanted) 
 				break
 			}
 			if errors.Is(err, errNoneAllowed) {
-				if err := service.allowed(ctx, id, false); err != nil {
+				if err := service.notAllowed(ctx, id); err != nil {
 					return Batch{}, err
 				}
 				break
-			}
-			if err == nil && len(batch.Photos) > 0 && worker.Provider != "" {
-				err = service.allowed(ctx, id, true)
 			}
 			if err != nil || len(batch.Photos) > 0 {
 				return batch, err
@@ -204,12 +202,17 @@ func (service *Service) claim(ctx context.Context, worker Worker, id string, wan
 		}
 		var entry entry
 		var before int64 // photos from this position on are not given out yet
-		// Whoever pauses or removes the entry waits for this claim.
+		// Whoever pauses or removes the entry waits for this claim. Only the gallery itself
+		// changes the entry as well, below.
+		lock := "SHARE"
+		if worker.Provider != "" {
+			lock = "NO KEY UPDATE"
+		}
 		err := transaction.QueryRow(ctx, `
 			SELECT `+entryColumns+`, CASE WHEN trial IS NULL THEN 9223372036854775807 ELSE 0 END,
 				gen_random_uuid()::text, now() + $2 * interval '1 minute'
 			FROM carlina.queue_entries AS entry
-			WHERE entry_id = $1::uuid AND NOT paused AND removed_at IS NULL FOR SHARE`, id, wanted.Minutes).
+			WHERE entry_id = $1::uuid AND NOT paused AND removed_at IS NULL FOR `+lock, id, wanted.Minutes).
 			Scan(append(entry.fields(), &before, &batch.Claim, &batch.Until)...)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNoneWaiting
@@ -258,6 +261,14 @@ func (service *Service) claim(ctx context.Context, worker Worker, id string, wan
 			WHERE photo.entry_id = $1::uuid AND photo.asset_id = given.asset_id`,
 			id, batch.Claim, batch.Until, session, worker.Model, photos, versions); err != nil {
 			return fmt.Errorf("claim photos of the queue: %w", err)
+		}
+		if worker.Provider == "" {
+			return nil
+		}
+		if _, err := transaction.Exec(ctx, `
+			UPDATE carlina.queue_entries SET problem = NULL, problem_since = NULL, rests_until = NULL
+			WHERE entry_id = $1::uuid AND problem = '`+ProblemNotAllowed+`'`, id); err != nil {
+			return fmt.Errorf("note that a provider may have photos: %w", err)
 		}
 		return nil
 	})
@@ -448,6 +459,12 @@ type Answer struct {
 	Skip string `json:"skip,omitempty"`
 	// Failed is why there is no result.
 	Failed string `json:"failed,omitempty"`
+}
+
+// Unanswered says whether an answer has no result. A model that skips a photo although
+// nobody has asked it to choose has not answered either.
+func (batch Batch) Unanswered(answer Answer) bool {
+	return answer.Failed != "" || answer.Skip != "" && !batch.choosy
 }
 
 // What has become of an answer.

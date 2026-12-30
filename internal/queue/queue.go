@@ -29,6 +29,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 )
 
 // Actor is a person, with the session in which they or their program ask.
@@ -171,7 +172,7 @@ func (writer *Writer) check() error {
 		return photolist.InputError("say which provider is to describe the photos")
 	}
 	var err error
-	writer.Model, err = tidy("the name of the model", writer.Model, 1, 128)
+	writer.Model, err = tidy("the name of the model", writer.Model, 1, providers.MaximumModelNameLength)
 	return err
 }
 

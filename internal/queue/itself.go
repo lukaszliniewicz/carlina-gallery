@@ -46,8 +46,8 @@ const (
 type Job struct {
 	UserID string
 	Writer Writer
-	// Trying means that the model has not described anything since it had a problem. One
-	// photo is enough to see whether it is over.
+	// Trying means that the model has not described anything since it had a problem, with
+	// any entry. One photo is enough to see whether it is over.
 	Trying bool
 }
 
@@ -58,7 +58,9 @@ func (service *Service) Jobs(ctx context.Context) ([]Job, error) {
 		return nil, err
 	}
 	rows, _ := service.pool.Query(ctx, `
-		SELECT user_id::text, provider, model, bool_or(problem IS NOT NULL AND problem <> '`+ProblemNotAllowed+`')
+		SELECT user_id::text, provider, model, EXISTS (
+			SELECT FROM carlina.queue_entries AS other
+			WHERE other.provider = entry.provider AND other.model = entry.model AND other.removed_at IS NULL AND other.problem <> '`+ProblemNotAllowed+`')
 		FROM carlina.queue_entries AS entry
 		WHERE provider IS NOT NULL AND NOT paused AND removed_at IS NULL AND (rests_until IS NULL OR rests_until <= now())
 		  AND EXISTS (SELECT FROM carlina.users AS person WHERE person.user_id = entry.user_id AND person.state = 'active')
@@ -245,11 +247,17 @@ func (service *Service) Picture(ctx context.Context, worker Worker, digest, clai
 }
 
 // Rest keeps the gallery from asking a model for a while because of a problem. The
-// longer the problem lasts, the longer is the rest, from one minute up to 30.
+// longer the problem lasts, the longer is the rest, from one minute up to 30. An entry
+// that has come later rests as long as the others.
 func (service *Service) Rest(ctx context.Context, writer Writer, problem string) error {
 	if _, err := service.pool.Exec(ctx, `
-		UPDATE carlina.queue_entries SET problem = $3, problem_since = COALESCE(problem_since, now()),
-			rests_until = now() + LEAST(GREATEST(now() - problem_since, interval '1 minute'), interval '30 minutes')
+		WITH known AS (
+			SELECT COALESCE(min(problem_since), now()) AS since FROM carlina.queue_entries
+			WHERE provider = $1 AND model = $2 AND removed_at IS NULL AND problem <> '`+ProblemNotAllowed+`'
+		)
+		UPDATE carlina.queue_entries SET problem = $3, problem_since = known.since,
+			rests_until = now() + LEAST(GREATEST(now() - known.since, interval '1 minute'), interval '30 minutes')
+		FROM known
 		WHERE provider = $1 AND model = $2 AND removed_at IS NULL AND problem IS DISTINCT FROM '`+ProblemNotAllowed+`'`, writer.Provider, writer.Model, problem); err != nil {
 		return fmt.Errorf("rest from the queue: %w", err)
 	}
@@ -276,16 +284,13 @@ func (service *Service) TryAgain(ctx context.Context, provider string) error {
 	return nil
 }
 
-// allowed notes whether the libraries let the provider have some of the photos that are
-// left in an entry. If not, it looks again after a while, because somebody may allow it.
-func (service *Service) allowed(ctx context.Context, entry string, allowed bool) error {
-	change := `UPDATE carlina.queue_entries SET problem = '` + ProblemNotAllowed + `', rests_until = now() + interval '5 minutes',
-		problem_since = CASE problem WHEN '` + ProblemNotAllowed + `' THEN problem_since ELSE now() END WHERE entry_id = $1::uuid`
-	if allowed {
-		change = `UPDATE carlina.queue_entries SET problem = NULL, problem_since = NULL, rests_until = NULL
-			WHERE entry_id = $1::uuid AND problem = '` + ProblemNotAllowed + `'`
-	}
-	if _, err := service.pool.Exec(ctx, change, entry); err != nil {
+// notAllowed notes that the libraries do not let the provider have the photos that are left
+// in an entry. It looks again after a while, because somebody may allow it.
+func (service *Service) notAllowed(ctx context.Context, entry string) error {
+	if _, err := service.pool.Exec(ctx, `
+		UPDATE carlina.queue_entries SET problem = '`+ProblemNotAllowed+`', rests_until = now() + interval '5 minutes',
+			problem_since = CASE problem WHEN '`+ProblemNotAllowed+`' THEN problem_since ELSE now() END
+		WHERE entry_id = $1::uuid`, entry); err != nil {
 		return fmt.Errorf("note what a provider may have: %w", err)
 	}
 	return nil

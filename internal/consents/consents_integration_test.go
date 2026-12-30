@@ -3,6 +3,7 @@
 package consents_test
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -198,7 +199,7 @@ func TestAConsentWaitsForAResult(t *testing.T) {
 		go func() { given <- f.give(f.UserID, "far", true) }()
 		select {
 		case err := <-given:
-			t.Errorf("the consent did not wait: %v", err)
+			return fmt.Errorf("the consent did not wait: %w", cmp.Or(err, errors.New("it was given")))
 		case <-time.After(300 * time.Millisecond):
 		}
 		return nil
@@ -208,4 +209,29 @@ func TestAConsentWaitsForAResult(t *testing.T) {
 	if err := <-given; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Nobody has opened the settings of search for the library, so there is nothing yet that
+// the first consent could hold.
+func TestTwoFirstConsentsAtOnce(t *testing.T) {
+	f := open(t)
+	given := make(chan error, 1)
+	if err := pgx.BeginFunc(t.Context(), f.pool, func(transaction pgx.Tx) error {
+		if err := consents.Give(t.Context(), transaction, consents.Actor{UserID: f.UserID}, f.LibraryID, f.provider, true, []string{f.folder}); err != nil {
+			return err
+		}
+		go func() { given <- f.give(f.UserID, "far", true) }()
+		select {
+		case err := <-given:
+			return fmt.Errorf("the second consent did not wait: %w", cmp.Or(err, errors.New("it was given")))
+		case <-time.After(300 * time.Millisecond):
+			return nil
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-given; err != nil {
+		t.Fatalf("the second consent: %v", err)
+	}
+	f.expect("the last one counts", "[uploads]", "[uploads]")
 }

@@ -519,6 +519,36 @@ func TestTheModelForSearchIsAnAdministratorsChoice(t *testing.T) {
 	}
 }
 
+// A computer has moved, and another one with the same model stands at the old address.
+func TestAModelComesToAnAddressThatAnotherHasLeft(t *testing.T) {
+	g := openGallery(t)
+	reply := func(asked testsupport.ChatRequest) (int, string) { return http.StatusOK, asked.Colour() }
+	first, second := testsupport.NewChatServer(t, reply), testsupport.NewChatServer(t, reply)
+	input := NewProvider{Kind: search.ProviderOpenAICompatible, Endpoint: first, Model: &NewModel{ID: "model"}}
+	moved, err := g.server.Connect(g.ctx, g.admin, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.server.Change(g.ctx, g.admin, moved.Key, ProviderChange{Name: "Moved", Endpoint: second, TimeoutSeconds: 60}); err != nil {
+		t.Fatal(err)
+	}
+	another, err := g.server.Connect(g.ctx, g.admin, input)
+	if err != nil || another.Key == moved.Key || another.Endpoint != first || len(g.providers(t)) != 2 {
+		t.Fatalf("the model at the old address: %+v, %v", another, err)
+	}
+	if _, err := g.server.Connect(g.ctx, g.admin, input); !errors.Is(err, ErrAlreadyConnected) {
+		t.Errorf("connected twice: %v", err)
+	}
+}
+
+func TestATestWaitsAsLongAsAPhotoMayTake(t *testing.T) {
+	for timeout, want := range map[string]time.Duration{"60s": 5 * time.Minute, "10m": 20 * time.Minute, "1h": LongestTest} {
+		if got := describingTestTimeout(providers.ProviderConfig{RequestTimeout: timeout}); got != want {
+			t.Errorf("with %s for a photo: %s, want %s", timeout, got, want)
+		}
+	}
+}
+
 func TestAModelThatDescribesPhotosIsConnected(t *testing.T) {
 	g := openGallery(t)
 	var strict, broken atomic.Bool

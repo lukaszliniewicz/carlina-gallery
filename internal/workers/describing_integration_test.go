@@ -59,6 +59,8 @@ func (buffer *lockedBuffer) Write(text []byte) (int, error) {
 }
 
 func (f *describingFixture) Registry(context.Context) (*providers.Registry, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
 	return f.registry, nil
 }
 
@@ -255,6 +257,8 @@ func TestAWeekNeedsNobody(t *testing.T) {
 		{"another key", always(http.StatusUnauthorized, ""), "refused"},
 		{"half an answer", always(testsupport.ChatHalf, "Something about the family"), "no_answer"},
 		{"nonsense", always(http.StatusOK, "Something about the family"), "refused"},
+		{"no eyes", always(http.StatusOK, `{"failed": "I see no family"}`), "refused"},
+		{"no wish", always(http.StatusOK, `{"skip": "I see no family"}`), "refused"},
 		{"nothing", always(testsupport.ChatSilence, ""), "no_answer"},
 	} {
 		f.behave(trouble.mood)
@@ -368,6 +372,79 @@ func TestAModelThatOnlyFailsIsNotAskedAllTheTime(t *testing.T) {
 		f.expect(name, f.state(id), "waiting 0/0/0 of 12 refused")
 		f.wait(60)
 	}
+}
+
+// The model has done its work. That the photo has another file by now is not its fault.
+func TestAPhotoChangesWhileAModelLooks(t *testing.T) {
+	f := newDescribingFixture(t)
+	photo := f.AddPhoto(t, testsupport.Original{Name: "holiday.jpg"})
+	f.picture(photo, 1)
+	f.allow(true)
+	id := f.order(f.UserID, "caption")
+	changed := make(chan error, 1)
+	f.behave(func(asked testsupport.ChatRequest) (int, string) {
+		if len(changed) == 0 {
+			_, err := testsupport.InsertRevision(f.Context(), f.pool, photo.AssetID, testsupport.Original{Name: "holiday.jpg"})
+			changed <- err
+		}
+		return wellBehaved(asked)
+	})
+	f.must(f.entries.Rest(t.Context(), queue.Writer{Provider: "home", Model: "model"}, queue.ProblemLimit))
+	f.wait(1)
+	f.once()
+	f.must(<-changed)
+	f.expect("the entry", f.state(id), "waiting 0/0/0 of 1 limit")
+	f.expect("strikes", f.query(strikes), "0")
+	f.expect("the rest", f.query(`SELECT (rests_until > now())::text FROM carlina.queue_entries`), "false")
+}
+
+// Somebody has repaired the provider while a question to it as it was before is still on
+// its way.
+func TestAnOldFailureSaysNothingAboutARepairedProvider(t *testing.T) {
+	f := newDescribingFixture(t)
+	f.add(1)
+	f.allow(true)
+	id := f.order(f.UserID, "caption")
+	f.behave(func(testsupport.ChatRequest) (int, string) {
+		f.mutex.Lock()
+		defer f.mutex.Unlock()
+		repaired := *f.registry
+		f.registry = &repaired
+		return http.StatusTooManyRequests, ""
+	})
+	f.once()
+	f.expect("after the old failure", f.state(id), "waiting 0/0/0 of 1")
+	f.behave(func(testsupport.ChatRequest) (int, string) { return http.StatusTooManyRequests, "" })
+	f.once()
+	f.expect("after a new one", f.state(id), "waiting 0/0/0 of 1 limit")
+}
+
+// The answer has taken nearly all of its time, and the check of the provider takes more.
+func TestAPhotoStaysWithTheGalleryDuringTheCheck(t *testing.T) {
+	f := newDescribingFixture(t)
+	f.add(1)
+	f.allow(true)
+	f.order(f.UserID, "caption")
+	kept := make(chan bool, 10)
+	f.behave(func(asked testsupport.ChatRequest) (int, string) {
+		if colour := asked.Colour(); colour != "" {
+			var here bool
+			if err := f.pool.QueryRow(f.Context(), `SELECT EXISTS (SELECT FROM carlina.queue_photos WHERE state = 'claimed' AND claimed_until > now())`).Scan(&here); err != nil {
+				t.Error(err)
+			}
+			kept <- here
+			return http.StatusOK, colour
+		}
+		if _, err := f.pool.Exec(f.Context(), `UPDATE carlina.queue_photos SET claimed_until = now()`); err != nil {
+			t.Error(err)
+		}
+		return http.StatusOK, "Something about the family"
+	})
+	f.once()
+	if len(kept) != 2 || !<-kept || !<-kept {
+		t.Error("others can take the photo during the check")
+	}
+	f.expect("strikes", f.query(strikes), "1")
 }
 
 func TestPeopleTakeTurns(t *testing.T) {

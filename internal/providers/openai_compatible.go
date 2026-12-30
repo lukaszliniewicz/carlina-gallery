@@ -48,7 +48,7 @@ const (
 
 func (model DescribingModel) normalize() (*DescribingModel, error) {
 	model.ID = strings.TrimSpace(model.ID)
-	if model.ID == "" || len(model.ID) > maximumModelNameLength {
+	if model.ID == "" || len(model.ID) > MaximumModelNameLength {
 		return nil, errors.New("a provider that describes photos needs the name of its model")
 	}
 	if model.AtOnce < 1 || model.AtOnce > maximumAtOnce {
@@ -226,8 +226,16 @@ func MeasureDescribing(ctx context.Context, config ProviderConfig, credential []
 // explain finds out why a server has refused a question: it may not have the model, not
 // have this interface at this address, or have a model that sees no pictures.
 func (adapter *chatAdapter) explain(ctx context.Context, provider ProviderConfig, refusal error) error {
+	// Words alone come first. Some servers list a model under another name than the one to
+	// which it answers.
+	wordsOnly := provider
+	wordsOnly.Describes = &DescribingModel{ID: provider.Describes.ID, Extra: provider.Describes.Extra, Answers: answersAsText}
+	_, err := adapter.describe(ctx, wordsOnly, VisionRequest{Instructions: "Answer with an empty JSON object.", ResponseSchema: json.RawMessage(`{"type":"object"}`)})
+	if err == nil || ErrorCode(err) == "vision.response_invalid" {
+		return &ProviderError{Code: "provider.capability_mismatch", Err: ErrProviderUnavailable}
+	}
 	var models openAIMultimodalModelsResponse
-	err := providerJSONRequest(ctx, adapter.client, http.MethodGet, provider.Endpoint+"/models", adapter.bearer, nil, &models)
+	err = providerJSONRequest(ctx, adapter.client, http.MethodGet, provider.Endpoint+"/models", adapter.bearer, nil, &models)
 	names := make([]string, len(models.Data))
 	for index, model := range models.Data {
 		names[index] = model.ID
@@ -238,11 +246,6 @@ func (adapter *chatAdapter) explain(ctx context.Context, provider ProviderConfig
 	var refused *ProviderError
 	if err != nil && errors.As(refusal, &refused) && refused.HTTPStatus == http.StatusNotFound {
 		return &ProviderError{Code: "provider.wrong_address", HTTPStatus: refused.HTTPStatus, Err: ErrProviderUnavailable}
-	}
-	provider.Describes = &DescribingModel{ID: provider.Describes.ID, Extra: provider.Describes.Extra, Answers: answersAsText}
-	_, err = adapter.describe(ctx, provider, VisionRequest{Instructions: "Answer with an empty JSON object.", ResponseSchema: json.RawMessage(`{"type":"object"}`)})
-	if err == nil || ErrorCode(err) == "vision.response_invalid" {
-		return &ProviderError{Code: "provider.capability_mismatch", Err: ErrProviderUnavailable}
 	}
 	return refusal
 }

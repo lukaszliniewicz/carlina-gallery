@@ -1,9 +1,11 @@
 package providers
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -88,6 +90,29 @@ func TestADescribingModelIsLookedForAtItsAddress(t *testing.T) {
 	}
 	if _, err := MeasureDescribing(t.Context(), describingProvider(strings.TrimSuffix(address, "/v1")), nil); ErrorCode(err) != "provider.wrong_address" {
 		t.Errorf("an address without its path: %v", err)
+	}
+}
+
+// Some programs answer to any name, but list the model under their own. If it sees no
+// pictures, that is what somebody has to know.
+func TestAModelWithAnotherNameInTheListIsNotMissing(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		var body bytes.Buffer
+		_, _ = body.ReadFrom(request.Body)
+		switch {
+		case request.URL.Path == "/v1/models":
+			_, _ = writer.Write([]byte(`{"data": [{"id": "words-only.gguf"}]}`))
+		case strings.Contains(body.String(), "image_url"):
+			http.Error(writer, "this model sees no pictures", http.StatusInternalServerError)
+		default:
+			_, _ = writer.Write([]byte(`{"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	if _, err := MeasureDescribing(t.Context(), describingProvider(server.URL+"/v1"), nil); ErrorCode(err) != "provider.capability_mismatch" {
+		t.Errorf("a model without eyes under another name: %v", err)
 	}
 }
 
