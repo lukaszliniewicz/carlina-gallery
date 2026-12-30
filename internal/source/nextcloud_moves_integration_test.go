@@ -238,7 +238,11 @@ func TestNextcloudRefuses(t *testing.T) {
 				g.wantReason("make a folder", err, "folder_"+test.want)
 				_, err = g.trashFolder(folder, 1, 1)
 				g.wantReason("delete a folder", err, "folder_"+test.want)
-				g.filed(to(g.at("to")), 0, 0, map[string]string{photoOf(g, photos["in/a.jpg"]): test.want}, photoOf(g, photos["in/a.jpg"]))
+				reason := test.want
+				if reason == "unreachable" {
+					reason = "no_answer" // The photo has moved, and only its other file has not.
+				}
+				g.filed(to(g.at("to")), 0, 0, map[string]string{photoOf(g, photos["in/a.jpg"]): reason}, photoOf(g, photos["in/a.jpg"]))
 			} else if state := g.text(`SELECT state FROM carlina.connector_accounts`); state == "active" {
 				t.Error("nobody is asked for another password")
 			}

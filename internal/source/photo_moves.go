@@ -183,6 +183,9 @@ func (coordinator *Coordinator) MovePhotos(ctx context.Context, wish PhotosToMov
 		if problem := group.move.run(ctx, files); problem != nil {
 			group.stays = photoProblem(problem)
 			if err := group.move.settle(ctx, files, problem); err != nil {
+				if isSilent(err) {
+					group.stays = sourcemutation.NoAnswer // Some of its files can have moved.
+				}
 				continue // A scan finds out when the time of the move is over.
 			}
 			if group.move.arrived() {
