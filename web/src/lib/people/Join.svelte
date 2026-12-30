@@ -1,6 +1,6 @@
 <!-- Asks what several people are called who are the same one: any name if none of them has one, or else which of the names stays. -->
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
   import { everybody, unite, type Person } from './api';
@@ -17,19 +17,21 @@
   let known = $state.raw<Person[]>([]);
   let busy = $state(false);
   let done = false;
+  let open = true;
 
   $effect(() => {
     const under = new AbortController();
     everybody(under.signal).then(({ people: all }) => (known = all.filter(({ library }) => library === people[0].library)), () => {});
     return () => under.abort();
   });
+  onDestroy(() => (open = false));
 
   async function run(name: string, ...what: Parameters<typeof unite>) {
     if (busy) return;
     busy = true;
     done = await make(() => unite(...what), t.people.joined(name || t.people.unnamed));
     busy = false;
-    if (done) onclose(true);
+    if (done && open) onclose(true);
   }
 
   const isKnown = (person: Person) => run(person.name, [...ids, person.id], { stays: person.id });

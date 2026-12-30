@@ -5,6 +5,7 @@ package people
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,12 +155,60 @@ func TestAQuestionWithAReason(t *testing.T) {
 		t.Errorf("after taking it back, the page asks %q, %v", questions(), err)
 	}
 
+	// Somebody has answered in the meantime, and that stays.
+	if undo, err = g.Ask(t.Context(), person, Union{People: []string{one, other}}, "The same wedding"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Answer(t.Context(), person, g.text(t, `SELECT pair_id::text FROM carlina.people_pairs WHERE reason <> ''`), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Undo(t.Context(), person, undo); !errors.Is(err, ErrChangedSince) {
+		t.Errorf("a question is taken back after its answer: %v", err)
+	}
+	if different := g.text(t, `SELECT count(*)::text FROM carlina.people_pairs WHERE different`); different != "1" {
+		t.Errorf("%s answers are left", different)
+	}
+
 	// The question of the gallery gets a reason, and loses it again.
 	if undo, err = g.Ask(t.Context(), person, Union{People: []string{third, fourth}}, "The same garden"); err != nil || questions() != "The same garden" {
 		t.Errorf("the page asks %q, %v", questions(), err)
 	}
 	if err := g.Undo(t.Context(), person, undo); err != nil || g.questions(t) != "1" || questions() != "" {
 		t.Errorf("after taking it back, the page asks %q, %v", questions(), err)
+	}
+
+	testsupport.Exec(t, g.pool, `UPDATE carlina.people SET hidden = TRUE WHERE person_id = $1::uuid`, fourth)
+	if _, err := g.Ask(t.Context(), person, Union{People: []string{third, fourth}}, "The same garden"); !errors.As(err, &wrong) {
+		t.Errorf("a question that nobody would see: %v", err)
+	}
+}
+
+// Several faces of somebody in one photo are one photo.
+func TestTownsWithTheMostPhotosComeFirst(t *testing.T) {
+	g := newGallery(t)
+	testsupport.Exec(t, g.pool, `
+		INSERT INTO carlina.places (place_id, name, other_names, search, country, region_id, population, position) VALUES
+			(11, 'Hel', '{}', 'hel', 'PL', 11, 3000, ST_MakePoint(18.80, 54.60)::geography),
+			(12, 'Gdynia', '{}', 'gdynia', 'PL', 12, 240000, ST_MakePoint(18.53, 54.52)::geography)`)
+	person := g.AddPerson(t, "Anna")
+	for _, test := range []struct{ town, faces int }{{12, 1}, {12, 1}, {11, 3}} {
+		photo := g.AddPhoto(t, testsupport.Original{})
+		for number := range test.faces {
+			g.AddFace(t, photo, person, float64(number)/10)
+		}
+		testsupport.Exec(t, g.pool, `
+			INSERT INTO carlina.asset_locations (revision_id, asset_id, library_id, source, source_revision, point, place_id)
+			SELECT revision_id, asset_id, library_id, 'exif', 'exif.v1', ST_SetSRID(ST_MakePoint(18.6, 54.5), 4326), $2
+			FROM carlina.asset_revisions WHERE revision_id = $1::uuid`, photo.RevisionID, test.town)
+	}
+	if err := g.read(t.Context(), g.UserID, func(reader reader) error {
+		settings, err := reader.settings(t.Context(), []string{person})
+		if places := settings[person].Places; !slices.Equal(places, []string{"Gdynia", "Hel"}) {
+			t.Errorf("places = %q", places)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -179,6 +228,15 @@ func TestWhoMayBeTheSamePerson(t *testing.T) {
 		}
 		return strings.ReplaceAll(strings.Join(list, ", "), "-0.0", "0.0")
 	}
+	// Those in a folder that nobody may open any more take no place away.
+	folder := g.AddFolderPhoto(t, testsupport.Original{SHA256: strings.Repeat("a", 64)})
+	for range closestPeople {
+		person := g.AddPerson(t, "")
+		testsupport.Exec(t, g.pool, `
+			INSERT INTO carlina.exemplars (face_id, person_id, library_id, confirmed, model, embedding)
+			SELECT $1::uuid, $2::uuid, library_id, FALSE, model, embedding FROM carlina.exemplars WHERE person_id = $3::uuid LIMIT 1`, g.AddFace(t, folder, person, 0), person, one)
+	}
+	g.WithdrawFolder(t)
 	testsupport.Exec(t, g.pool, `UPDATE carlina.asset_revisions SET captured_local = '2004-05-06 12:00' WHERE asset_id IN (SELECT asset_id FROM carlina.person_faces WHERE person_id = $1::uuid)`, other)
 	if got := alike(g.UserID, one); got != "other 0.2 2004-05-06 3, fourth 0.0  4, third -0.9  3" {
 		t.Errorf("like the first one are %s", got)

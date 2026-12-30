@@ -1,5 +1,6 @@
 <!-- Those who may be the same person as somebody, to tick. -->
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
   import { mayBe, unite, type Alike, type Person } from './api';
@@ -15,8 +16,12 @@
 
   let found = $state.raw<Alike[]>();
   let failed = $state(false);
-  let picked = $state.raw<Alike[]>([]);
+  let ids = $state.raw<string[]>([]);
   let busy = $state(false);
+  let open = true;
+
+  /** Whoever is not in the list any more, after it has been loaded again, is not chosen either. */
+  const picked = $derived(found?.filter(({ id }) => ids.includes(id)) ?? []);
 
   $effect(() => {
     const under = new AbortController();
@@ -25,11 +30,12 @@
     });
     return () => under.abort();
   });
+  onDestroy(() => (open = false));
 
   /** Nobody is two people with different names. */
   function pick(one: Alike) {
-    if (picked.includes(one)) picked = picked.filter((other) => other !== one);
-    else picked = [...picked.filter(({ name }) => !name || !one.name), one];
+    if (picked.includes(one)) ids = ids.filter((id) => id !== one.id);
+    else ids = [...picked.filter(({ name }) => !name || !one.name), one].map(({ id }) => id);
   }
 
   const years = ({ first = '', last = '' }: Alike) => [...new Set([first.slice(0, 4), last.slice(0, 4)])].filter(Boolean).join('–');
@@ -39,7 +45,7 @@
     busy = true;
     const done = await make(() => unite([person.id, ...picked.map(({ id }) => id)], { stays: stays.id }), t.people.joined(stays.name || t.people.unnamed));
     busy = false;
-    if (done) onclose(stays);
+    if (done && open) onclose(stays); // Whoever has closed it is somewhere else by now.
   }
 </script>
 

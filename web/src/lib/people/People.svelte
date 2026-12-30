@@ -33,7 +33,7 @@
   let loading = $state(false);
 
   const doubt = $derived(known?.doubts.find(({ id }) => !later.includes(id)));
-  const mayChoose = $derived([...(known?.people ?? []), ...(known?.groups ?? [])].some(({ library }) => session.mayChange(library)));
+  const mayChoose = $derived([...(known?.people ?? []), ...(known?.groups ?? []), ...(more.small?.groups ?? [])].some(({ library }) => session.mayChange(library)));
   /** With several libraries, it matters in which one somebody is. */
   const several = $derived(new Set(known?.people.map(({ library }) => library)).size > 1);
   const libraryOf = ({ library }: Person) => session.current?.memberships.find(({ library_id }) => library_id === library)?.library_name;

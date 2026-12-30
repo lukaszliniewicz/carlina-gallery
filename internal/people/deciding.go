@@ -262,6 +262,10 @@ func (repository *Repository) Ask(ctx context.Context, actor changelog.Actor, un
 		if err := step.touch(ctx, ids, nil); err != nil {
 			return err
 		}
+		if slices.ContainsFunc(step.before.People, func(person person) bool { return person.Hidden }) {
+			return photolist.InputError("nobody gets a question about somebody who is hidden")
+		}
+		step.changed = ids // An answer that comes later must not go with the question.
 		// Without exemplars, nobody knows how alike they are.
 		_, err = step.Exec(ctx, `
 			WITH exemplar AS MATERIALIZED (SELECT person_id, embedding FROM carlina.exemplars WHERE person_id = ANY($1::uuid[]))

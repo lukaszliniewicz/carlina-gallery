@@ -775,6 +775,7 @@ test('find people, give somebody a name, and take it back', async ({ page }, tes
   await button(page, 'Same person').click();
   await dialog.getByRole('button', { name: 'Name later', exact: true }).click();
   await says(page, 'All photos are together now: Without a name');
+  await expect(page.getByRole('button', { name: /^Somebody without a name/ })).toHaveCount(groups - 1);
   await button(page, 'Undo').click();
   await says(page, 'Everything is as it was before.');
   await expect(page.getByRole('button', { name: /^Somebody without a name/ })).toHaveCount(groups);

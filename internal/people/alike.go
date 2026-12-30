@@ -84,16 +84,23 @@ func (repository *Repository) Alike(ctx context.Context, userID, id string) (Ali
 }
 
 // alike returns how alike others in the library are. The database reads the exemplars of all
-// of them once, compares each with some of the person, and then properly the closest ones.
+// of them once, compares each with some of the person, and then properly the closest ones of
+// those whom the member sees.
 func (reader reader) alike(ctx context.Context, person Group, model *string) (map[string]float64, error) {
 	rows, _ := reader.Query(ctx, `
 		WITH mine AS MATERIALIZED (
 			SELECT model, embedding FROM carlina.exemplars WHERE person_id = $1::uuid ORDER BY face_id LIMIT $4
 		), near AS MATERIALIZED (
-			SELECT exemplar.person_id
-			FROM mine JOIN carlina.exemplars AS exemplar ON exemplar.model = mine.model JOIN carlina.people AS person ON person.person_id = exemplar.person_id
-			WHERE exemplar.library_id = $2::uuid AND exemplar.person_id <> $1::uuid AND NOT person.hidden AND '' IN (person.name, $3)
-			GROUP BY exemplar.person_id ORDER BY min(exemplar.embedding <#> mine.embedding), exemplar.person_id LIMIT $5
+			SELECT closest.person_id
+			FROM (
+				SELECT exemplar.person_id, min(exemplar.embedding <#> mine.embedding) AS distance
+				FROM mine JOIN carlina.exemplars AS exemplar ON exemplar.model = mine.model JOIN carlina.people AS person ON person.person_id = exemplar.person_id
+				WHERE exemplar.library_id = $2::uuid AND exemplar.person_id <> $1::uuid AND NOT person.hidden AND '' IN (person.name, $3)
+				GROUP BY exemplar.person_id ORDER BY distance, exemplar.person_id
+			) AS closest CROSS JOIN LATERAL (
+				SELECT FROM carlina.person_faces WHERE person_id = closest.person_id AND origin_id = ANY($7::uuid[]) LIMIT 1
+			) AS seen
+			ORDER BY closest.distance, closest.person_id LIMIT $5
 		), exemplar AS MATERIALIZED (
 			SELECT person_id, embedding FROM carlina.exemplars WHERE person_id = $1::uuid OR person_id IN (SELECT person_id FROM near)
 		)
@@ -101,7 +108,7 @@ func (reader reader) alike(ctx context.Context, person Group, model *string) (ma
 		FROM (SELECT $1::uuid AS person_id) AS one CROSS JOIN near AS other CROSS JOIN LATERAL `+alikeSQL+` AS alike
 		WHERE `+maybeSameSQL+`
 		ORDER BY alike.likeness DESC, other.person_id LIMIT $6`,
-		person.ID, person.Library, person.Name, sampleOfPerson, closestPeople, maximumAlike)
+		person.ID, person.Library, person.Name, sampleOfPerson, closestPeople, maximumAlike, reader.origins)
 	likeness := map[string]float64{}
 	var id string
 	var like float64
@@ -131,7 +138,7 @@ func (reader reader) settings(ctx context.Context, people []string) (map[string]
 			JOIN carlina.library_memberships AS membership ON membership.library_id = location.library_id AND membership.user_id = $3::uuid
 			JOIN carlina.places AS place ON place.place_id = location.place_id
 			JOIN carlina.places AS shown ON shown.place_id = `+placenames.ShownPlaceSQL+`
-			WHERE member.person_id = ANY($1::uuid[]) AND member.origin_id = ANY($2::uuid[])
+			WHERE member.person_id = ANY($1::uuid[]) AND member.origin_id = ANY($2::uuid[]) AND NOT member.again
 			GROUP BY member.person_id, shown.place_id, shown.name
 		) AS town WHERE number <= $4 ORDER BY person_id, number`, people, reader.origins, reader.userID, placesOfPerson)
 	if _, err := pgx.ForEachRow(rows, []any{&id, &place}, func() error {
