@@ -778,6 +778,8 @@ type selectionAuthorization struct {
 	ActivePolicyID      string
 	ActiveDigest        string
 	ActivatedAt         time.Time
+	// Adding means that the choice is a part of adding the folder.
+	Adding bool
 }
 
 // authorizeSelection keeps selection authority at owner/manager. DAV retains
@@ -807,7 +809,7 @@ func (repository *Repository) authorizeSelectionFor(ctx context.Context, transac
 		// else's work that already holds the same membership SHARE lock.
 		locking = " FOR UPDATE OF binding FOR SHARE OF membership, policy"
 	}
-	var authorization selectionAuthorization
+	authorization := selectionAuthorization{Adding: adding}
 	var role string
 	err := transaction.QueryRow(ctx, `
 		SELECT COALESCE(source_grant.source_grant_id::text, ''), binding.source_binding_id::text,

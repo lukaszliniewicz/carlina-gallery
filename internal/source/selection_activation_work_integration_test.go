@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
 
 // claimSelectionActivationJob creates a real fenced attempt for exactly the
@@ -444,6 +446,81 @@ func assertSelectionActivationAuthorityLocks(t *testing.T, ctx context.Context, 
 	})
 }
 
+// Whoever only adds photos can leave folders out while they add their own, also if it was
+// there before with so many photos that this takes effect later. By then they may have
+// lost the right to add photos.
+func TestAContributorAddsAFolderWithManyPhotosAgain(t *testing.T) {
+	for _, photos := range []int{selectionActivationPage, selectionActivationPage + 1} {
+		t.Run(strconv.Itoa(photos), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			pool, err := database.Open(ctx, testdb.URL(t), database.PoolSettings{MaxConnections: 6, ConnectTimeout: 5 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			fixture := newCreateGrantBindingLockFixture(t, ctx, pool)
+			addManyPhotos(t, pool, fixture.libraryID, photos)
+			if err := fixture.identities.RevokeNextcloudConnector(ctx, fixture.session, fixture.connectorID, "test"); err != nil {
+				t.Fatal(err)
+			}
+			testsupport.Exec(t, pool, `UPDATE carlina.connector_accounts SET state = 'active', revoked_at = NULL WHERE connector_account_id = $1::uuid`, fixture.connectorID)
+			if err := insertCreateGrantBindingLockCredential(ctx, pool, fixture.connectorID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fixture.sources.createGrant(ctx, fixture.session, CreateGrantInput{ConnectorAccountID: fixture.connectorID, LibraryID: fixture.libraryID, RootPath: "/Existing",
+				Selection: &SelectionDefinition{Name: "Folders", DefaultAction: SelectionExclude, CaseMode: SelectionCaseSensitive}}, "test"); err != nil {
+				t.Fatal(err)
+			}
+			var work string
+			if err := pool.QueryRow(ctx, `SELECT COALESCE((SELECT work_id::text FROM carlina.source_selection_activation_work WHERE state = 'queued'), '')`).Scan(&work); err != nil {
+				t.Fatal(err)
+			}
+			if later := photos > selectionActivationPage; later != (work != "") {
+				t.Fatalf("the choice takes effect later: %t, want %t", work != "", later)
+			}
+			role := func(role string) {
+				t.Helper()
+				testsupport.Exec(t, pool, `UPDATE carlina.library_memberships SET role = $3 WHERE library_id = $1::uuid AND user_id = $2::uuid`, fixture.libraryID, fixture.targetUserID, role)
+			}
+			for state := "queued"; work != "" && state != "completed"; {
+				lease, payload := claimSelectionActivationJob(t, ctx, pool, work)
+				role("viewer")
+				if _, err := fixture.sources.ProcessSelectionActivationBatch(ctx, lease, payload); !errors.Is(err, ErrForbidden) {
+					t.Fatalf("the choice of somebody who adds nothing any more: %v", err)
+				}
+				role("contributor")
+				batch, err := fixture.sources.ProcessSelectionActivationBatch(ctx, lease, payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				state = batch.State
+			}
+			var chosen SelectionAction
+			var left int
+			if err := pool.QueryRow(ctx, `
+				SELECT policy.default_action, (SELECT count(*) FROM carlina.source_selection_decisions AS decision WHERE decision.policy_id = policy.policy_id AND decision.action = 'exclude')
+				FROM carlina.source_bindings AS binding JOIN carlina.source_selection_policies AS policy ON policy.policy_id = binding.active_policy_id
+				WHERE binding.source_binding_id = $1::uuid`, fixture.bindingID).Scan(&chosen, &left); err != nil {
+				t.Fatal(err)
+			}
+			if chosen != SelectionExclude || left != photos {
+				t.Errorf("the rules %s and leave %d photos out, want %d", chosen, left, photos)
+			}
+		})
+	}
+}
+
+func addManyPhotos(t *testing.T, pool *pgxpool.Pool, libraryID string, count int) {
+	t.Helper()
+	testsupport.Exec(t, pool, `
+		INSERT INTO carlina.source_objects (source_binding_id, source_grant_id, connector_account_id, library_id, external_id, identity_kind, path, name, media_type, etag, content_length)
+		SELECT binding.source_binding_id, source_grant.source_grant_id, source_grant.connector_account_id, binding.library_id, 'many-' || number, 'fileid',
+			'/Existing/many-' || number || '.jpg', 'many-' || number || '.jpg', 'image/jpeg', 'v1', 1
+		FROM carlina.source_bindings AS binding JOIN carlina.source_grants AS source_grant ON source_grant.source_grant_id = binding.nextcloud_source_grant_id, generate_series(1, $2::int) AS number
+		WHERE binding.library_id = $1::uuid`, libraryID, count)
+}
+
 // The entry in the log is done when the rules from before take effect, and not when
 // somebody stops them on their way.
 func TestTakingBackTheRulesOfManyPhotos(t *testing.T) {
@@ -456,18 +533,8 @@ func TestTakingBackTheRulesOfManyPhotos(t *testing.T) {
 	defer pool.Close()
 	fixture := newCreateGrantBindingLockFixture(t, ctx, pool)
 	coordinator := &Coordinator{repository: fixture.sources}
-	for _, statement := range []string{
-		`UPDATE carlina.library_memberships SET role = 'manager' WHERE library_id = $1::uuid`,
-		`INSERT INTO carlina.source_objects (source_binding_id, source_grant_id, connector_account_id, library_id, external_id, identity_kind, path, name, media_type, etag, content_length)
-		SELECT binding.source_binding_id, source_grant.source_grant_id, source_grant.connector_account_id, binding.library_id, 'many-' || number, 'fileid',
-			'/Existing/many-' || number || '.jpg', 'many-' || number || '.jpg', 'image/jpeg', 'v1', 1
-		FROM carlina.source_bindings AS binding JOIN carlina.source_grants AS source_grant ON source_grant.source_grant_id = binding.nextcloud_source_grant_id, generate_series(1, 501) AS number
-		WHERE binding.library_id = $1::uuid`,
-	} {
-		if _, err := pool.Exec(ctx, statement, fixture.libraryID); err != nil {
-			t.Fatal(err)
-		}
-	}
+	testsupport.Exec(t, pool, `UPDATE carlina.library_memberships SET role = 'manager' WHERE library_id = $1::uuid`, fixture.libraryID)
+	addManyPhotos(t, pool, fixture.libraryID, selectionActivationPage+1)
 	if _, err := pool.Exec(ctx, `
 		WITH session AS (UPDATE carlina.sessions SET kind = 'program' WHERE session_id = $1::uuid RETURNING session_id)
 		INSERT INTO carlina.programs (session_id, name, scopes) SELECT session_id, 'Example', '{import}' FROM session`, fixture.session.ID); err != nil {
