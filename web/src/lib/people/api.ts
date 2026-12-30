@@ -33,6 +33,8 @@ export type People = {
   small: number;
   hidden: number;
   doubts: Doubt[];
+  /** Photos in which the gallery has not looked for faces yet */
+  unsearched?: number;
 };
 
 /** The number of a step that can be undone. */

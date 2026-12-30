@@ -13,6 +13,8 @@ import (
 type FaceSettings interface {
 	Enabled(context.Context) (bool, error)
 	Status(context.Context) (faces.Status, error)
+	// Unsearched is for everybody, about the photos that they see.
+	Unsearched(ctx context.Context, userID string) (photos int, err error)
 	SetEnabled(context.Context, settings.Actor, bool) error
 	RetryFailed(context.Context, settings.Actor) error
 	DeleteAll(context.Context, settings.Actor) error

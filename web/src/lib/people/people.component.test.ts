@@ -102,10 +102,17 @@ describe('the page with all people', () => {
     expect(await screen.findByRole('link', { name: /Postman/ })).toBeTruthy();
   });
 
-  it('says when nobody has been found yet', async () => {
-    server.on('GET /api/v1/people', answer({ people: [], groups: [] }));
+  it('says when nobody has been found yet, and how many photos are still to be searched', async () => {
+    server.on('GET /api/v1/people', answer({ people: [], groups: [], unsearched: 1200 }));
     render(PeoplePage);
     expect(await screen.findByRole('heading', { name: 'Nobody has been found yet' })).toBeTruthy();
+    expect(screen.getByText(/still has to look for faces in 1,200 photos/)).toBeTruthy();
+  });
+
+  it('says nothing of a search that is complete', async () => {
+    render(PeoplePage);
+    expect(await screen.findByRole('link', { name: /Anna/ })).toBeTruthy();
+    expect(screen.queryByText(/still has to look/)).toBeNull();
   });
 });
 

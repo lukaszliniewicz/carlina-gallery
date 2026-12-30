@@ -9,6 +9,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/people"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
@@ -166,6 +167,33 @@ func (repository *Repository) Status(ctx context.Context) (Status, error) {
 		status.Waiting = waiting
 	}
 	return status, nil
+}
+
+// Unsearched counts the photos that a member sees and that are still to be searched.
+// There are none while the search is off.
+func (repository *Repository) Unsearched(ctx context.Context, userID string) (photos int, err error) {
+	chosen, err := repository.settings(ctx)
+	if err != nil || !chosen.Enabled {
+		return 0, err
+	}
+	err = pgx.BeginTxFunc(ctx, repository.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) error {
+		origins, err := photolist.Origins(ctx, transaction, userID)
+		if err != nil {
+			return err
+		}
+		return transaction.QueryRow(ctx, `
+			SELECT count(*) FROM carlina.listed_photos AS photo
+			WHERE photo.origin_id = ANY($1::uuid[]) AND photo.trashed_at IS NULL
+			  AND NOT EXISTS (
+				SELECT FROM carlina.face_searches AS search WHERE search.revision_id = photo.revision_id AND search.detector = $2)
+			  AND NOT EXISTS (
+				SELECT FROM carlina.jobs AS job WHERE job.idempotency_key = $3 || photo.asset_id AND job.state = 'dead')`,
+			origins, media.FaceDetector, backlog.Key).Scan(&photos)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count photos that were not searched for faces: %w", err)
+	}
+	return photos, nil
 }
 
 // RetryFailed gives every photo that could not be searched another chance.
