@@ -86,6 +86,7 @@ RUN tar --extract --no-same-owner --strip-components=1 --file libvips.tar.xz \
     && ldconfig
 COPY --from=jpegli /out/usr/local/ /usr/local/
 COPY scripts/confine.c scripts/vipsheader-fields.c scripts/pictures.c scripts/jpegli.cpp scripts/libraw-capabilities.cpp ./helpers/
+COPY scripts/tests/libraw_capture_test.cpp ./helpers/tests/
 # A function of jpegli with a name of libjpeg would take the place of the one that
 # libvips reads photos with.
 RUN gcc -std=gnu11 -O2 -static -Wall -Wextra -Werror helpers/confine.c -o /usr/local/bin/carlina-confine \
@@ -97,6 +98,9 @@ RUN gcc -std=gnu11 -O2 -static -Wall -Wextra -Werror helpers/confine.c -o /usr/l
     && ! nm --defined-only /usr/local/bin/carlina-pictures | grep ' jpeg_' \
     && g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic helpers/libraw-capabilities.cpp \
       -o /usr/local/bin/carlina-libraw-capabilities $(pkg-config --cflags --libs libraw_r) \
+    && g++ -std=c++17 -O2 -Wall -Wextra -Werror helpers/tests/libraw_capture_test.cpp \
+      -o libraw-capture-test $(pkg-config --cflags --libs libraw_r) \
+    && ./libraw-capture-test \
     && mkdir -p /out/lib /out/bin /out/share \
     && install -D --mode=0644 --target-directory=/usr/local/share/licences/libvips LICENSE \
     && cp --recursive /usr/local/share/licences /out/share/ \

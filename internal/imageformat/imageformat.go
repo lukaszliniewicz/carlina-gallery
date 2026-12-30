@@ -127,6 +127,8 @@ var formatsByMIME = map[string]Format{
 	"image/x-panasonic-rw2":  FormatRW2,
 	"image/x-panasonic-raw2": FormatRW2,
 	"image/x-carlina-raw":    FormatRAW,
+	"image/x-panasonic-raw":  FormatRAW, // What Linux calls every file with this ending.
+	"image/x-panasonic-rw":   FormatRAW,
 }
 
 // Describe returns the descriptor for a supported Format.

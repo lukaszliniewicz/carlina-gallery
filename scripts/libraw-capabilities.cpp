@@ -137,16 +137,16 @@ struct Capture {
 struct Captures {
   Capture camera;
   // The RAW files of some phones have no directory of their own for the camera.
-  Capture main;
+  Capture first;
 };
 
 // LibRaw marks the tags of the first directory of a TIFF with this.
-constexpr int kMainDirectory = 1 << 20;
+constexpr int kFirstDirectory = 1 << 20;
 
 Field *field_for_tag(Captures &captures, int tag) noexcept {
-  const bool in_main = (tag & ~0xffff) == kMainDirectory;
-  Capture &capture = in_main ? captures.main : captures.camera;
-  switch (in_main ? tag & 0xffff : tag) {
+  const bool in_first = (tag & ~0xffff) == kFirstDirectory;
+  Capture &capture = in_first ? captures.first : captures.camera;
+  switch (in_first ? tag & 0xffff : tag) {
   case 0x9003:
     return &capture.datetime_original;
   case 0x9011:
@@ -276,7 +276,7 @@ int run_capture(const char *path, std::uint64_t maximum_bytes) {
     return fail("open_file");
   }
   const Capture &capture =
-      captures.camera.empty() ? captures.main : captures.camera;
+      captures.camera.empty() ? captures.first : captures.camera;
 
   std::cout << "{\"contract\":\"libraw-exif-capture-v1\",\"fields\":{";
   write_field("datetime_original", capture.datetime_original);

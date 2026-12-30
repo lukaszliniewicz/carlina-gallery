@@ -85,12 +85,13 @@
   /** The words that are in no photo, if the gallery can look for what the photos show instead. */
   let shown = $state<string>();
   $effect(() => {
-    const words = empty ? conditions.find(([kind]) => kind === 'words')?.[1] : undefined;
+    // With several, only a person can say which of them the photos should show.
+    const [words, ...others] = empty ? conditions.filter(([kind]) => ['words', 'meaning', 'like'].includes(kind)) : [];
     shown = undefined;
-    if (!words) return;
+    if (words?.[0] !== 'words' || others.length) return;
     const under = new AbortController();
-    suggestions(words, {}, under.signal).then(
-      (found) => { if (!under.signal.aborted && found.some(({ kind }) => kind === 'meaning')) shown = words; },
+    suggestions(words[1], { kind: 'meaning' }, under.signal).then(
+      (found) => { if (!under.signal.aborted && found.length) shown = words[1]; },
       () => undefined // Then the page only says that there is nothing.
     );
     return () => under.abort();

@@ -3,7 +3,7 @@ Give all RAW photos the same light.
 LibRaw would brighten each photo until one pixel in a hundred is white, which
 turns an evening into a day. This lightens all of them alike, by about as much as
 cameras do for their own JPEGs, and keeps the detail in what is bright. A DNG
-says how much more its camera needs.
+says how much more its camera needs, of which LibRaw gives up to eight times.
 
 --- a/libvips/foreign/dcrawload.c
 +++ b/libvips/foreign/dcrawload.c
