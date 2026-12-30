@@ -51,11 +51,11 @@ const knownFileColumns = `file.source_object_id::text, file.external_id, file.pa
 	file.state = 'active', file.mutation_state = 'active',
 	CASE WHEN file.mutation_state = 'trashed' THEN file.updated_at END, file.absent_since, file.handled_version IS NOT DISTINCT FROM file.version`
 
-func (scan *scan) sameModified(left, right *time.Time) bool {
-	if scan.compareWholeSeconds && left != nil && right != nil {
-		return left.UTC().Truncate(time.Second).Equal(right.UTC().Truncate(time.Second))
-	}
-	return sameModified(left, right)
+// fromNextcloud says that no scan has seen the file on the disk since its folder was
+// changed over. Its time is that of Nextcloud, which has whole seconds only. The first
+// scan that sees it gives it an ETag, also if that scan does not come to its end.
+func (scan *scan) fromNextcloud(known knownFile) bool {
+	return scan.compareWholeSeconds && known.ETag == ""
 }
 
 func (scan *scan) isKnown(known knownFile, file found) bool {
@@ -64,7 +64,10 @@ func (scan *scan) isKnown(known knownFile, file found) bool {
 }
 
 func (scan *scan) sameContent(known knownFile, file found) bool {
-	return known.Bytes == file.Bytes && scan.sameModified(known.ModifiedAt, file.ModifiedAt)
+	if known.Bytes == file.Bytes && scan.fromNextcloud(known) && known.ModifiedAt != nil && file.ModifiedAt != nil {
+		return known.ModifiedAt.Truncate(time.Second).Equal(file.ModifiedAt.Truncate(time.Second))
+	}
+	return known.Bytes == file.Bytes && sameModified(known.ModifiedAt, file.ModifiedAt)
 }
 
 type knownFolder struct {
@@ -578,7 +581,7 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 	var updatedIDs, renewedIDs, displaced []string
 	for _, file := range files {
 		photo, exists := byIdentity[file.ExternalID]
-		if exists && scan.compareWholeSeconds && photo.Handled && scan.sameContent(photo, file) {
+		if exists && scan.fromNextcloud(photo) && photo.Handled && scan.sameContent(photo, file) {
 			renewedIDs = append(renewedIDs, photo.ID) // Only the disk knows the fraction of the second.
 		} else if !exists {
 			others := byPath[file.Path]
