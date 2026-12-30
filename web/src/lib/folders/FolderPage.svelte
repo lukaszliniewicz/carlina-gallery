@@ -30,8 +30,14 @@
     loading = true;
     return keepTrying((signal) => folderOf(id, signal), (found) => {
       folder = found;
+      failed = undefined;
       loading = false;
-    }, (why) => (failed = why));
+    }, (why) => {
+      failed = why;
+      if (why === 'problem') return; // What was there stays until the answer comes.
+      folder = undefined;
+      loading = false;
+    });
   });
   // They stay the same when the folder is loaded again.
   const source = $derived(folder && (folder.path[0]?.id ?? folder.id));
