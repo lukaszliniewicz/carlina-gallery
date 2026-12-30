@@ -851,6 +851,9 @@ export const en = {
     addedBy: (person: string) => `Added by ${person}`,
     addedOn: (day: string) => `Added on ${day}`,
     addedSince: (day: string) => `Added since ${day}`,
+    addedUntil: (day: string) => `Added up to ${day}`,
+    /** The period is one day or several, such as "1 – 19 July 2024". */
+    addedDuring: (period: string) => `Added ${period}`,
     season: (season: 'spring' | 'summer' | 'autumn' | 'winter', year: string) => `${{ spring: 'Spring', summer: 'Summer', autumn: 'Autumn', winter: 'Winter' }[season]} ${year}`,
     similar: 'Similar photos',
     nameless: 'Faces without a name',

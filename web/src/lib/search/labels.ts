@@ -1,7 +1,7 @@
 import { boxOf, selectionIn } from '../map/api';
 import type { Selection } from '../photos/api';
 import type { Suggestion } from '../photos/changes';
-import { dayTitle, monthName } from '../photos/dates';
+import { dayTitle, monthName, moved, period } from '../photos/dates';
 import { countryName } from '../photos/places-by-hand';
 import { ask } from '../request';
 import { session } from '../session.svelte';
@@ -163,8 +163,10 @@ function saying({ condition, label, missing }: NamedCondition): string | undefin
   if (condition.person === null) return t.search.nameless;
   const { place, added } = condition as { place?: unknown; added?: { from?: string; before?: string } };
   if (place && typeof place === 'object') return t.search.area;
-  // An album keeps the day from which it began to count.
-  if (added?.from && !added.before && /^\d{4}-\d\d-\d\d$/.test(added.from)) return t.search.addedSince(dayTitle(added.from, true));
+  // An album keeps the day from which it began to count. A program can also say when that ends.
+  const last = added?.before && moved(added.before, -1);
+  if (added?.from) return last ? t.search.addedDuring(period(added.from, last)) : t.search.addedSince(dayTitle(added.from.slice(0, 10), true));
+  if (last) return t.search.addedUntil(dayTitle(last.slice(0, 10), true));
   const text = JSON.stringify(condition);
   const fitting = names.find((one) => JSON.stringify(named[one]) === text);
   return fitting ? t.search.named[fitting] : label;
