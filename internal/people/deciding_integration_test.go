@@ -527,6 +527,29 @@ func TestAStepIsTakenBackAfterAnotherSearch(t *testing.T) {
 	}
 }
 
+// Another search gives a face another ID. A name that has the old one in it stays.
+func TestANameIsNotTakenForAFace(t *testing.T) {
+	for _, form := range []string{"%s", `Anna "%s"`} {
+		g := newGallery(t)
+		one, _ := g.two(t)
+		odd, plain := fmt.Sprintf(form, g.ids["a1"]), "Anna"
+		if _, err := g.Change(t.Context(), g.by(t, g.UserID), one, Change{Name: &odd, Faces: Faces{Are: g.faces("a1")}}); err != nil {
+			t.Fatal(err)
+		}
+		undo, err := g.Change(t.Context(), g.by(t, g.UserID), one, Change{Name: &plain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.searchAgain(t, g.photoOf(t, "a1"), seen{name: "a1"})
+		if err := g.Undo(t.Context(), g.by(t, g.UserID), undo); err != nil {
+			t.Fatal(err)
+		}
+		if person, err := g.Person(t.Context(), g.UserID, one); err != nil || person.Name != odd {
+			t.Errorf("the name is %q and not %q, %v", person.Name, odd, err)
+		}
+	}
+}
+
 func TestANameGoesBackToWhoHadIt(t *testing.T) {
 	g := newGallery(t)
 	one, other := g.two(t)
