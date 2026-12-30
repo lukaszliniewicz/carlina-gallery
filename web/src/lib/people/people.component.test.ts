@@ -484,17 +484,36 @@ describe('the details of a photo', () => {
     server.on('POST /api/v1/people/anna/faces', { undo: 'u' });
     render(Facts, props);
     expect((await screen.findByRole('link', { name: 'Anna' })).getAttribute('href')).toBe('/people/anna');
+    await user.click(await button('Change or remove Anna'));
     await user.click(await button('This is not Anna'));
     await waitFor(() => expect(server.calls('POST /api/v1/people/anna/faces')[0]?.body).toEqual({ are_not: ['f1'] }));
     await waitFor(() => expect(server.calls('GET /api/v1/photos/p')).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'This is not Anna' })).toBeNull());
     await user.click(await button('Who is this?'));
     expect(await screen.findByRole('heading', { name: 'Who is this?' })).toBeTruthy();
+  });
+
+  it('let somebody say who it is instead, also without a face to see', async () => {
+    server.on('GET /api/v1/photos/p', { ...details, faces: [...details.faces!, { face: { id: 'f8', photo: 'p' }, by_hand: true, person: { id: 'ola', name: 'Ola' } }] });
+    server.on('POST /api/v1/people/faces', { undo: 'u' });
+    server.on('GET /api/v1/people', answer({ people: [anna, { ...anna, id: 'ola', name: 'Ola' }] }));
+    render(Facts, props);
+    await user.click(await button('Change or remove Anna'));
+    await user.type(await screen.findByLabelText('Name'), 'Ewa{Enter}');
+    await waitFor(() => expect(server.calls('POST /api/v1/people/faces')[0]?.body).toEqual({ faces: ['f1'], name: 'Ewa' }));
+    await waitFor(() => expect(screen.queryByLabelText('Name')).toBeNull());
+    await user.click(await button('Change or remove Ola'));
+    expect(await button('Remove the mark for Ola')).toBeTruthy();
+    // Whoever it is now is not among the answers.
+    expect(await button('Anna')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Ola' })).toBeNull();
   });
 
   it('take away what somebody has marked, and do not make a stranger of it', async () => {
     server.on('GET /api/v1/photos/p', { ...details, faces: [{ face: { id: 'f9', photo: 'p' }, area, by_hand: true, person: { id: 'anna', name: 'Anna' } }] });
     server.on('DELETE /api/v1/faces/f9', { undo: 'u' });
     render(Facts, props);
+    await user.click(await button('Change or remove Anna'));
     await user.click(await button('Remove the mark for Anna'));
     await waitFor(() => expect(server.calls('DELETE /api/v1/faces/f9')).toHaveLength(1));
   });

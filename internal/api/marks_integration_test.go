@@ -81,16 +81,12 @@ func TestMarkingByHandThroughTheAPI(t *testing.T) {
 	}
 	testsupport.Exec(t, gallery.pool, `UPDATE carlina.settings SET value = '{"enabled":true}' WHERE topic = 'faces'`)
 
-	// Drawing a frame is something for the page; programs are closed to it.
-	programBody := `{"area":{"x":0.6,"y":0.1,"width":0.2,"height":0.3},"name":"Ben"}`
-	for _, test := range []struct{ method, address, body string }{
-		{http.MethodPost, address, programBody},
-		{http.MethodDelete, "/api/v1/faces/" + answer.Face.Face.ID, ""},
-	} {
-		refused := gallery.send(gallery.key, test.method, test.address, test.body)
-		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), `"not_for_programs"`) {
-			t.Errorf("a program at %s %s: %d %s", test.method, test.address, refused.Code, refused.Body)
-		}
+	// A program may mark a face that it sees, and take back only what it has done itself.
+	if marked := gallery.send(gallery.key, http.MethodPost, address, `{"area":{"x":0.6,"y":0.1,"width":0.2,"height":0.3},"name":"Ben"}`); marked.Code != http.StatusOK {
+		t.Errorf("a program marks a face: %d %s", marked.Code, marked.Body)
+	}
+	if refused := gallery.send(gallery.key, http.MethodDelete, "/api/v1/faces/"+answer.Face.Face.ID, ""); refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), `"not_for_programs"`) {
+		t.Errorf("a program takes a mark away: %d %s", refused.Code, refused.Body)
 	}
 
 	// Undo of the first mark takes it away, and its face is gone.

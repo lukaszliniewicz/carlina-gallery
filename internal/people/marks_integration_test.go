@@ -34,7 +34,7 @@ func nameOf(name string) *string { return &name }
 
 func (g *gallery) markName(t *testing.T, user, photoID, name string, area photolist.Area) (photolist.PhotoFace, string, error) {
 	t.Helper()
-	return g.Mark(t.Context(), g.by(t, user), photoID, MarkInput{Area: area, Name: nameOf(name)})
+	return g.Mark(t.Context(), g.by(t, user), photoID, MarkInput{Area: area, Who: Who{Name: nameOf(name)}})
 }
 
 func undoStep(t *testing.T, g *gallery, undo string) {
@@ -55,7 +55,7 @@ func TestMarkingAFaceThatIsAlreadyThere(t *testing.T) {
 		t.Fatal(err)
 	}
 	if face.Face.ID != faceID || face.ByHand || face.Person.Name != "Anna" || face.Face.Picture == "" ||
-		face.Area != (photolist.Area{X: 0.1, Y: 0.25, Width: 0.1, Height: 0.1}) {
+		face.Area == nil || *face.Area != (photolist.Area{X: 0.1, Y: 0.25, Width: 0.1, Height: 0.1}) {
 		t.Fatalf("marked face = %+v", face)
 	}
 	if rows := g.text(t, `SELECT count(*)::text FROM carlina.faces WHERE face_id = $1::uuid`, faceID); rows != "1" {
@@ -134,7 +134,7 @@ func TestMarkingAFaceThatIsNotThere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !face.ByHand || face.Face.Picture != "" || face.Person.Name != "Anna" || face.Area != box(0.05, 0.2, 0.2, 0.2) {
+	if !face.ByHand || face.Face.Picture != "" || face.Person.Name != "Anna" || face.Area == nil || *face.Area != box(0.05, 0.2, 0.2, 0.2) {
 		t.Fatalf("face = %+v", face)
 	}
 	if got := g.text(t, `
@@ -376,7 +376,7 @@ func TestMarkingByNameFindsThePersonAndKeepsHidden(t *testing.T) {
 		t.Errorf("the name changed to %q", got)
 	}
 	byID, _, err := g.Mark(t.Context(), g.by(t, g.UserID), photo.AssetID, MarkInput{
-		Area: box(0.6, 0.2, 0.2, 0.2), Person: &anna,
+		Area: box(0.6, 0.2, 0.2, 0.2), Who: Who{Person: &anna},
 	})
 	if err != nil || byID.Person.ID != anna || !byID.ByHand {
 		t.Errorf("marking by person = %+v, %v", byID, err)
@@ -548,7 +548,7 @@ func TestMarkingRefusesMoreThanHundredAndTwoPeople(t *testing.T) {
 		t.Errorf("the hundred and first mark: %v", err)
 	}
 	empty := ""
-	if _, _, err := g.Mark(t.Context(), g.by(t, g.UserID), photo.AssetID, MarkInput{Area: box(0.95, 0.95, 0.02, 0.02), Name: &empty}); !errors.As(err, &wrong) {
+	if _, _, err := g.Mark(t.Context(), g.by(t, g.UserID), photo.AssetID, MarkInput{Area: box(0.95, 0.95, 0.02, 0.02), Who: Who{Name: &empty}}); !errors.As(err, &wrong) {
 		t.Errorf("an empty name: %v", err)
 	}
 	second := g.emptyPhoto(t)
@@ -556,7 +556,7 @@ func TestMarkingRefusesMoreThanHundredAndTwoPeople(t *testing.T) {
 		t.Errorf("neither name nor person: %v", err)
 	}
 	other := g.AddPerson(t, "Ben")
-	if _, _, err := g.Mark(t.Context(), g.by(t, g.UserID), second.AssetID, MarkInput{Area: box(0.05, 0.2, 0.2, 0.2), Name: nameOf("Cy"), Person: &other}); !errors.As(err, &wrong) {
+	if _, _, err := g.Mark(t.Context(), g.by(t, g.UserID), second.AssetID, MarkInput{Area: box(0.05, 0.2, 0.2, 0.2), Who: Who{Name: nameOf("Cy"), Person: &other}}); !errors.As(err, &wrong) {
 		t.Errorf("both name and person: %v", err)
 	}
 }

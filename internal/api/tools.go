@@ -32,7 +32,7 @@ var tools = map[string]func(*visit, *mcp.Server, string){
 	"change_photos":   offerTool(changes, "Changes up to 10,000 photos in the same way. It goes on if you stop waiting. undo_change takes it back.", applyChange),
 	"undo_change":     offerTool(changes, "Takes back one of your own changes, or lists them. What somebody has changed again since then stays.", undoChange),
 	"change_album":    offerTool(changes, "Makes, changes, arranges or deletes an album. change_photos puts photos into one. undo_change takes each change back.", editAlbum),
-	"change_people":   offerTool(changes, "Gives a name to a person in the photos or to a group of faces without one, says which faces are theirs, hides them, or puts those together who are the same person. If you are not sure, it asks the people of the gallery and gives your reason. undo_change takes each step back.", decideAboutPeople),
+	"change_people":   offerTool(changes, "Gives a name to a person in the photos or to a group of faces without one, says which faces are theirs and in which photos they are, hides them, or puts those together who are the same person. If you are not sure, it asks the people of the gallery and gives your reason. undo_change takes each step back.", decideAboutPeople),
 	"next_photos":     offerTool(works, "Gives you photos to describe, and says how. You hand in the results with submit_results.", nextPhotos),
 	"submit_results":  offerTool(works, "Stores what you have seen in the photos of a claim, and gives you the next ones.", submitResults),
 	"keep_photos":     offerTool(worksAgain, "Keeps the photos of a claim for longer, or gives them back.", keepPhotos),

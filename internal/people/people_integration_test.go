@@ -246,6 +246,8 @@ func (g *gallery) check(t *testing.T) {
 			SELECT count(*) FROM carlina.faces AS face WHERE score >= 0.75 AND NOT EXISTS (SELECT FROM carlina.person_faces AS member WHERE member.face_id = face.face_id)`,
 		"exemplars of somebody else": `
 			SELECT count(*) FROM carlina.exemplars AS exemplar JOIN carlina.person_faces AS face USING (face_id) WHERE exemplar.person_id <> face.person_id`,
+		"faces that are said to be unseen, or the other way round": `
+			SELECT count(*) FROM carlina.person_faces AS member JOIN carlina.faces AS face USING (face_id) WHERE member.unseen <> (face.x IS NULL)`,
 		"faces with somebody from whom they were taken": `
 			SELECT count(*) FROM carlina.person_faces JOIN carlina.faces_taken_away USING (face_id, person_id)`,
 		"IDs that lead to somebody else than their person": `

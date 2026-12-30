@@ -286,7 +286,7 @@ func (sorter sorter) settle(ctx context.Context, alone string) error {
 }
 
 // candidates are the closest of all whose exemplars are like the only face of a
-// group. Nobody is there twice in a photo, and nobody gets back what somebody has
+// group. Nobody has two faces in a photo, and nobody gets back what somebody has
 // taken from them.
 func (sorter sorter) candidates(ctx context.Context, alone string) ([]candidate, error) {
 	rows, _ := sorter.Query(ctx, `
@@ -305,7 +305,9 @@ func (sorter sorter) candidates(ctx context.Context, alone string) ([]candidate,
 			(SELECT count(*) FROM (SELECT FROM carlina.person_faces WHERE person_id = person.person_id LIMIT $6) AS member)
 		FROM near JOIN carlina.people AS person USING (person_id) CROSS JOIN face
 		CROSS JOIN LATERAL `+exemplarsSQL("near.person_id", "$2")+` AS present
-		WHERE NOT EXISTS (SELECT FROM carlina.person_faces AS member WHERE member.asset_id = face.asset_id AND member.person_id = near.person_id)
+		WHERE NOT EXISTS (
+			SELECT FROM carlina.person_faces AS member
+			WHERE member.asset_id = face.asset_id AND member.person_id = near.person_id AND NOT member.unseen)
 		  AND NOT EXISTS (SELECT FROM carlina.faces_taken_away AS taken WHERE taken.face_id = face.face_id AND taken.person_id = near.person_id)
 		ORDER BY near.person_id`,
 		alone, sorter.model, sorter.library, sorter.ask, smallestFace, several, maximumCandidates)
@@ -322,7 +324,10 @@ func (sorter sorter) join(ctx context.Context, alone, person string, likeness fl
 		sql       string
 		arguments []any
 	}{
-		{`UPDATE carlina.person_faces SET person_id = $2::uuid, likeness = $3 WHERE person_id = $1::uuid`, []any{alone, person, likeness}},
+		// Somebody may have said before that the person is in this photo, without a face.
+		{`UPDATE carlina.person_faces AS face SET person_id = $2::uuid, likeness = $3,
+			again = EXISTS (SELECT FROM carlina.person_faces AS beside WHERE beside.asset_id = face.asset_id AND beside.person_id = $2::uuid)
+			WHERE person_id = $1::uuid`, []any{alone, person, likeness}},
 		{`UPDATE carlina.exemplars SET person_id = $2::uuid WHERE person_id = $1::uuid
 			AND (SELECT present.number < $3 AND NOT present.decided FROM ` + exemplarsSQL("$2::uuid", "$4") + ` AS present)
 			AND NOT ` + decidedSQL("$2::uuid"), []any{alone, person, maximumExemplars, sorter.model}},
@@ -523,14 +528,14 @@ var alikeSQL = fmt.Sprintf(`(
 	) AS direction)`, several)
 
 // maybeSameSQL says that nothing speaks against one and other being the same person: there
-// is no photo with both, and nobody has said that they are different.
+// is no photo with a face of both, and nobody has said that they are different.
 const maybeSameSQL = `
 	NOT EXISTS (
 		SELECT FROM carlina.people_pairs AS pair
 		WHERE pair.one = least(one.person_id, other.person_id) AND pair.other = greatest(one.person_id, other.person_id) AND pair.different)
 	AND NOT EXISTS (
 		SELECT FROM carlina.person_faces AS face JOIN carlina.person_faces AS beside USING (asset_id)
-		WHERE face.person_id = one.person_id AND beside.person_id = other.person_id)
+		WHERE face.person_id = one.person_id AND beside.person_id = other.person_id AND NOT face.unseen AND NOT beside.unseen)
 	AND NOT EXISTS (
 		SELECT FROM carlina.faces_taken_away AS taken JOIN carlina.person_faces AS face USING (face_id)
 		WHERE (taken.person_id, face.person_id) IN ((one.person_id, other.person_id), (other.person_id, one.person_id)))`
@@ -576,7 +581,9 @@ func (sorter sorter) question(ctx context.Context, pairs []likely) error {
 // gets there, because the gallery does this while people look at their groups.
 func (sorter sorter) unite(ctx context.Context, goes, stays string) error {
 	for _, change := range slices.Concat([]string{
-		`UPDATE carlina.person_faces SET person_id = $2::uuid WHERE person_id = ANY($1::uuid[])`,
+		`UPDATE carlina.person_faces AS face SET person_id = $2::uuid,
+			again = again OR EXISTS (SELECT FROM carlina.person_faces AS beside WHERE beside.asset_id = face.asset_id AND beside.person_id = $2::uuid)
+			WHERE person_id = ANY($1::uuid[])`,
 		`UPDATE carlina.people_joined SET person_id = $2::uuid WHERE person_id = ANY($1::uuid[])`,
 		`INSERT INTO carlina.people_joined (gone_id, person_id, by_gallery) SELECT unnest($1::uuid[]), $2::uuid, TRUE`,
 	}, pairsFollow, []string{

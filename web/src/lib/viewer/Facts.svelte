@@ -1,10 +1,11 @@
 <!-- What is known about a photo. The list already knows some of it, so that is there at once. -->
 <script lang="ts">
-  import { personOf, sort, unmark, type Group } from '../people/api';
+  import { give, personOf, sort, unmark, type Group } from '../people/api';
   import CutOut from '../people/CutOut.svelte';
-  import { make, whenPeopleChange } from '../people/doing';
+  import { whenPeopleChange } from '../people/doing';
   import FacePicture from '../people/FacePicture.svelte';
   import Naming from '../people/Naming.svelte';
+  import WhoIs from '../people/WhoIs.svelte';
   import { detailsOf, type Details, type Photo } from '../photos/api';
   import type { Question } from '../photos/Asking.svelte';
   import type { Change } from '../photos/changes';
@@ -45,6 +46,9 @@
   let names = $state(0);
   $effect(() => whenPeopleChange(() => names++));
   let naming = $state.raw<Group>();
+  type FaceIn = NonNullable<Details['faces']>[number];
+  /** Somebody here who may be another person */
+  let wrong = $state.raw<FaceIn>();
   const mayName = $derived(!readonly && session.mayChange(photo.library));
   const mayMark = $derived(mayName && details && session.config?.people);
   /** Nobody is asked again about a stranger whom somebody has hidden. */
@@ -152,21 +156,16 @@
         <dt><Icon name="people" /><span class="sr-only">{t.pages.people}</span></dt>
         <dd>
           <ul>
-            {#each faces as { face, area, by_hand: byHand, person } (face.id)}
+            {#each faces as one (one.face.id)}
+              {@const { person } = one}
               <li>
-                <span class="face">{#if face.picture}<FacePicture {face} />{:else}<CutOut {photo} {area} />{/if}</span>
+                <span class="face">{@render faceOf(one)}</span>
                 {#if person.name}
                   <a href="/people/{person.id}">{person.name}</a>
-                  {#if mayName && byHand}
+                  {#if mayName}
                     <button
-                      class="not" type="button" aria-label={t.people.unmark(person.name)} title={t.people.unmark(person.name)}
-                      onclick={() => make(() => unmark(face.id), t.people.unmarked(person.name))}
-                    ><Icon name="close" /></button>
-                  {:else if mayName}
-                    <button
-                      class="not" type="button" aria-label={t.people.not(person.name)} title={t.people.not(person.name)}
-                      onclick={() => make(() => sort(person.id, { are_not: [face.id] }), t.people.notIn(t.photos.count(1), person.name))}
-                    ><Icon name="close" /></button>
+                      class="change" type="button" aria-label={t.people.changeWho(person.name)} title={t.people.changeWho(person.name)} onclick={() => (wrong = one)}
+                    ><Icon name="pencil" /></button>
                   {/if}
                 {:else if mayName}<button type="button" onclick={() => ask(person.id)}>{t.people.who}</button>{/if}
               </li>
@@ -230,6 +229,21 @@
   {#if problem}<p class="form-message error" role="alert">{t.common.loadProblem}</p>{/if}
 </aside>
 {#if naming}<Naming groups={[naming]} onclose={() => (naming = undefined)} />{/if}
+{#if wrong}
+  {@const one = wrong}
+  {@const { face: { id }, by_hand: byHand, person } = one}
+  <WhoIs
+    library={photo.library} except={person.id} picture={one.area && picture} save={(who) => give([id], who)} said={t.people.given} onclose={() => (wrong = undefined)}
+    otherwise={byHand
+      ? { label: t.people.unmark(person.name), run: () => unmark(id), said: t.people.unmarked(person.name) }
+      : { label: t.people.not(person.name), run: () => sort(person.id, { are_not: [id] }), said: t.people.notIn(t.photos.count(1), person.name) }}
+  />
+  {#snippet picture()}{@render faceOf(one)}{/snippet}
+{/if}
+
+{#snippet faceOf({ face, area }: FaceIn)}
+  {#if face.picture || !area}<FacePicture {face} />{:else}<CutOut {photo} {area} />{/if}
+{/snippet}
 
 <style>
   aside {
@@ -336,7 +350,7 @@
     border-radius: 50%;
   }
 
-  li .not {
+  li .change {
     display: grid;
     width: 44px;
     margin-left: auto;

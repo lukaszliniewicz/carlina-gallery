@@ -3,7 +3,7 @@
   import { goto } from '$app/navigation';
   import { changeAlbum, type Album } from '../albums/api';
   import Start, { sayBegun } from '../descriptions/Start.svelte';
-  import { change, sort, type Person } from '../people/api';
+  import { change, mostPhotos, sort, type Person } from '../people/api';
   import { make } from '../people/doing';
   import { session } from '../session.svelte';
   import { locale, t } from '../text';
@@ -74,6 +74,12 @@
     return make(() => sort(id, { not_in: 'photos' in which ? which.photos : [] }), t.people.notIn(t.photos.count(chosen.count), name));
   }, true);
   const face = ({ id }: Person) => run(() => make(() => change(id, { cover: chosen.one() }), t.people.newCover));
+  /** Each library has its own people. */
+  function addPerson() {
+    if (chosen.count > mostPhotos) message.say(t.people.tooManyPhotos(t.photos.count(mostPhotos)));
+    else if (new Set(chosen.known().map(({ library }) => library)).size > 1) message.say(t.people.severalLibraries);
+    else asking = 'person';
+  }
   const add = (to: Album) => run(async () => {
     if (!(await act(list, chosen, [{ add_to_album: to.id }], (photos) => t.done.album(photos, to.name)))) return false;
     await goto(`/albums/${to.id}`);
@@ -96,6 +102,7 @@
       { icon: 'download', name: t.actions.download, title: t.actions.downloadLong, run: save },
       { icon: 'date', name: t.actions.date, title: t.actions.dateLong, run: () => (asking = 'date'), when: mayChange, rare: Boolean(mine) },
       { icon: 'place', name: t.actions.place, title: t.actions.placeLong, run: () => (asking = 'place'), when: session.mayPlace(), rare: Boolean(mine) },
+      { icon: 'person', name: t.people.add, title: t.people.add, run: addPerson, when: mayChange && Boolean(session.config?.people) && !chosen.everything, rare: true },
       { icon: 'folder', name: t.actions.folder, title: t.actions.folderLong, run: () => (asking = 'folder'), when: mayChange && Boolean(session.config?.manage_files), rare: true },
       { icon: 'words', name: t.actions.describe, title: t.actions.describeLong, run: () => (describing = true), when: mayChange && !trashed, rare: true },
       ...(mine ? [

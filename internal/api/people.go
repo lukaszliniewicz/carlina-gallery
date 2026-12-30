@@ -30,6 +30,8 @@ type People interface {
 	Ask(ctx context.Context, actor changelog.Actor, union people.Union, reason string) (undo string, err error)
 	Answer(ctx context.Context, actor changelog.Actor, question string, same bool) (undo string, err error)
 	Mark(ctx context.Context, actor changelog.Actor, photoID string, input people.MarkInput) (photolist.PhotoFace, string, error)
+	Give(ctx context.Context, actor changelog.Actor, faceIDs []string, who people.Who) (undo string, err error)
+	AddTo(ctx context.Context, actor changelog.Actor, photoIDs []string, who people.Who) (undo string, err error)
 	DeleteMark(ctx context.Context, actor changelog.Actor, faceID string) (undo string, err error)
 	Undo(ctx context.Context, actor changelog.Actor, id string) error
 }
@@ -103,9 +105,8 @@ func registerPeopleRoutes(mux *routes, dependencies Dependencies) {
 			return
 		}
 		var body struct {
-			Area   *photolist.Area `json:"area"`
-			Name   *string         `json:"name"`
-			Person *string         `json:"person"`
+			Area *photolist.Area `json:"area"`
+			people.Who
 		}
 		if !decodeIdentityJSONWithLimit(writer, request, &body, maximumPeopleBody) {
 			return
@@ -114,12 +115,8 @@ func registerPeopleRoutes(mux *routes, dependencies Dependencies) {
 			writeListError(writer, request, dependencies, photolist.InputError(`"area" is needed`))
 			return
 		}
-		if (body.Name == nil) == (body.Person == nil) {
-			writeListError(writer, request, dependencies, photolist.InputError(`say either "name" or "person"`))
-			return
-		}
 		face, undo, err := dependencies.People.Mark(request.Context(), actorOf(session), request.PathValue("photoID"),
-			people.MarkInput{Area: *body.Area, Name: body.Name, Person: body.Person})
+			people.MarkInput{Area: *body.Area, Who: body.Who})
 		if err != nil {
 			writeListError(writer, request, dependencies, err)
 			return
@@ -170,6 +167,18 @@ func registerPeopleRoutes(mux *routes, dependencies Dependencies) {
 	})
 	mux.HandleFunc("POST "+path+"/join", changePeople(dependencies, func(request *http.Request, actor changelog.Actor, union people.Union) (string, error) {
 		return dependencies.People.Unite(request.Context(), actor, union)
+	}))
+	mux.HandleFunc("POST "+path+"/faces", changePeople(dependencies, func(request *http.Request, actor changelog.Actor, body struct {
+		people.Who
+		Faces []string `json:"faces"`
+	}) (string, error) {
+		return dependencies.People.Give(request.Context(), actor, body.Faces, body.Who)
+	}))
+	mux.HandleFunc("POST "+path+"/photos", changePeople(dependencies, func(request *http.Request, actor changelog.Actor, body struct {
+		people.Who
+		Photos []string `json:"photos"`
+	}) (string, error) {
+		return dependencies.People.AddTo(request.Context(), actor, body.Photos, body.Who)
 	}))
 	mux.HandleFunc("POST "+path+"/doubts", changePeople(dependencies, func(request *http.Request, actor changelog.Actor, body struct {
 		people.Union

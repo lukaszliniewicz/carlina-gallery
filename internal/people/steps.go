@@ -62,6 +62,8 @@ type markedFace struct {
 	Width      float32 `json:"width"`
 	Height     float32 `json:"height"`
 	SkipPoints bool    `json:"skip_points"`
+	// Nowhere says that it is somebody without a face in the photo.
+	Nowhere bool `json:"nowhere,omitempty"`
 }
 
 type person struct {
@@ -84,6 +86,7 @@ type face struct {
 	Asset     string  `json:"asset,omitempty"`
 	Origin    string  `json:"origin,omitempty"`
 	Again     bool    `json:"again,omitempty"`
+	Unseen    bool    `json:"unseen,omitempty"`
 }
 
 // said is what somebody has said that is not about one face of one person, and the
@@ -239,7 +242,7 @@ func (step *step) touch(ctx context.Context, people, faces []string) (err error)
 	}
 	rows, _ = step.Query(ctx, `
 		SELECT face_id::text, person_id::text, confirmed, likeness, COALESCE(step_id::text, ''),
-			asset_id::text, COALESCE(origin_id::text, ''), again FROM carlina.person_faces
+			asset_id::text, COALESCE(origin_id::text, ''), again, unseen FROM carlina.person_faces
 		WHERE face_id = ANY($1::uuid[]) ORDER BY face_id FOR UPDATE`, faces)
 	if step.before.Faces, err = pgx.CollectRows(rows, pgx.RowToStructByPos[face]); err != nil {
 		return err
@@ -529,9 +532,9 @@ func (step *step) undo(ctx context.Context) error {
 	}{
 		{`UPDATE carlina.person_faces AS face SET person_id = was.person, confirmed = was.confirmed, likeness = was.likeness, step_id = NULLIF(was.step, '')::uuid
 			FROM jsonb_to_recordset($1::jsonb) AS was (id uuid, person uuid, confirmed boolean, likeness real, step text) WHERE face.face_id = was.id`, []any{step.before.Faces}},
-		{`INSERT INTO carlina.person_faces (face_id, person_id, asset_id, origin_id, confirmed, likeness, again, step_id)
-			SELECT was.id, was.person, was.asset, NULLIF(was.origin, '')::uuid, was.confirmed, was.likeness, COALESCE(was.again, FALSE), NULLIF(was.step, '')::uuid
-			FROM jsonb_to_recordset($1::jsonb) AS was (id uuid, person uuid, asset uuid, origin text, confirmed boolean, likeness real, again boolean, step text)
+		{`INSERT INTO carlina.person_faces (face_id, person_id, asset_id, origin_id, confirmed, likeness, again, unseen, step_id)
+			SELECT was.id, was.person, was.asset, NULLIF(was.origin, '')::uuid, was.confirmed, was.likeness, COALESCE(was.again, FALSE), COALESCE(was.unseen, FALSE), NULLIF(was.step, '')::uuid
+			FROM jsonb_to_recordset($1::jsonb) AS was (id uuid, person uuid, asset uuid, origin text, confirmed boolean, likeness real, again boolean, unseen boolean, step text)
 			WHERE was.asset IS NOT NULL AND NOT EXISTS (SELECT FROM carlina.person_faces WHERE face_id = was.id)
 			  AND EXISTS (SELECT FROM carlina.faces WHERE face_id = was.id)`, []any{step.before.Faces}},
 		{`DELETE FROM carlina.faces_taken_away AS taken USING jsonb_to_recordset($1::jsonb) AS added (face uuid, person uuid)

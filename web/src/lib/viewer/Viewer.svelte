@@ -8,8 +8,9 @@
   import { untrack } from 'svelte';
   import { innerWidth } from 'svelte/reactivity/window';
   import { keepTrying } from '../keep-trying';
-  import type { Area } from '../people/api';
-  import NameMark from '../people/NameMark.svelte';
+  import { mark, type Area } from '../people/api';
+  import CutOut from '../people/CutOut.svelte';
+  import WhoIs from '../people/WhoIs.svelte';
   import { act, download, only, originalOf, type Target } from '../photos/actions';
   import { detailsOf, monthOf, type Photo } from '../photos/api';
   import Asking, { type Question } from '../photos/Asking.svelte';
@@ -252,7 +253,8 @@
         <p>{t.people.markHelp}</p>
         <!-- svelte-ignore a11y_autofocus (so that the arrows and Enter do it all) -->
         <button class="primary-action" type="button" autofocus onclick={() => (marked = { id: photo.id, area: stage?.framed() })}>{t.people.who}</button>
-        <button class="secondary-action" type="button" onclick={() => (marked = undefined)}>{t.common.cancel}</button>
+        <button class="secondary-action" type="button" onclick={() => { marked = undefined; asking = 'person'; }}>{t.people.noFace}</button>
+        <button class="quiet-action" type="button" onclick={() => (marked = undefined)}>{t.common.cancel}</button>
       </div>
     {:else}
       <!-- For the mouse and the finger. The arrows do the same for everybody else. -->
@@ -278,7 +280,11 @@
     <Asking question={asking} {list} {target} count={1} photos={[photo]} onclose={() => (asking = undefined)} onchanged={() => void changed()} />
   {/if}
   {#if marking && marked?.area && photo}
-    <NameMark {photo} area={marked.area} onclose={(done) => (marked = done ? undefined : { id: photo.id })} />
+    {@const { id } = photo}
+    {@const { area } = marked}
+    <WhoIs library={photo.library} save={(who) => mark(id, area, who)} said={t.people.marked} onclose={(done) => (marked = done ? undefined : { id })}>
+      {#snippet picture()}<CutOut {photo} {area} />{/snippet}
+    </WhoIs>
   {/if}
   <Toast />
 </dialog>

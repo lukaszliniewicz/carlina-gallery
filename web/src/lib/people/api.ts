@@ -85,9 +85,21 @@ export const unite = (people: string[], who: { stays?: string; name?: string } =
 export const sort = (id: string, what: Seen & { not_in?: string[] }) =>
   ask<Done>(`${address(id)}/faces`, { method: 'POST', body: what });
 
-/** Somebody whom the gallery has not found in a photo. A name that is there already means the same person. */
-export const mark = (photo: string, area: Area, who: { name: string } | { person: string }) =>
+/** A name that is there already means the same person, and another one somebody new. */
+export type Who = { name: string } | { person: string };
+
+/** Somebody whose face the gallery has not found in a photo. */
+export const mark = (photo: string, area: Area, who: Who) =>
   ask<Done>(`/api/v1/photos/${encodeURIComponent(photo)}/faces`, { method: 'POST', body: { area, ...who } });
+
+/** Faces that are somebody else than the gallery or a person has said */
+export const give = (faces: string[], who: Who) => ask<Done>('/api/v1/people/faces', { method: 'POST', body: { faces, ...who } });
+
+/** The most photos to which somebody can be added at once */
+export const mostPhotos = 1000;
+
+/** Somebody who is in photos without a face to see. Where the person is already, nothing changes. */
+export const addTo = (photos: string[], who: Who) => ask<Done>('/api/v1/people/photos', { method: 'POST', body: { photos, ...who } });
 
 export const unmark = (face: string) => ask<Done>(`/api/v1/faces/${encodeURIComponent(face)}`, { method: 'DELETE' });
 

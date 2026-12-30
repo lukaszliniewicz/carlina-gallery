@@ -827,9 +827,29 @@ test('find people, give somebody a name, and take it back', async ({ page }, tes
   }).toPass();
   await picturesOf(cutOut);
   await page.screenshot({ path: testInfo.outputPath('marked.png') });
-  await viewer.getByRole('button', { name: `Remove the mark for ${missed}`, exact: true }).click();
-  await says(page, `The mark for ${missed} is gone.`);
+  // It was somebody else, and the other one is in the photo without a face.
+  const right = `Eva on ${testInfo.project.name}`;
+  await viewer.getByRole('button', { name: `Change or remove ${missed}`, exact: true }).click();
+  await page.screenshot({ path: testInfo.outputPath('change-person.png') });
+  await dialog.getByLabel('Name', { exact: true }).fill(right);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await says(page, `This is ${right} now.`);
   await expect(marked).toHaveCount(0);
+  await viewer.getByRole('button', { name: 'Mark somebody', exact: true }).click();
+  await viewer.getByRole('button', { name: 'Their face cannot be seen', exact: true }).click();
+  const unseen = page.getByRole('dialog', { name: 'Who is in this photo?' });
+  await page.screenshot({ path: testInfo.outputPath('without-a-face.png') });
+  await unseen.getByLabel('Name', { exact: true }).fill(missed);
+  await unseen.getByRole('button', { name: 'Save', exact: true }).click();
+  await says(page, `${missed} added to 1 photo`);
+  await expect(marked).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('both.png') });
+  for (const somebody of [right, missed]) {
+    await viewer.getByRole('button', { name: `Change or remove ${somebody}`, exact: true }).click();
+    await dialog.getByRole('button', { name: `Remove the mark for ${somebody}`, exact: true }).click();
+    await says(page, `The mark for ${somebody} is gone.`);
+    await expect(viewer.getByRole('link', { name: somebody, exact: true })).toHaveCount(0);
+  }
 
   await find(false);
   await page.goto('/');

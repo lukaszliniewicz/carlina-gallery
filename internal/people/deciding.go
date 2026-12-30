@@ -15,6 +15,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
 var (
@@ -89,7 +90,8 @@ func (repository *Repository) Change(ctx context.Context, actor changelog.Actor,
 		var cover *string
 		if change.Cover != nil {
 			if err := step.QueryRow(ctx, `
-				SELECT face_id::text FROM carlina.person_faces WHERE person_id = $1::uuid AND asset_id = $2::uuid AND origin_id = ANY($3::uuid[])
+				SELECT face_id::text FROM carlina.person_faces
+				WHERE person_id = $1::uuid AND asset_id = $2::uuid AND origin_id = ANY($3::uuid[]) AND NOT unseen
 				ORDER BY likeness DESC, face_id LIMIT 1`, id, only(*change.Cover), step.origins).Scan(&cover); err != nil {
 				return missing(err)
 			}
@@ -353,8 +355,11 @@ func (step *step) sortOut(ctx context.Context, id string, faces Faces) error {
 }
 
 // leave makes a group of its own of each of the faces that are with a person, and
-// the job looks for somebody else.
+// the job looks for somebody else. Where there is no face to see, nobody is left.
 func (step *step) leave(ctx context.Context, id string, faces []string) error {
+	if err := step.removeUnseen(ctx, id, faces); err != nil {
+		return err
+	}
 	_, err := step.Exec(ctx, `
 		WITH leaving AS MATERIALIZED (
 			SELECT face_id, gen_random_uuid() AS person_id FROM carlina.person_faces WHERE person_id = $1::uuid AND face_id = ANY($2::uuid[])
@@ -364,6 +369,25 @@ func (step *step) leave(ctx context.Context, id string, faces []string) error {
 		UPDATE carlina.person_faces AS face SET person_id = leaving.person_id, confirmed = FALSE, likeness = 0
 		FROM leaving WHERE face.face_id = leaving.face_id`, id, faces, step.library)
 	return err
+}
+
+// removeUnseen deletes those of the marks of a person that have no face to see.
+func (step *step) removeUnseen(ctx context.Context, id string, faces []string) error {
+	rows, _ := step.Query(ctx, `
+		SELECT face.face_id::text, face.revision_id::text, member.asset_id::text
+		FROM carlina.person_faces AS member JOIN carlina.faces AS face USING (face_id)
+		WHERE member.person_id = $1::uuid AND member.face_id = ANY($2::uuid[]) AND member.unseen`, id, faces)
+	unseen, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (markedFace, error) {
+		mark := markedFace{Nowhere: true}
+		err := row.Scan(&mark.ID, &mark.Revision, &mark.Asset)
+		return mark, err
+	})
+	if err != nil || len(unseen) == 0 {
+		return err
+	}
+	step.before.RemovedMarks = append(step.before.RemovedMarks, unseen...)
+	step.changed = append(step.changed, id) // They come back only to somebody who is still the same.
+	return previews.Faces.Remove(ctx, step, `face_id = ANY($1::uuid[])`, markedIDs(unseen))
 }
 
 // pairsFollow gives the questions about the people $1, and the answers, to $2.

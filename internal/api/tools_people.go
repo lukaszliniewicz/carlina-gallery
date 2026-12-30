@@ -154,7 +154,10 @@ type peopleInput struct {
 	Ask      string   `json:"ask,omitempty" jsonschema:"with same_as if you are not sure: your reason for thinking so, in the language of the people. They get it as a question, and nothing changes until they answer"`
 	Hidden   *bool    `json:"hidden,omitempty" jsonschema:"for strangers"`
 	Cover    *string  `json:"cover,omitempty" jsonschema:"ID of a photo whose face stands for the person"`
-	Are      []string `json:"are,omitempty" jsonschema:"IDs of faces that somebody has looked at and that are this person"`
+	Are      []string `json:"are,omitempty" jsonschema:"IDs of faces of this person that you have looked at, and that are really theirs"`
+	Take     []string `json:"take,omitempty" jsonschema:"IDs of up to 200 faces of others that are this person. For somebody new, name instead of person"`
+	In       []string `json:"in,omitempty" jsonschema:"IDs of up to 1,000 photos in which the person is without a face to see, for example from behind. For somebody new, name instead of person"`
+	At       *area    `json:"at,omitempty" jsonschema:"with one photo in \"in\": where the face is that the gallery has not found. All four are between 0 and 1, as for view_photos, which shows you first whether the place is right"`
 	AreNot   []string `json:"are_not,omitempty" jsonschema:"IDs of faces that are somebody else"`
 	NotIn    []string `json:"not_in,omitempty" jsonschema:"IDs of photos in which the person is not"`
 	Question string   `json:"question,omitempty" jsonschema:"instead of a person, the ID of a question from same_person"`
@@ -167,6 +170,29 @@ func decideAboutPeople(visit *visit, input peopleInput) ([]mcp.Content, error) {
 	person := input.Hidden != nil || input.Cover != nil
 	faces := len(input.Are) > 0 || len(input.AreNot) > 0
 	switch {
+	case len(input.Take)+len(input.In) > 0:
+		if person || faces || len(input.NotIn)+len(input.SameAs) > 0 || input.Question != "" || input.Ask != "" || input.Same != nil ||
+			len(input.Take) > 0 && len(input.In) > 0 {
+			return nil, errors.New(`"take" and "in" go one after the other, and without other changes`)
+		}
+		if (input.Person == "") == (input.Name == nil) {
+			return nil, errors.New(`say who it is, with "person", or with "name" for somebody new`)
+		}
+		if body["name"] = input.Name; input.Person != "" {
+			body = map[string]any{"person": input.Person}
+		}
+		switch {
+		case input.At != nil && len(input.In) != 1:
+			return nil, errors.New(`"at" needs one photo in "in"`)
+		case input.At != nil:
+			address, body["area"] = "/api/v1/photos/"+url.PathEscape(input.In[0])+"/faces", input.At
+		case len(input.In) > 0:
+			address, body["photos"] = "/api/v1/people/photos", input.In
+		default:
+			address, body["faces"] = "/api/v1/people/faces", input.Take
+		}
+	case input.At != nil:
+		return nil, errors.New(`"at" needs one photo in "in"`)
 	case input.Question != "":
 		address, body = "/api/v1/people/doubts/"+url.PathEscape(input.Question), map[string]any{"same": input.Same}
 	case input.Person == "":
