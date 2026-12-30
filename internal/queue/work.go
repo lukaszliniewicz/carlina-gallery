@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -199,6 +200,9 @@ func (service *Service) claim(ctx context.Context, worker Worker, id string, wan
 	err = pgx.BeginFunc(ctx, service.pool, func(transaction pgx.Tx) error {
 		if err := worker.signedIn(ctx, transaction); err != nil {
 			return err
+		}
+		if on, err := worker.accountOn(ctx, transaction, "FOR SHARE"); err != nil || !on {
+			return cmp.Or(err, errNoneWaiting)
 		}
 		var entry entry
 		var before int64 // photos from this position on are not given out yet
@@ -562,6 +566,11 @@ func handIn(ctx context.Context, transaction pgx.Tx, worker Worker, claim string
 		return Outcome{State: AlreadyStored}, nil
 	}
 	if len(allowed) == 0 {
+		if on, err := worker.accountOn(ctx, transaction, ""); err != nil {
+			return Outcome{}, err
+		} else if !on {
+			return Outcome{State: Again}, giveBack(ctx, transaction, entry.ID, photo)
+		}
 		return Outcome{State: Gone}, finish(ctx, transaction, entry.ID, []string{photo}, "skipped", NoAccess)
 	}
 	if allowed[0].Version != version {

@@ -203,6 +203,7 @@ func TestCoordinatorLeavesTheServerAloneWhileNextcloudIsOff(t *testing.T) {
 	t.Parallel()
 	client := &fakeProtocol{}
 	store := &fakeStore{
+		left:   true,
 		revoke: func(context.Context, identity.Session, string, string) error { return nil },
 		retired: func(context.Context, string, int) ([]identity.RetiredConnectorCredential, error) {
 			return []identity.RetiredConnectorCredential{{CredentialID: testCredentialID, ServerURL: "https://cloud.example.test",
@@ -367,6 +368,11 @@ func TestCoordinatorDisconnectClosesLocalAccessBeforeRemoteCleanup(t *testing.T)
 	if err != nil || result.RemoteCleanupPending || len(order) != 2 || order[0] != "local" || order[1] != "remote" {
 		t.Fatalf("Disconnect() = %+v, %v, order=%v", result, err, order)
 	}
+	// An earlier password waits for its next attempt, so this pass did not get it.
+	store.left = true
+	if result, err := coordinator.Disconnect(context.Background(), identity.Session{}, testConnectorID, "request"); err != nil || !result.RemoteCleanupPending {
+		t.Fatalf("Disconnect() with a password that waits = %+v, %v", result, err)
+	}
 }
 
 const (
@@ -415,6 +421,8 @@ type fakeStore struct {
 	completeErr error
 	revoke      func(context.Context, identity.Session, string, string) error
 	retired     func(context.Context, string, int) ([]identity.RetiredConnectorCredential, error)
+	// left says that Nextcloud still knows an old password afterwards.
+	left        bool
 	markRevoked func(context.Context, string) error
 	enqueue     func(context.Context, string, string, []byte, string) error
 	pending     func(context.Context, int) ([]identity.PendingNextcloudCredentialCleanup, error)
@@ -469,6 +477,9 @@ func (store *fakeStore) LoadRetiredNextcloudCredentials(ctx context.Context, con
 		return nil, nil
 	}
 	return store.retired(ctx, connectorID, limit)
+}
+func (store *fakeStore) HasRetiredNextcloudCredentials(context.Context, string) (bool, error) {
+	return store.left, nil
 }
 func (store *fakeStore) RecordRetiredNextcloudCredentialFailure(_ context.Context, credentialID string) error {
 	store.waiting = append(store.waiting, credentialID)

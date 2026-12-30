@@ -32,6 +32,7 @@ type Store interface {
 	ListConnectorAccounts(context.Context, string) ([]identity.ConnectorAccount, error)
 	RevokeNextcloudConnector(context.Context, identity.Session, string, string) error
 	LoadRetiredNextcloudCredentials(context.Context, string, int) ([]identity.RetiredConnectorCredential, error)
+	HasRetiredNextcloudCredentials(context.Context, string) (bool, error)
 	MarkRetiredNextcloudCredentialRevoked(context.Context, string) error
 	RecordRetiredNextcloudCredentialFailure(context.Context, string) error
 	EnqueueNextcloudCredentialCleanup(context.Context, string, bool, string, []byte, string) error
@@ -241,14 +242,21 @@ func (coordinator *Coordinator) Disconnect(ctx context.Context, session identity
 		return DisconnectResult{}, err
 	}
 	cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-	_, failures, err := coordinator.cleanupRetired(cleanupContext, connectorID, cleanupBatchSize)
+	_, _, err := coordinator.cleanupRetired(cleanupContext, connectorID, cleanupBatchSize)
 	cancel()
+	left := true
+	if err == nil {
+		// An earlier password can still wait for its next attempt.
+		checkContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupRecordTimeout)
+		defer cancel()
+		left, err = coordinator.store.HasRetiredNextcloudCredentials(checkContext, connectorID)
+	}
 	if err != nil {
 		coordinator.logger.Warn("Nextcloud disconnect cleanup deferred",
 			"request_id", requestID, "connector_id", connectorID, "error", err)
-		return DisconnectResult{RemoteCleanupPending: true}, nil
+		left = true
 	}
-	return DisconnectResult{RemoteCleanupPending: failures > 0}, nil
+	return DisconnectResult{RemoteCleanupPending: left}, nil
 }
 
 // RunCredentialCleanup retries credentials left superseded by rotation,

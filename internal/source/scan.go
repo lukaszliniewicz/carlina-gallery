@@ -536,12 +536,13 @@ func (scan *scan) write(ctx context.Context, change func(pgx.Tx) error) error {
 // them. If one is there after all, the next check offers it again.
 func (scan *scan) checkTrash(ctx context.Context) error {
 	var askedAt time.Time
-	err := scan.connection.QueryRow(ctx, `
-		UPDATE carlina.source_bindings SET trash_checked_at = clock_timestamp()
-		WHERE source_binding_id = $1::uuid AND authority_revision = $3
-		  AND COALESCE(trash_checked_at < clock_timestamp() - $2::interval, TRUE)
-		  AND EXISTS (SELECT FROM carlina.source_objects WHERE source_binding_id = $1::uuid AND mutation_state = 'trashed')
-		RETURNING trash_checked_at`, scan.sourceID, trashCheckEvery, scan.source.AuthorityRevision).Scan(&askedAt)
+	err := scan.write(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			UPDATE carlina.source_bindings SET trash_checked_at = clock_timestamp()
+			WHERE source_binding_id = $1::uuid AND COALESCE(trash_checked_at < clock_timestamp() - $2::interval, TRUE)
+			  AND EXISTS (SELECT FROM carlina.source_objects WHERE source_binding_id = $1::uuid AND mutation_state = 'trashed')
+			RETURNING trash_checked_at`, scan.sourceID, trashCheckEvery).Scan(&askedAt)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

@@ -798,7 +798,7 @@ func (coordinator *Coordinator) confirmEarlierNextcloudUpload(ctx context.Contex
 	if object.FileID == "" { // some uploads only learn the ETag
 		same = stat.ETag == object.ETag && stat.Bytes == object.Bytes
 	}
-	if !same {
+	if !same || stat.Bytes < 1 {
 		return object, NextcloudPublication{binding: binding}, ErrChanged
 	}
 	object.ETag, object.Bytes, object.ModifiedAt = stat.ETag, stat.Bytes, stat.ModifiedAt

@@ -254,8 +254,8 @@ func TestAnEarlierUploadIsLookedUpBeforeItIsRecorded(t *testing.T) {
 	}
 	upload := VerifiedNextcloudUploadObject{Path: target.FinalPath, FileID: "17", ETag: `"one"`, Bytes: 11, MediaType: "image/jpeg"}
 	uploaded := nextcloud.DAVObjectStat{Path: target.FinalPath, FileID: "17", ETag: `"one"`, Bytes: 11, Permissions: "RGDNVW"}
-	another, edited := uploaded, uploaded
-	another.FileID, edited.ETag = "18", `"two"`
+	another, edited, emptied := uploaded, uploaded, uploaded
+	another.FileID, edited.ETag, emptied.Bytes = "18", `"two"`, 0
 	for _, test := range []struct {
 		name string
 		stat nextcloud.DAVObjectStat
@@ -264,6 +264,7 @@ func TestAnEarlierUploadIsLookedUpBeforeItIsRecorded(t *testing.T) {
 	}{
 		{"gone", nextcloud.DAVObjectStat{}, nextcloud.ErrDAVNotFound, ErrChanged},
 		{"another file", another, nil, ErrChanged},
+		{"emptied", emptied, nil, ErrChanged},
 		{"no answer", nextcloud.DAVObjectStat{}, errors.New("timeout"), ErrRemote},
 		{"still there", uploaded, nil, nil},
 		{"edited since", edited, nil, nil},

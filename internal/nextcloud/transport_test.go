@@ -248,6 +248,7 @@ func TestBoundClientRedirectsStayInTheFolderOfNextcloud(t *testing.T) {
 		t.Fatal(err)
 	}
 	for raw, allowed := range map[string]bool{
+		"http://home.example.test/nextcloud/..photos":           true,
 		"http://home.example.test/nextcloud":                    true,
 		"http://home.example.test:80/nextcloud/index.php/login": true,
 		"http://home.example.test/":                             false,

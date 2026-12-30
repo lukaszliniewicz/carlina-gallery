@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -342,6 +344,29 @@ func TestAStrangeItemDoesNotHideTheOthers(t *testing.T) {
 				t.Fatalf("ListDAVTrash() = %+v, %v", entries, err)
 			}
 		})
+	}
+}
+
+// Nobody can tell which of two items a restore from the same address would bring back.
+func TestTwoItemsAtOneAddressInTheTrash(t *testing.T) {
+	t.Parallel()
+	client, err := newLegacyClient("https://cloud.example.test", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := func(name, id string) string {
+		return `<d:response><d:href>/remote.php/dav/trashbin/user/trash/` + name + `</d:href><d:propstat><d:prop><nc:trashbin-filename>a</nc:trashbin-filename>` +
+			`<nc:trashbin-original-location>a</nc:trashbin-original-location><oc:fileid>` + id + `</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`
+	}
+	root, err := url.Parse("https://cloud.example.test/remote.php/dav/trashbin/user/trash/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := parseDAVTrashListing([]byte(`<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">`+
+		item("a.d1", "1")+item("b.d1", "2")+item("a.d1", "3")+`</d:multistatus>`), client, root)
+	want := []DAVTrashEntry{{Unreadable: true, FileID: "1"}, {Href: "/b.d1", FileID: "2", Filename: "a", OriginalLocation: "/a"}, {Unreadable: true, FileID: "3"}}
+	if err != nil || !slices.Equal(entries, want) {
+		t.Fatalf("parseDAVTrashListing() = %+v, %v, want %+v", entries, err, want)
 	}
 }
 
