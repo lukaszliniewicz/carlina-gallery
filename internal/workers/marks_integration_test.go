@@ -13,6 +13,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/people"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -334,5 +335,45 @@ func TestAMarkOnAPhotoNobodySearchedYetSurvivesTheSearch(t *testing.T) {
 	}
 	if got := f.number(t, `SELECT count(*) FROM carlina.faces WHERE face_id = $1::uuid AND by_hand AND landmarks IS NOT NULL`, mark.Face.ID); got != 1 {
 		t.Errorf("the search lost the mark: %d", got)
+	}
+}
+
+// Another search moves the mark to a new version of the photo while the worker still has
+// the one before.
+func TestAMarkThatMovesWhileItIsMadeIsMadeForTheNewVersion(t *testing.T) {
+	f := newFaceFixture(t)
+	f.switchOn(t, true)
+	photo := f.searchEmptyPhoto(t)
+	mark, _ := f.mark(t, photo, "Anna", photolist.Area{X: 0.7, Y: 0.7, Width: 0.1, Height: 0.1})
+	job, found, err := f.queue.ClaimKind(t.Context(), "media", media.FaceMarkJobKind, "test")
+	if err != nil || !found {
+		t.Fatalf("claim = %t, %v", found, err)
+	}
+	work, err := f.faces.LoadMark(t.Context(), job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaced := f.ReplaceOriginal(t, photo.AssetID, f.originalOf(t, 600, 400))
+	seen := f.sees
+	f.sees = nil
+	f.maintain(t)
+	f.runAll(t)
+	f.sees = seen
+	late := f.faces.PrepareMarkCutout(t.Context(), job.CurrentLease(), work.Work, work.FaceID)
+	if !errors.Is(late, previews.ErrGone) {
+		t.Fatalf("the old version = %v, want ErrGone", late)
+	}
+	if ended, err := f.worker.endPreviewJob(t.Context(), job, work.Work, late); err != nil || ended.State != jobs.StateQueued {
+		t.Fatalf("the job ends as %q, %v", ended.State, err)
+	}
+	f.runAll(t)
+	checkMarkFile(t, f, mark.Face.ID)
+	if got := f.number(t, `
+		SELECT count(*) FROM carlina.faces AS face JOIN carlina.face_vectors USING (face_id)
+		WHERE face_id = $1::uuid AND revision_id = $2::uuid AND store_id IS NOT NULL`, mark.Face.ID, replaced.RevisionID); got != 1 {
+		t.Error("the mark was not made for the new version")
+	}
+	if got := f.number(t, `SELECT count(*) FROM carlina.jobs WHERE finished_at IS NULL`); got != 0 {
+		t.Errorf("%d jobs are left", got)
 	}
 }

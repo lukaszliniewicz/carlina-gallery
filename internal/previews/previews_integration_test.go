@@ -436,7 +436,7 @@ func TestNothingIsPublishedForAPhotoThatChanged(t *testing.T) {
 					t.Fatalf("Load = %v, want ErrGone", err)
 				}
 			}
-			if cancelled, err := f.previews.Cancel(t.Context(), job.CurrentLease()); err != nil || cancelled.State != jobs.StateCancelled {
+			if cancelled, err := f.previews.Cancel(t.Context(), job); err != nil || cancelled.State != jobs.StateCancelled {
 				t.Fatalf("Cancel = %+v, %v", cancelled, err)
 			}
 			if got := f.shown(t, photo); len(got) != 0 {

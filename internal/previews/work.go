@@ -1,6 +1,7 @@
 package previews
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -199,11 +200,23 @@ func (repository *Repository) Complete(ctx context.Context, transaction pgx.Tx, 
 	return job, releaseKey(ctx, transaction, lease.JobID)
 }
 
-// Cancel ends the job of a photo that no longer gets previews.
-func (repository *Repository) Cancel(ctx context.Context, lease jobs.Lease) (jobs.Job, error) {
-	var job jobs.Job
-	err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) (err error) {
-		if job, err = repository.jobs.CancelTx(ctx, transaction, lease); err != nil {
+// Cancel ends a job for whose photo there is nothing to do any more. If something else
+// was asked for while it ran, for example for a new version of the photo, it goes back
+// to the queue for that.
+func (repository *Repository) Cancel(ctx context.Context, job jobs.Job) (ended jobs.Job, err error) {
+	lease := job.CurrentLease()
+	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		current, err := repository.jobs.LockLiveLeaseTx(ctx, transaction, lease)
+		if err != nil {
+			return err
+		}
+		if current.CancelRequestedAt == nil && !bytes.Equal(current.Payload, job.Payload) {
+			ended, err = repository.jobs.ContinueTx(ctx, transaction, lease, jobs.Failure{
+				Code: "media.preview_wanted", Message: "something else was asked for", Retryable: true,
+			})
+			return err
+		}
+		if ended, err = repository.jobs.CancelTx(ctx, transaction, lease); err != nil {
 			return err
 		}
 		return releaseKey(ctx, transaction, lease.JobID)
@@ -211,28 +224,27 @@ func (repository *Repository) Cancel(ctx context.Context, lease jobs.Lease) (job
 	if err != nil {
 		return jobs.Job{}, fmt.Errorf("cancel preview job: %w", err)
 	}
-	return job, nil
+	return ended, nil
 }
 
 // Fail counts an attempt that failed because of the photo. If the photo has
 // another version by now, the failure says nothing about that one, and the job
 // ends like that of a photo that is gone.
-func (repository *Repository) Fail(ctx context.Context, lease jobs.Lease, work Work, failure jobs.Failure) (jobs.Job, error) {
-	var job jobs.Job
-	err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) (err error) {
+func (repository *Repository) Fail(ctx context.Context, job jobs.Job, work Work, failure jobs.Failure) (failed jobs.Job, err error) {
+	err = pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) (err error) {
 		if err := LockPhoto(ctx, transaction, work); err != nil {
 			return err
 		}
-		job, err = repository.jobs.FailTx(ctx, transaction, lease, failure)
+		failed, err = repository.jobs.FailTx(ctx, transaction, job.CurrentLease(), failure)
 		return err
 	})
 	if errors.Is(err, ErrGone) {
-		return repository.Cancel(ctx, lease)
+		return repository.Cancel(ctx, job)
 	}
 	if err != nil {
 		return jobs.Job{}, fmt.Errorf("record that previews failed: %w", err)
 	}
-	return job, nil
+	return failed, nil
 }
 
 // LockPhoto keeps the photo and its source as they are until the end of the
