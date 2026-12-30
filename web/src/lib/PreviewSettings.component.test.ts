@@ -10,11 +10,11 @@ const path = '/api/v1/admin/settings/previews';
 const usual = { format: 'jpeg', quality: 'balanced', large_in_advance: false, waiting: 0, failed: 0, others: 0 };
 
 const meanings = (more: Partial<Meanings> = {}): Meanings => ({
-  photos: 142000, ready: 142000, measured: false, free_bytes: 200e9,
+  photos: 100_000, ready: 100_000, measured: false, free_bytes: 200e9,
   choices: [
-    { format: 'jpeg', quality: 'balanced', large_in_advance: false, bytes: 14.2e9, seconds: 100_000, opens_ms: 330, first_opens_ms: 1350 },
-    { format: 'jpeg', quality: 'balanced', large_in_advance: true, bytes: 80.4e9, seconds: 172_800, opens_ms: 330, first_opens_ms: 330 },
-    { format: 'jxl', quality: 'balanced', large_in_advance: false, bytes: 14.1e9, seconds: 100_000, opens_ms: 310, first_opens_ms: 1350 }
+    { format: 'jpeg', quality: 'balanced', large_in_advance: false, bytes: 15.2e9, seconds: 70_000, opens_ms: 330, first_opens_ms: 1350 },
+    { format: 'jpeg', quality: 'balanced', large_in_advance: true, bytes: 75.4e9, seconds: 130_000, opens_ms: 330, first_opens_ms: 330 },
+    { format: 'jxl', quality: 'balanced', large_in_advance: false, bytes: 12.1e9, seconds: 70_000, opens_ms: 310, first_opens_ms: 1350 }
   ],
   ...more
 });
@@ -40,13 +40,13 @@ const fact = (name: string) => screen.getByText(name).nextElementSibling?.textCo
 describe('preview settings', () => {
   it('says what a choice means before it is saved, and what becomes of the previews from before', async () => {
     const { server, advance, user } = await show();
-    expect(await screen.findByText('For your 142,000 photos')).toBeTruthy();
-    expect(fact('Disk space')).toBe('about 14 GB');
+    expect(await screen.findByText('For your 100,000 photos')).toBeTruthy();
+    expect(fact('Disk space')).toBe('about 15 GB');
     expect(fact('Opening a photo')).toBe('0.3 seconds, the first time 1.4 seconds');
     expect(save().disabled).toBe(true);
 
     await user.click(advance);
-    expect(fact('Disk space')).toBe('about 80 GB, 66 GB more than now');
+    expect(fact('Disk space')).toBe('about 75 GB, 60 GB more than now');
     expect(fact('Making all of them')).toBe('about 2 days');
     expect(fact('Opening a photo')).toBe('0.3 seconds');
     expect(server.calls(`PUT ${path}`)).toHaveLength(0);
@@ -77,7 +77,7 @@ describe('preview settings', () => {
 
   it('warns when there is not enough space, and does without the numbers if they are not there', async () => {
     const { advance, user } = await show({}, { free_bytes: 30e9 });
-    await screen.findByText('For your 142,000 photos');
+    await screen.findByText('For your 100,000 photos');
     expect(screen.queryByText(/are free/)).toBeNull();
     await user.click(advance);
     expect(screen.getByText('Only 30 GB are free where the previews are kept.')).toBeTruthy();

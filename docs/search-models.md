@@ -17,8 +17,8 @@ gallery then
 A photo can be found as soon as the model has seen it, and new ones follow by themselves.
 No photo and no search text leaves the computer.
 
-A processor from 2013 with four cores looks at about four photos a second, so 142,000 of
-them take nine hours. That needs up to 0.8 GB of memory, which is given back afterwards.
+A processor from 2013 with four cores looks at about four photos a second, so 100,000 of
+them take seven hours. That needs up to 0.8 GB of memory, which is given back afterwards.
 **Importing** in the settings decides how much of the computer it may use: all of the
 import and the model together, or only a little in the background. The first search after
 a quiet while takes about a second, the next ones a third of that, and 0.5 GB of memory

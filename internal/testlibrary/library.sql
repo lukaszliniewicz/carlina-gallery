@@ -7,7 +7,7 @@
 -- that watch single changes are off. testlibrary_integration_test.go checks that
 -- the result still fits together. Set these first:
 --
---   library.photos   how many photos, for example 142000
+--   library.photos   how many photos, for example 100000
 --   library.person   the username of an existing account that owns the first
 --                    library, or nothing to create one
 BEGIN;
@@ -293,7 +293,7 @@ FROM photo, person WHERE photo.n % 15 = 0 AND person.n = 2 ORDER BY asset_id;
 -- 40 albums in the first library, one of them with a 28th of all photos.
 CREATE TEMP TABLE album ON COMMIT DROP AS
 SELECT album, pg_temp.id('album', album) AS album_id, library_id,
-    CASE album WHEN 1 THEN photos / 28 ELSE 1 + photos * (100 + album * 37 % 350) / 142000 END AS size, photos
+    CASE album WHEN 1 THEN photos / 28 ELSE 1 + photos * (100 + album * 37 % 350) / 100000 END AS size, photos
 FROM generate_series(1, 40) AS album, library, (SELECT current_setting('library.photos')::integer AS photos) AS total WHERE library.n = 1;
 INSERT INTO carlina.albums (album_id, library_id, created_by, private, name) SELECT album_id, library_id, user_id, false, 'Album ' || album FROM album, person WHERE person.n = 2;
 INSERT INTO carlina.album_photos (album_id, asset_id, position)

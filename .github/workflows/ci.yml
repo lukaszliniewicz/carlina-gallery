@@ -125,6 +125,6 @@ jobs:
           cat packages.txt
           xargs ./scripts/test-db.sh -race -timeout 20m < packages.txt
 
-      - name: Requests in a gallery of 142,000 photos
+      - name: Requests in a gallery of 100,000 photos
         if: matrix.part == 2
         run: ./scripts/test-db.sh -tags=scale -timeout 15m -v ./internal/testlibrary

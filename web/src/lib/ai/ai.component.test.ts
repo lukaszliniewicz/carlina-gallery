@@ -24,7 +24,7 @@ const siglip = {
   key: 'own-siglip2', kind: 'own', name: 'SigLIP 2', endpoint: '', has_credential: false, timeout_seconds: 60, can_describe: false,
   models: [{ space_id: uuid(1), name: 'SigLIP2 ViT-B/16', state: 'ready', problem: '' }]
 };
-const own = { state: 'absent', bytes: 384_116_210, fetched_bytes: 0, free_bytes: 8e11, problem: '', photos: 142_000, seconds: 32_400 };
+const own = { state: 'absent', bytes: 384_116_210, fetched_bytes: 0, free_bytes: 8e11, problem: '', photos: 100_000, seconds: 25_000 };
 const search = { space_id: uuid(1), next_space_id: '', ready: 0, waiting: 0, failed: 0, libraries_to_allow: 0 };
 
 function show(providers: unknown[], routes: Record<string, unknown> = {}) {
@@ -43,7 +43,7 @@ describe('AI providers', () => {
 
   it('sets up the search on this computer with one button', async () => {
     const { server, user } = show([], { [`POST ${path}/search/own`]: { ...own, state: 'fetching' } });
-    expect(await screen.findByText(/from GitHub once, 384 MB\..*142,000 photos takes about 9 hours/s)).toBeTruthy();
+    expect(await screen.findByText(/from GitHub once, 384 MB\..*100,000 photos takes about 7 hours/s)).toBeTruthy();
     // With one library there is nothing to choose, and nobody has to fill in a form first.
     expect([screen.queryByRole('checkbox'), screen.queryByRole('textbox')]).toEqual([null, null]);
 

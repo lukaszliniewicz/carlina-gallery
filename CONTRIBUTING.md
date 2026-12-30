@@ -46,7 +46,7 @@ for working on the web interface and its tests.
 checkout, and `make dev-seed` adds a few generated pictures. Others wait in
 `var/dev/photos`, which is a folder of the server in the settings. The gallery can change what
 is in `var/dev/photos/Garden` if you allow it. With
-`make dev-seed PHOTOS=142000`, a whole invented library follows, with folders, dates,
+`make dev-seed PHOTOS=100000`, a whole invented library follows, with folders, dates,
 places, tags, albums and people. It never reads your own settings, photos or Nextcloud account.
 Open <http://127.0.0.1:8088> and sign in as `dev.admin` with the password in
 `var/dev/secrets/admin.password`. If the port is taken, choose another the first time:
@@ -70,7 +70,7 @@ make dev-smoke                            # everyday tasks in a real browser; ne
 While you work, `scripts/test-db.sh -run Album ./internal/albums` runs a few
 database tests, and `cd web && npx vitest` those of the web interface.
 
-`scripts/test-db.sh -tags=scale -v ./internal/testlibrary` fills a gallery with 142,000
+`scripts/test-db.sh -tags=scale -v ./internal/testlibrary` fills a gallery with 100,000
 photos and counts how much of the database everyday requests read. It takes a minute or
 two, so only GitHub runs it for every change. A new list belongs there.
 

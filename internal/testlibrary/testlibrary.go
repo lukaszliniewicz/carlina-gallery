@@ -2,7 +2,7 @@
 // family: people, folders, dates, places, tags, albums and a trash, as many
 // photos as a test wants. It shows how a query behaves in a grown gallery.
 //
-// "make dev-seed PHOTOS=142000" puts the same library into the development
+// "make dev-seed PHOTOS=100000" puts the same library into the development
 // gallery, with pictures.
 package testlibrary
 
@@ -42,7 +42,7 @@ type Library struct {
 	url  string
 }
 
-// New needs a few seconds, and a minute and a half for 142,000 photos.
+// New needs a few seconds, and a minute and a half for 100,000 photos.
 func New(t testing.TB, size int) *Library {
 	t.Helper()
 	library := &Library{url: testdb.URL(t)}

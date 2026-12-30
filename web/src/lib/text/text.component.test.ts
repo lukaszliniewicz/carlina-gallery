@@ -27,8 +27,8 @@ describe('the language', () => {
 
   it('counts in Polish as people do', async () => {
     const { t } = await open(['pl']);
-    expect([1, 2, 5, 12, 22, 112, 1204, 142_000].map((photos) => t.photos.count(photos).replaceAll('\u00a0', ' '))).toEqual([
-      '1 zdjęcie', '2 zdjęcia', '5 zdjęć', '12 zdjęć', '22 zdjęcia', '112 zdjęć', '1204 zdjęcia', '142 000 zdjęć'
+    expect([1, 2, 5, 12, 22, 112, 1204, 100_000].map((photos) => t.photos.count(photos).replaceAll('\u00a0', ' '))).toEqual([
+      '1 zdjęcie', '2 zdjęcia', '5 zdjęć', '12 zdjęć', '22 zdjęcia', '112 zdjęć', '1204 zdjęcia', '100 000 zdjęć'
     ]);
     expect([5, 90, 4000].map(t.descriptions.left)).toEqual(['jeszcze około: 5 minut', 'jeszcze około: 2 godziny', 'jeszcze około: 3 dni']);
   });

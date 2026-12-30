@@ -52,8 +52,8 @@ func TestWhatIsLeftOfTheSetUp(t *testing.T) {
 		}, []string{"Folders that cannot be read: 1", "Photos that are still coming in: 3.", "Files that could not be read: 2.", "only they can do, at PAGE/account."}},
 		"room for large previews": {func(found *setup) { found.Settings.LargeInAdvance = false }, []string{"about 1 GB, which fits."}},
 		"little room": {func(found *setup) {
-			found.Photos, found.Settings.LargeInAdvance = 142_000, false
-		}, []string{"about 95 GB. That is much for this disk"}},
+			found.Photos, found.Settings.LargeInAdvance = 100_000, false
+		}, []string{"about 67 GB. That is much for this disk"}},
 		"no room": {func(found *setup) { found.Previews.Waiting, found.Computer.FreeDiskGB = 10_000, 3 },
 			[]string{"do not fit on the disk", "temporary_space_mb is more"}},
 		"previews that failed": {func(found *setup) { found.Previews.Failed = 4 }, []string{"Previews that could not be made: 4."}},
