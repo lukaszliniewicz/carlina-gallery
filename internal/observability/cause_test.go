@@ -32,6 +32,14 @@ func TestCauseLeavesOutNamesAndAddresses(t *testing.T) {
 			fmt.Errorf("open %q: %w", "/photos/\"anna\".jpg", &fs.PathError{Op: "open", Path: "/photos/\"anna\".jpg", Err: refused}),
 			`open "...": open ...: connection refused`,
 		},
+		"a file with quotation marks in a request": {
+			&url.Error{Op: "Put", URL: "https://cloud.example.com/anna", Err: &fs.PathError{Op: "read", Path: `/spool/"anna"/source`, Err: refused}},
+			`Put "...": read ...: connection refused`,
+		},
+		"a file with one of them, and an answer": {
+			&url.Error{Op: "Put", URL: "https://cloud.example.com/anna", Err: errors.Join(&fs.PathError{Op: "read", Path: `/spool/5"/anna`, Err: refused}, errors.New(`malformed "anna.jpg"`))},
+			`Put "...": read ...: connection refused` + "\nmalformed ...",
+		},
 		"two errors at once": {
 			errors.Join(&os.LinkError{Op: "link", Old: "/spool/half", New: "/spool/whole", Err: syscall.EEXIST}, refused),
 			"link ... ...: " + syscall.EEXIST.Error() + "\nconnection refused",
