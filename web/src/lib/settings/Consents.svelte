@@ -18,23 +18,41 @@
   } = $props();
 
   let problem = $state('');
+  let busy = $state(false);
+  /** How often the consents have been read or changed. Only the latest answer counts. */
+  let turns = 0;
 
   const id = $props.id();
   const others = $derived(providers.filter(({ provider }) => !except.includes(provider)));
 
   $effect(() => {
     void version;
-    outsiders(membership.library_id).then((found) => (providers = found), () => { problem = t.approvals.loadProblem; });
+    void load();
   });
 
+  export async function load() {
+    const turn = ++turns;
+    try {
+      const found = await outsiders(membership.library_id);
+      if (turn === turns) providers = found;
+    } catch {
+      if (turn === turns) problem = t.approvals.loadProblem;
+    }
+  }
+
   async function save(provider: string, allowed: { uploaded: boolean; source_ids: string[] }) {
+    busy = true;
     problem = '';
     try {
-      providers = await allow(membership.library_id, provider, allowed);
+      const saved = await allow(membership.library_id, provider, allowed);
+      turns += 1;
+      providers = saved;
       return true;
     } catch (error) {
       problem = settingsProblem(error, { consent_forbidden: t.approvals.forbidden, provider_not_found: t.approvals.gone }, t.approvals.problem);
       return false;
+    } finally {
+      busy = false;
     }
   }
 </script>
@@ -44,7 +62,7 @@
     <h2 id="{id}-title">{own ? t.approvals.ownTitle(membership.library_name) : t.approvals.title(membership.library_name)}</h2>
     {#each others as { provider, name, approvals } (provider)}
       <Approvals
-        title={t.approvals.which(name)} help={own ? t.approvals.ownHelp : t.approvals.help} {approvals}
+        title={t.approvals.which(name)} help={own ? t.approvals.ownHelp : t.approvals.help} {approvals} {busy}
         onsave={(allowed) => save(provider, allowed)}
       />
     {/each}

@@ -137,7 +137,7 @@
 
   /** X with the shift key is for the whole day. */
   function choose(event: KeyboardEvent) {
-    if (event.key !== 'X' || !event.shiftKey || !(event.target instanceof HTMLElement)) return;
+    if (!withDays || event.key !== 'X' || !event.shiftKey || !(event.target instanceof HTMLElement)) return;
     const id = event.target.dataset.photo;
     for (const { place, days } of shown) {
       const day = days.find(({ tiles }) => tiles.some(({ photo }) => photo.id === id));

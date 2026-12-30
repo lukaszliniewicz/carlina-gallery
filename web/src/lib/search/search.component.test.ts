@@ -84,6 +84,16 @@ describe('search', () => {
     expect(goto).toHaveBeenLastCalledWith('/albums/a');
   });
 
+  it('has the new name of a tag after somebody has renamed it', async () => {
+    const user = userEvent.setup();
+    remember({ condition: { tag: 'b' }, label: 'Boat' });
+    fakeServer({ 'GET /api/v1/photos/suggestions': { suggestions: [{ kind: 'tag', label: 'Ship', condition: { tag: 'b' }, photos: 3 }] } });
+    render(Search);
+    await user.type(screen.getByRole('combobox'), 'sh');
+    expect(await screen.findByRole('option', { name: /Ship/ })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /Boat/ })).toBeNull();
+  });
+
   it('suggests only what is among the favourites on their page', async () => {
     history.pushState({}, '', '/favourites?tag=t');
     const server = fakeServer({ 'GET /api/v1/photos/suggestions': { suggestions: [] } });

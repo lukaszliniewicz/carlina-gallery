@@ -1,6 +1,14 @@
 <!-- What a model should write about some photos, and which one. -->
+<script module lang="ts">
+  import { goto } from '$app/navigation';
+  import { message } from '../ui/message.svelte';
+
+  export const sayBegun = ({ name }: Entry) =>
+    message.say(t.descriptions.begun(name), { label: t.descriptions.show, run: () => void goto('/settings/descriptions') });
+</script>
+
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { APIError } from '../auth';
   import type { Which } from '../photos/changes';
   import { session } from '../session.svelte';
@@ -35,14 +43,18 @@
   let again = $state(false);
 
   let providers = $state.raw<Provider[]>([]);
-  let found = $state.raw<{ photos: number; finished: number }>();
+  let found = $state.raw<{ photos: number; finished: number; of: string }>();
   let busy = $state(false);
+  let closed = false;
   let problem = $state('');
 
   const selection = $derived(selectionOf(which));
   const provider = $derived(providers.find(({ provider }) => writer.startsWith(`${provider}/`)));
   const allowed = $derived(!provider || (session.current?.memberships ?? []).some(({ library_id }) => provider.allowed[library_id]));
   const left = $derived(found && found.photos - found.finished);
+  /** How many photos are left depends on what is to be written about them. */
+  const question = $derived(JSON.stringify([wanted, again, selection]));
+  const current = $derived(found?.of === question);
   const trying = $derived(trial && (left ?? 0) > trialSize);
 
   const order = (): Order => ({
@@ -56,13 +68,15 @@
     queue().then(({ writers }) => (providers = writers), () => {});
   });
 
-  // How many photos are left depends on what is to be written about them.
+  onDestroy(() => (closed = true));
+
   $effect(() => {
     if (!wanted.length) return;
+    const of = question;
     const asked: Order = { ...untrack(order), details: wanted, again, selection };
     const under = new AbortController();
     const soon = setTimeout(() => {
-      estimate(asked, under.signal).then((answer) => (found = answer), () => { if (!under.signal.aborted) problem = t.descriptions.problem; });
+      estimate(asked, under.signal).then((answer) => (found = { ...answer, of }), () => { if (!under.signal.aborted) problem = t.descriptions.problem; });
     }, 150);
     return () => {
       clearTimeout(soon);
@@ -72,15 +86,19 @@
 
   async function begin(event: SubmitEvent) {
     event.preventDefault();
-    if (busy || !found) return;
+    if (busy || !found || !current) return;
     busy = true;
     problem = '';
+    const of = question;
     try {
-      onstarted(await start(order(), found.photos));
+      const entry = await start(order(), found.photos);
+      // Somebody can have closed this meanwhile, and be busy with other photos.
+      if (closed) sayBegun(entry);
+      else onstarted(entry);
     } catch (error) {
       const other = error instanceof APIError && error.code === 'other_number';
       problem = other ? t.descriptions.otherNumber : t.descriptions.problem;
-      if (other) found = await estimate(order()).catch(() => found);
+      if (other) found = await estimate(order()).then((answer) => ({ ...answer, of }), () => found);
     } finally {
       busy = false;
     }
@@ -151,7 +169,7 @@
     {#if found?.finished}<p class="settings-note">{left ? t.descriptions.finished(t.photos.count(found.finished)) : t.descriptions.nothingLeft}</p>{/if}
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
     <div class="actions">
-      <button class="primary-action" type="submit" disabled={busy || !found || !wanted.length || !allowed || (!left && !live)}>{t.descriptions.begin}</button>
+      <button class="primary-action" type="submit" disabled={busy || !current || !wanted.length || !allowed || (!left && !live)}>{t.descriptions.begin}</button>
       <button class="quiet-action" type="button" onclick={onclose}>{t.common.cancel}</button>
     </div>
   </form>

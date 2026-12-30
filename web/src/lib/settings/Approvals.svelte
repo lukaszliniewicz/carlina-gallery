@@ -3,10 +3,12 @@
   import { t } from '../text';
   import { sourceNames, type Approval } from './approvals';
 
-  let { title, help, approvals, onsave }: {
+  let { title, help, approvals, busy, onsave }: {
     title: string;
     help: string;
     approvals: Approval[];
+    /** This form or another one beside it is being saved, and each answer is about all of them. */
+    busy: boolean;
     /** Says whether it was saved. */
     onsave: (allowed: { uploaded: boolean; source_ids: string[] }) => Promise<boolean>;
   } = $props();
@@ -14,7 +16,6 @@
   let names = $state.raw<Record<string, string>>({});
   /** What somebody has ticked and not saved yet */
   let chosen = $state.raw<string[]>();
-  let busy = $state(false);
 
   const ticked = $derived(chosen ?? approvals.filter((one) => one.yours && (one.allowed || one.outdated)).map((one) => one.source_id));
   /** Whether saving would change something, or confirm or take back what is out of date */
@@ -27,9 +28,7 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    busy = true;
     if (await onsave({ uploaded: ticked.includes(''), source_ids: ticked.filter((id) => id !== '') })) chosen = undefined;
-    busy = false;
   }
 </script>
 

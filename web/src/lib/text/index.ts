@@ -40,11 +40,13 @@ export async function chooseTexts() {
   document.documentElement.lang = language;
 }
 
-export function setLanguage(chosen: Language) {
+/** Says whether the browser can remember it. If so, the page begins anew. */
+export function setLanguage(chosen: Language): boolean {
   try {
     localStorage.setItem(key, chosen);
   } catch {
-    return;
+    return false;
   }
   location.reload();
+  return true;
 }

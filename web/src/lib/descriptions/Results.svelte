@@ -12,7 +12,10 @@
   let known = $state.raw<Result[]>();
   let next = $state<string>();
   let busy = $state(false);
+  let loading = $state(false);
   let problem = $state('');
+  /** How often results have been asked for. Only the latest answer counts. */
+  let asked = 0;
 
   const time = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -24,21 +27,32 @@
   });
 
   async function load(wanted: Result['state'], after?: string, signal?: AbortSignal) {
+    const turn = ++asked;
+    loading = true;
     problem = '';
     try {
       const answer = await results(id, wanted, after, signal);
+      if (turn !== asked) return;
       known = after ? [...(known ?? []), ...answer.photos] : answer.photos;
       next = answer.next;
     } catch {
-      if (!signal?.aborted) problem = t.common.loadProblem;
+      if (turn === asked && !signal?.aborted) problem = t.common.loadProblem;
+    } finally {
+      if (turn === asked) loading = false;
     }
+  }
+
+  function show(state: Result['state']) {
+    if (state === shown) return;
+    known = next = undefined;
+    shown = state;
   }
 
   async function again() {
     busy = true;
     try {
       entry = await retry(id);
-      await load('failed');
+      if (shown === 'failed') await load('failed');
     } catch {
       problem = t.descriptions.problem;
     } finally {
@@ -53,7 +67,7 @@
     {#if entry}<h2>{entry.name}</h2>{/if}
     <div class="states" role="group" aria-label={t.descriptions.results}>
       {#each states as one (one)}
-        <button type="button" aria-pressed={shown === one} onclick={() => { known = undefined; shown = one; }}>{t.descriptions.states[one]} {#if entry}<span>{entry[one].toLocaleString(locale)}</span>{/if}</button>
+        <button type="button" aria-pressed={shown === one} onclick={() => show(one)}>{t.descriptions.states[one]} {#if entry}<span>{entry[one].toLocaleString(locale)}</span>{/if}</button>
       {/each}
     </div>
     {#if known && !known.length}<p class="settings-note">{t.descriptions.noResults[shown]}</p>{/if}
@@ -80,7 +94,7 @@
       </ul>
     {/if}
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
-    {#if next}<div class="actions"><button class="secondary-action" type="button" onclick={() => load(shown, next)}>{t.descriptions.earlier}</button></div>{/if}
+    {#if next}<div class="actions"><button class="secondary-action" type="button" disabled={loading} onclick={() => load(shown, next)}>{t.descriptions.earlier}</button></div>{/if}
   </section>
 </div>
 

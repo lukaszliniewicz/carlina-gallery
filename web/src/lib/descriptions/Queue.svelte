@@ -9,6 +9,8 @@
   let known = $state.raw<Queue>();
   let problem = $state(false);
   let starting = $state(false);
+  /** How often the queue has been asked for. Only the latest answer counts. */
+  let asked = 0;
 
   $effect(() => {
     const under = new AbortController();
@@ -21,11 +23,14 @@
   });
 
   async function load(signal?: AbortSignal) {
+    const turn = ++asked;
     try {
-      known = await queue(signal);
+      const latest = await queue(signal);
+      if (turn !== asked) return;
+      known = latest;
       problem = false;
     } catch {
-      problem = !signal?.aborted;
+      if (turn === asked) problem = !signal?.aborted;
     }
   }
 
