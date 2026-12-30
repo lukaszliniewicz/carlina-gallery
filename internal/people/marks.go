@@ -198,7 +198,7 @@ func (repository *Repository) Mark(
 				return err
 			}
 		case there.person == "":
-			step.before.AddedMembers = append(step.before.AddedMembers, there.id)
+			step.before.AddedMembers, step.before.AddedIn = append(step.before.AddedMembers, there.id), append(step.before.AddedIn, photoID)
 		}
 		if err := step.giveTo(ctx, photoID, there, who); err != nil {
 			return err
@@ -457,15 +457,15 @@ func restoreRemovedMarks(ctx context.Context, step *step) error {
 	if len(step.before.RemovedMarks) == 0 {
 		return nil
 	}
-	var missingRevision bool
+	var replaced bool // In another version of the photo, somebody else may be in that place.
 	if err := step.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT FROM jsonb_to_recordset($1::jsonb) AS mark (revision uuid)
-			WHERE NOT EXISTS (SELECT FROM carlina.asset_revisions WHERE revision_id = mark.revision))`,
-		step.before.RemovedMarks).Scan(&missingRevision); err != nil {
+			SELECT FROM jsonb_to_recordset($1::jsonb) AS mark (asset uuid, revision uuid)
+			WHERE NOT EXISTS (SELECT FROM carlina.assets WHERE asset_id = mark.asset AND current_revision_id = mark.revision))`,
+		step.before.RemovedMarks).Scan(&replaced); err != nil {
 		return err
 	}
-	if missingRevision {
+	if replaced {
 		return ErrChangedSince
 	}
 	_, err := step.Exec(ctx, `

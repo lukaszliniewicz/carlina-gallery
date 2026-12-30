@@ -485,12 +485,13 @@ func hasTrash(tree tree) bool {
 }
 
 // sameMoment allows for the clocks of FAT drives. Their times are local ones, so
-// that all of them shift with the time zone.
+// that all of them shift with the time zone. Of files that were in Nextcloud before,
+// only the second is known.
 func sameMoment(first, second *time.Time) bool {
 	if first == nil || second == nil {
 		return first == second
 	}
-	return first.Sub(*second)%(15*time.Minute) == 0
+	return first.Truncate(time.Second).Sub(second.Truncate(time.Second))%(15*time.Minute) == 0
 }
 
 // SourceAnswers tells a file that cannot be read from a source that is out of

@@ -13,6 +13,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/people"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -335,4 +336,132 @@ func TestAMarkOnAPhotoNobodySearchedYetSurvivesTheSearch(t *testing.T) {
 	if got := f.number(t, `SELECT count(*) FROM carlina.faces WHERE face_id = $1::uuid AND by_hand AND landmarks IS NOT NULL`, mark.Face.ID); got != 1 {
 		t.Errorf("the search lost the mark: %d", got)
 	}
+}
+
+// The cut-out of a mark is made again when its file is lost. If the worker stops after
+// it has written the file, that is deleted a day later, and until then the mark can be
+// taken away like any other.
+func TestAMarkWhoseCutOutIsMadeAgainOnlyByHalf(t *testing.T) {
+	for name, then := range map[string]func(*testing.T, *faceFixture, string){
+		"it is taken away": func(t *testing.T, f *faceFixture, faceID string) {
+			if _, err := people.New(f.pool).DeleteMark(t.Context(), changelog.Actor{UserID: f.UserID, SessionID: testsupport.SignedIn(t, f.pool, f.UserID)}, faceID); err != nil {
+				t.Fatal(err)
+			}
+			f.passTime(t, "1 day")
+			f.maintain(t)
+			if files := f.cutOuts(t); len(files) != 0 {
+				t.Errorf("cut-outs = %q", files)
+			}
+		},
+		"everything about faces is deleted": func(t *testing.T, f *faceFixture, _ string) {
+			if err := f.faces.DeleteAll(t.Context(), f.admin); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a day passes": func(t *testing.T, f *faceFixture, faceID string) {
+			f.passTime(t, "1 day")
+			f.maintain(t)
+			if files := f.cutOuts(t); len(files) != 0 {
+				t.Errorf("cut-outs = %q", files)
+			}
+			if got := f.number(t, `SELECT count(*) FROM carlina.faces WHERE store_id IS NOT NULL`); got != 0 {
+				t.Error("the mark has a cut-out without a file")
+			}
+			testsupport.Exec(t, f.pool, `UPDATE carlina.jobs SET available_at = now() WHERE state = 'queued'`)
+			f.runAll(t)
+			checkMarkFile(t, f, faceID)
+			if got := f.number(t, `SELECT count(*) FROM carlina.face_vectors WHERE face_id = $1::uuid`, faceID); got != 1 {
+				t.Errorf("%d vectors", got)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFaceFixture(t)
+			f.switchOn(t, true)
+			mark, _ := f.mark(t, f.searchEmptyPhoto(t), "Anna", photolist.Area{X: 0.7, Y: 0.7, Width: 0.1, Height: 0.1})
+			f.runAll(t)
+			if err := f.faces.Lost(t.Context(), mark.Face.ID); err != nil {
+				t.Fatal(err)
+			}
+			job, found, err := f.queue.ClaimKind(t.Context(), "media", media.FaceMarkJobKind, "test")
+			if err != nil || !found {
+				t.Fatalf("claim = %t, %v", found, err)
+			}
+			work, err := f.faces.LoadMark(t.Context(), job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.faces.PrepareMarkCutout(t.Context(), job.CurrentLease(), work.Work, work.FaceID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.worker.endPreviewJob(t.Context(), job, work.Work, previewOutage(codeWorkerStopped, "the worker stops")); err != nil {
+				t.Fatal(err)
+			}
+			then(t, f, mark.Face.ID)
+		})
+	}
+}
+
+// Another search moves the mark to a new version of the photo while the worker still has
+// the one before.
+func TestAMarkThatMovesWhileItIsMadeIsMadeForTheNewVersion(t *testing.T) {
+	f := newFaceFixture(t)
+	f.switchOn(t, true)
+	photo := f.searchEmptyPhoto(t)
+	mark, _ := f.mark(t, photo, "Anna", photolist.Area{X: 0.7, Y: 0.7, Width: 0.1, Height: 0.1})
+	job, found, err := f.queue.ClaimKind(t.Context(), "media", media.FaceMarkJobKind, "test")
+	if err != nil || !found {
+		t.Fatalf("claim = %t, %v", found, err)
+	}
+	work, err := f.faces.LoadMark(t.Context(), job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaced := f.ReplaceOriginal(t, photo.AssetID, f.originalOf(t, 600, 400))
+	seen := f.sees
+	f.sees = nil
+	f.maintain(t)
+	f.runAll(t)
+	f.sees = seen
+	late := f.faces.PrepareMarkCutout(t.Context(), job.CurrentLease(), work.Work, work.FaceID)
+	if !errors.Is(late, previews.ErrGone) {
+		t.Fatalf("the old version = %v, want ErrGone", late)
+	}
+	if ended, err := f.worker.endPreviewJob(t.Context(), job, work.Work, late); err != nil || ended.State != jobs.StateQueued {
+		t.Fatalf("the job ends as %q, %v", ended.State, err)
+	}
+	f.runAll(t)
+	checkMarkFile(t, f, mark.Face.ID)
+	if got := f.number(t, `
+		SELECT count(*) FROM carlina.faces AS face JOIN carlina.face_vectors USING (face_id)
+		WHERE face_id = $1::uuid AND revision_id = $2::uuid AND store_id IS NOT NULL`, mark.Face.ID, replaced.RevisionID); got != 1 {
+		t.Error("the mark was not made for the new version")
+	}
+	if got := f.number(t, `SELECT count(*) FROM carlina.jobs WHERE finished_at IS NULL`); got != 0 {
+		t.Errorf("%d jobs are left", got)
+	}
+}
+
+func TestAMarkThatFailsIsCountedAndGetsAnotherChance(t *testing.T) {
+	f := newFaceFixture(t)
+	f.switchOn(t, true)
+	photo := f.searchEmptyPhoto(t)
+	f.markBroken = &media.RenderError{Code: "media.faces_failed", Message: "the program for faces failed"}
+	first, _ := f.mark(t, photo, "Anna", photolist.Area{X: 0.7, Y: 0.7, Width: 0.1, Height: 0.1})
+	second, _ := f.mark(t, photo, "Ben", photolist.Area{X: 0.1, Y: 0.1, Width: 0.1, Height: 0.1})
+	if summary := f.runAll(t); summary.Dead != 2 {
+		t.Fatalf("worker = %+v", summary)
+	}
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, Failed: 1, ByHand: 2})
+	f.markBroken = nil
+	if err := f.faces.RetryFailed(t.Context(), f.admin); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.number(t, `SELECT count(*) FROM carlina.jobs WHERE state = 'queued' AND priority = $1`, media.FaceMarkJobPriority); got != 2 {
+		t.Errorf("%d marks wait in their old place, want 2", got)
+	}
+	f.runAll(t)
+	f.expect(t, faces.Status{Enabled: true, Searched: 1, ByHand: 2})
+	checkMarkFile(t, f, first.Face.ID)
+	checkMarkFile(t, f, second.Face.ID)
 }

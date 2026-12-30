@@ -578,7 +578,9 @@ func (scan *scan) writeFiles(ctx context.Context, tx pgx.Tx, folder scanFolder, 
 	var updatedIDs, renewedIDs, displaced []string
 	for _, file := range files {
 		photo, exists := byIdentity[file.ExternalID]
-		if !exists {
+		if exists && scan.compareWholeSeconds && photo.Handled && scan.sameContent(photo, file) {
+			renewedIDs = append(renewedIDs, photo.ID) // Only the disk knows the fraction of the second.
+		} else if !exists {
 			others := byPath[file.Path]
 			index := slices.IndexFunc(others, func(other knownFile) bool { return scan.sameContent(other, file) })
 			switch {

@@ -47,6 +47,7 @@ type before struct {
 	AddedPeople  []string     `json:"added_people,omitempty"`
 	AddedMarks   []markedFace `json:"added_marks,omitempty"`
 	AddedMembers []string     `json:"added_members,omitempty"`
+	AddedIn      []string     `json:"added_in,omitempty"` // the photos of AddedMembers
 	RemovedMarks []markedFace `json:"removed_marks,omitempty"`
 }
 
@@ -258,11 +259,11 @@ func (step *step) faces() []string {
 	return ids
 }
 
-// assets are those of the marked faces that a step has added or removed.
+// assets are the photos in which a step has marked a face or taken a mark away.
 func (step *step) assets() []string { return step.before.assets() }
 
 func (before before) assets() []string {
-	var assets []string
+	assets := slices.Clone(before.AddedIn)
 	for _, mark := range slices.Concat(before.AddedMarks, before.RemovedMarks) {
 		if mark.Asset != "" && !slices.Contains(assets, mark.Asset) {
 			assets = append(assets, mark.Asset)
@@ -386,7 +387,7 @@ func (step *step) settle(ctx context.Context, people []string) error {
 
 // Undo takes back what somebody has done. It is refused if somebody has decided
 // something else since about one of the faces or people. What the gallery has done by
-// itself since does not matter.
+// itself since does not matter, unless it has found a face where somebody had marked one.
 func (repository *Repository) Undo(ctx context.Context, actor changelog.Actor, id string) error {
 	_, err := database.Retry(ctx, func() (struct{}, error) {
 		return struct{}{}, pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {

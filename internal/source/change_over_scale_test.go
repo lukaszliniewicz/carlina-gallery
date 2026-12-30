@@ -1,4 +1,4 @@
-//go:build scale && linux
+//go:build integration && scale && linux
 
 package source_test
 
@@ -69,6 +69,7 @@ func (timer *scaleTimer) TraceQueryEnd(_ context.Context, conn *pgx.Conn, _ pgx.
 	delete(timer.kinds, conn)
 }
 
+// It runs with scripts/test-db.sh -tags=integration,scale.
 func TestChangeOverOf100000Files(t *testing.T) {
 	timer := &scaleTimer{bindingLocked: make(chan struct{})}
 	config, err := pgxpool.ParseConfig(testdb.URL(t))

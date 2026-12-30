@@ -233,6 +233,51 @@ describe('viewer', () => {
       expect(document.querySelector('.frame')).toBeNull();
     });
 
+    it('begins with a part of a very wide photo that can be a face', async () => {
+      const wide = { ...photo, width: 6000, height: 600 };
+      server.on('GET /api/v1/photos', { photos: [wide], next: null, previous: null });
+      server.on('GET /api/v1/photos/months', { months: [summary('2024-07', [wide])], undated: { photos: 0, width: 0 } });
+      server.on(`GET /api/v1/photos/${encodeURIComponent(photo.id)}`, details(wide));
+      const { user } = await open(wide);
+      await showDetails(user);
+      await user.click(await named('Mark somebody'));
+      await user.click(await named('Who is this?'));
+      await user.type(await screen.findByLabelText('Name'), 'Ola{Enter}');
+      await waitFor(() => expect(server.calls(address)).toHaveLength(1));
+      const { area } = server.calls(address)[0].body as { area: { width: number; height: number } };
+      expect(area.height).toBeCloseTo(1);
+      expect(area.width * 6000).toBeCloseTo(600);
+    });
+
+    it('leaves the next face alone when the one before is saved late, and shows what was taken back', async () => {
+      let save!: (answer: object) => void;
+      server.on(address, () => new Promise((resolve) => { save = resolve; }));
+      server.on('POST /api/v1/people/undo/u', status(204));
+      const { user } = await open(photo);
+      await showDetails(user);
+      await user.click(await named('Mark somebody'));
+      await user.click(await named('Who is this?'));
+      await user.type(await screen.findByLabelText('Name'), 'Ola{Enter}');
+      await waitFor(() => expect(server.calls(address)).toHaveLength(1));
+      await fireEvent(document.querySelectorAll('dialog')[1], new Event('close'));
+      await user.click(await named('Who is this?'));
+      await user.type(await screen.findByLabelText('Name'), 'Ben');
+      save({ undo: 'u' });
+      await waitFor(() => expect(document.querySelector('[role=status]')!.textContent).toContain('Ola is marked in this photo.'));
+      expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('Ben');
+
+      server.on(address, { undo: 'u' });
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(server.calls(address)).toHaveLength(2));
+      expect(server.calls(address)[1].body).toMatchObject({ name: 'Ben' });
+      await screen.findByRole('complementary', { hidden: true });
+      const path = `GET /api/v1/photos/${encodeURIComponent(photo.id)}`;
+      await waitFor(() => expect(document.querySelector('aside')!.textContent).toContain('FUJIFILM X-T5'));
+      const before = server.calls(path).length;
+      await user.click(await named('Undo'));
+      await waitFor(() => expect(server.calls(path).length).toBeGreaterThan(before));
+    });
+
     it('is only for those who may change people, and only while the gallery looks for faces', async () => {
       session.signedIn(signedIn({ memberships: [{ ...library, library_id: photo.library, role: 'viewer' }] }));
       const { user } = await open(photo);

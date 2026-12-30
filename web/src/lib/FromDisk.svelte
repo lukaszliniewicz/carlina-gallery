@@ -22,8 +22,8 @@
   let path = $state('');
   let busy = $state(false);
   let problem = $state('');
-  /** What came of comparing. Only then does the gallery ask whether it should do it. */
-  let compared = $state.raw<Comparison>();
+  /** What came of comparing with a folder. Only then does the gallery ask whether it should read that one. */
+  let compared = $state.raw<Comparison & { root: string; path: string }>();
   /** The gallery also changes the files on the disk. Only their own person can decide that. */
   let without = $state(false);
   let copy = $derived(source.disk_copy);
@@ -50,14 +50,22 @@
     }
   }
 
-  const compare = () => run(async () => { compared = await compareWithDisk(source.id, root.id, path, csrfToken); });
+  const compare = () => run(async () => {
+    const folder = { root: root.id, path };
+    const found = await compareWithDisk(source.id, folder.root, folder.path, csrfToken);
+    if (!asking) return;
+    // The server refuses a folder with more than one other file in a hundred.
+    if ((found.missing + found.different) * 100 > found.looked_at) problem = t.fromDisk.problems.not_the_same;
+    else compared = { ...found, ...folder };
+  });
 
   const take = () => run(async () => {
+    const { root, path } = compared!;
     if (without) {
-      await changeOver(source.id, root.id, path, csrfToken);
+      await changeOver(source.id, root, path, csrfToken);
       onchangedover();
     } else {
-      copy = (await useDiskCopy(source.id, root.id, path, csrfToken)).disk_copy;
+      copy = (await useDiskCopy(source.id, root, path, csrfToken)).disk_copy;
       asking = false;
       onchanged();
     }
@@ -82,7 +90,7 @@
 {#if asking}
   <Dialog title={compared ? t.fromDisk.sure(name) : t.fromDisk.question(name)} onclose={() => (asking = false)}>
     <!-- The chosen folder stays open behind the question. -->
-    <div class="folder" hidden={!!compared}>
+    <fieldset class="folder" disabled={busy} hidden={!!compared}>
       <p>{t.fromDisk.whereHelp}</p>
       {#if roots.length > 1}
         <div class="field">
@@ -93,7 +101,7 @@
         </div>
       {/if}
       <FolderPicker origin={{ server: root.id }} {csrfToken} bind:path />
-    </div>
+    </fieldset>
     {#if compared}
       {@const others = compared.missing + compared.different}
       <p>{others ? t.fromDisk.mostly(compared.looked_at, others) : t.fromDisk.same(compared.looked_at)}</p>
@@ -135,6 +143,10 @@
     display: grid;
     padding: 14px 0 12px;
     gap: 8px;
+  }
+
+  .folder {
+    min-width: 0;
   }
 
   .folder:not([hidden]),

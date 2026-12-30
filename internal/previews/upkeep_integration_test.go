@@ -133,7 +133,7 @@ func TestRetryFailedRevivesEveryFailedPhoto(t *testing.T) {
 		}
 		work, err := f.previews.Load(t.Context(), job)
 		if errors.Is(err, ErrGone) {
-			_, err = f.previews.Cancel(t.Context(), job.CurrentLease())
+			_, err = f.previews.Cancel(t.Context(), job)
 		} else if err == nil {
 			made++
 			_, err = f.previews.Publish(t.Context(), job.CurrentLease(), work, f.render(t, work))

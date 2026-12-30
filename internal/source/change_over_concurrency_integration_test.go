@@ -54,19 +54,31 @@ func changeOverWith(t *testing.T, g *changing, operation func() error) (changeEr
 	case <-time.After(5 * time.Second):
 		t.Fatal("change-over did not reach its locked checks")
 	}
-	var working sync.WaitGroup
-	working.Add(1)
-	go func() {
-		defer working.Done()
-		operationErr = operation()
-	}()
-	// Let the other operation reach the locks that change-over holds.
-	time.Sleep(150 * time.Millisecond)
+	working := make(chan error, 1)
+	go func() { working <- operation() }()
+	waitForLock(t, g, working)
 	releaseOnce()
 	changing.Wait()
-	working.Wait()
+	operationErr = <-working
 	g.before("", nil)
 	return changeErr, operationErr
+}
+
+// waitForLock waits until something else in the database waits for a lock. done says that it
+// has ended without that.
+func waitForLock(t *testing.T, g *changing, done <-chan error) {
+	t.Helper()
+	for limit := time.Now().Add(10 * time.Second); number(t, g.gallery, `
+		SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == 0; time.Sleep(20 * time.Millisecond) {
+		select {
+		case err := <-done:
+			t.Fatalf("it did not wait for a lock: %v", err)
+		default:
+		}
+		if time.Now().After(limit) {
+			t.Fatal("it does not reach the lock")
+		}
+	}
 }
 
 // Whatever ends the sessions of a person locks their account first and other things
@@ -98,19 +110,7 @@ func TestTheAccountIsLockedBeforeTheSource(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() { done <- change(g) }()
-			waits := func() bool {
-				return number(t, g.gallery, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) > 0
-			}
-			for limit := time.Now().Add(10 * time.Second); !waits(); time.Sleep(20 * time.Millisecond) {
-				select {
-				case err := <-done:
-					t.Fatalf("it did not wait for the account: %v", err)
-				default:
-				}
-				if time.Now().After(limit) {
-					t.Fatal("it does not reach the account")
-				}
-			}
+			waitForLock(t, g, done)
 			if _, err := ending.Exec(t.Context(), `SELECT FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR UPDATE NOWAIT`, g.nextcloud); err != nil {
 				t.Errorf("it holds the source while it waits for the account: %v", err)
 			}

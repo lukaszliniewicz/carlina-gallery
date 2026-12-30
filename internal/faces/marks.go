@@ -73,23 +73,27 @@ func (repository *Repository) LoadMark(ctx context.Context, job jobs.Job) (MarkW
 	return work, nil
 }
 
-// PrepareMarkCutout reserves the file of a marked face before the worker
-// writes it, and checks that the mark is still there in this version.
+// PrepareMarkCutout reserves the file of a marked face before the worker writes it.
+// The name of the file is the same each time, so from here until PublishMark the mark
+// has no cut-out: if the worker stops in between, the file is deleted a day later, and
+// nothing may refer to it. It returns previews.ErrGone if the mark is not in this
+// version of the photo any more.
 func (repository *Repository) PrepareMarkCutout(ctx context.Context, lease jobs.Lease, work previews.Work, faceID string) error {
 	err := repository.step(ctx, lease, work, func(transaction pgx.Tx, _ record) error {
-		var exists bool
-		if err := transaction.QueryRow(ctx, `
-			SELECT EXISTS (SELECT FROM carlina.faces WHERE face_id = $1::uuid AND by_hand AND revision_id = $2::uuid)`,
-			faceID, work.RevisionID).Scan(&exists); err != nil {
-			return err
-		}
-		if !exists {
-			return previews.ErrGone
-		}
 		if work.StoreID == "" {
 			return errors.New("the library has no store for cut-outs")
 		}
-		_, err := transaction.Exec(ctx, `
+		mark, err := transaction.Exec(ctx, `
+			UPDATE carlina.faces SET landmarks = NULL, pixels = NULL, store_id = NULL,
+				cutout_x = NULL, cutout_y = NULL, cutout_width = NULL, cutout_height = NULL, byte_length = NULL, sha256 = NULL
+			WHERE face_id = $1::uuid AND by_hand AND revision_id = $2::uuid`, faceID, work.RevisionID)
+		if err != nil {
+			return err
+		}
+		if mark.RowsAffected() == 0 {
+			return previews.ErrGone
+		}
+		_, err = transaction.Exec(ctx, `
 			INSERT INTO carlina.preview_files_to_delete (store_id, object_key, delete_after)
 			SELECT $1::uuid, `+files.Key()+`, statement_timestamp() + interval '1 day'
 			FROM (SELECT $2::uuid AS face_id) AS given

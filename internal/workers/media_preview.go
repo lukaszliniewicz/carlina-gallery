@@ -111,7 +111,7 @@ func (worker *MediaWorker) processPictures(
 		// The result is written down even when the worker is stopping.
 		endContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		ended, err = worker.endPreviewJob(endContext, job.CurrentLease(), work, err)
+		ended, err = worker.endPreviewJob(endContext, job, work, err)
 	}
 	if errors.Is(err, jobs.ErrLeaseLost) {
 		return nil // Another worker has the job now.
@@ -300,19 +300,19 @@ func storeFile(ctx context.Context, store storage.ObjectStore, key string, conte
 
 // endPreviewJob decides what an error means for the job: there is nothing to do
 // for the photo any more, the job waits for better times, or it uses up an attempt.
-func (worker *MediaWorker) endPreviewJob(ctx context.Context, lease jobs.Lease, work previews.Work, cause error) (jobs.Job, error) {
+func (worker *MediaWorker) endPreviewJob(ctx context.Context, job jobs.Job, work previews.Work, cause error) (jobs.Job, error) {
 	if errors.Is(cause, previews.ErrGone) || errors.Is(cause, catalog.ErrSourceAuthorityLost) ||
 		errors.Is(cause, catalog.ErrNotFound) || errors.Is(cause, jobs.ErrCancellationRequested) {
-		return worker.options.Previews.Cancel(ctx, lease)
+		return worker.options.Previews.Cancel(ctx, job)
 	}
 	failure := classifyPreviewFailure(cause)
 	if failure.outage {
-		return worker.postpone(ctx, lease, failure.Failure)
+		return worker.postpone(ctx, job.CurrentLease(), failure.Failure)
 	}
 	if work.AssetID == "" { // It is not known which version it was.
-		return worker.jobs.Fail(ctx, lease, failure.Failure)
+		return worker.jobs.Fail(ctx, job.CurrentLease(), failure.Failure)
 	}
-	return worker.options.Previews.Fail(ctx, lease, work, failure.Failure)
+	return worker.options.Previews.Fail(ctx, job, work, failure.Failure)
 }
 
 // postpone puts a job off that has failed through no fault of the photo. It keeps
