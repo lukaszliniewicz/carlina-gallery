@@ -49,7 +49,7 @@ export function keepUnder(box: Box, { width, height }: Room): Box {
 
 /** Enlarges or reduces a photo under the frame. A face can fill the photo, or be a sixtieth of it. */
 export function zoomUnder(box: Box, factor: number, at: Point, room: Room): Box {
-  const [frame, short] = [frameOf(room).width, Math.min(box.width, box.height)];
+  const [frame, short] = [Math.max(1, frameOf(room).width), Math.min(box.width, box.height)];
   return keepUnder(resize(box, between(frame, short * factor, frame * 60) / short, at), room);
 }
 
@@ -63,6 +63,13 @@ export function areaUnder(box: Box, room: Room): Area {
   const [x, width] = part(frame.left, frame.width, box.left, box.width);
   const [y, height] = part(frame.top, frame.height, box.top, box.height);
   return { x, y, width, height };
+}
+
+/** The square of a photo that shows an area. At the edge of the photo the area itself is no square. */
+export function squareAround({ x, y, width, height }: Area, photo: Photo): Area {
+  const side = Math.min(photo.width, photo.height, Math.max(width * photo.width, height * photo.height));
+  const part = (start: number, size: number, all: number) => between(0, start + (size - side / all) / 2, 1 - side / all);
+  return { x: part(x, width, photo.width), y: part(y, height, photo.height), width: side / photo.width, height: side / photo.height };
 }
 
 export type Tile = Box & { address: string };

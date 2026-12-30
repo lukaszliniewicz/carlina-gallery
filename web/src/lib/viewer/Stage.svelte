@@ -30,7 +30,10 @@
   let magnified = $state.raw<{ id: string; box: Box }>();
   let swipe = $state.raw<{ id: string; x: number; y: number; ends?: boolean }>();
   const own = $derived(magnified?.id === photo.id ? magnified.box : undefined);
-  const box = $derived(marking ? keepUnder(own ?? fit(photo, room), room) : own && keepInside(own, room));
+  const box = $derived.by(() => {
+    if (!marking) return own && keepInside(own, room);
+    return own ? keepUnder(own, room) : zoomUnder(fit(photo, room), 1, { x: width / 2, y: height / 2 }, room);
+  });
   const moved = $derived(swipe?.id === photo.id ? swipe : { x: 0, y: 0, ends: false });
 
   $effect(() => {

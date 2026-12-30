@@ -16,6 +16,9 @@
   let busy = $state(false);
   const name = $derived(text.trim());
 
+  /** They have gone on meanwhile, maybe to another face. */
+  let gone = false;
+  $effect(() => () => { gone = true; });
   $effect(() => void everybody().then(({ people }) => (known = people), () => {}));
 
   async function save(who: { name: string; id?: string }) {
@@ -23,7 +26,7 @@
     busy = true;
     const done = await make(() => mark(photo.id, area, who.id ? { person: who.id } : { name: who.name }), t.people.marked(who.name));
     busy = false;
-    if (done) onclose(true);
+    if (done && !gone) onclose(true);
   }
 </script>
 

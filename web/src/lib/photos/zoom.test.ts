@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { monthOfPhotos } from '../../test/photos';
 import type { Photo } from './api';
-import { areaUnder, fit, frameOf, keepInside, keepUnder, tiles, zoom, zoomUnder } from './zoom';
+import { areaUnder, fit, frameOf, keepInside, keepUnder, squareAround, tiles, zoom, zoomUnder } from './zoom';
 
 const photo = (width: number, height: number): Photo => ({ ...monthOfPhotos('2024-07', 1)[0], id: 'p', width, height });
 const room = { width: 1200, height: 800 };
@@ -61,6 +61,18 @@ describe('a photo under the frame for a face', () => {
     expect(areaUnder(smallest, room).height).toBeCloseTo(1);
     const largest = zoomUnder(fit(photo(900, 600), room), 1000, middle, room);
     expect(areaUnder(largest, room).height).toBeCloseTo(1 / 60);
+  });
+
+  it('shows the square around a face, also at the edge of the photo', () => {
+    const small = photo(600, 400);
+    const square = (x: number, y: number, width: number, height: number) => {
+      const found = squareAround({ x, y, width, height }, small);
+      return [found.x * 600, found.y * 400, found.width * 600, found.height * 400].map(Math.round);
+    };
+    expect(square(0.5, 0.25, 1 / 3, 0.5)).toEqual([300, 100, 200, 200]);
+    expect(square(0, 0.25, 1 / 6, 0.5)).toEqual([0, 100, 200, 200]);
+    expect(square(5 / 6, 0.75, 1 / 6, 0.25)).toEqual([500, 300, 100, 100]);
+    expect(square(0.5, 0.875, 1 / 3, 0.125)).toEqual([300, 200, 200, 200]);
   });
 });
 
