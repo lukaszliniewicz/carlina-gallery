@@ -172,9 +172,13 @@ func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFac
 	return found, nil
 }
 
+// countPhotos counts those that are there and those that are coming in. A photo whose
+// details are still being read belongs to the second ones.
 func countPhotos(ctx context.Context, transaction pgx.Tx) (photos int, err error) {
 	err = transaction.QueryRow(ctx, `
-		SELECT (SELECT count(*) FROM carlina.assets WHERE state = 'active' AND current_revision_id IS NOT NULL)
+		SELECT (SELECT count(*) FROM carlina.assets AS asset
+				JOIN carlina.asset_revisions AS revision ON revision.revision_id = asset.current_revision_id
+				WHERE asset.state = 'active' AND revision.state <> 'pending_metadata')
 			+ (SELECT COALESCE(sum(waiting), 0) FROM carlina.source_bindings WHERE state = 'active')`).Scan(&photos)
 	return photos, err
 }
