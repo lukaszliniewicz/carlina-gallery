@@ -726,6 +726,41 @@ func TestAFolderThatNobodySees(t *testing.T) {
 	})
 }
 
+// Somebody disconnects their account while nobody knows what becomes of a photo, and then
+// somebody else connects it. For the gallery the files are the same, so nothing else happens
+// to the photo, and a scan of the other person finds out where it is.
+func TestTheAccountBelongsToSomebodyElseMeanwhile(t *testing.T) {
+	g := inNextcloud(t, map[string]string{"in/a.jpg": "a", "to/b.jpg": "b"})
+	photo := g.photo("in/a.jpg")
+	g.cloud.Answer = func(_, _ string, _ func() error) error { return errLost }
+	g.filed(to(g.at("to")), 0, 0, map[string]string{photo: "no_answer"}, photo)
+	g.cloud.Answer = nil
+	if err := g.people.RevokeNextcloudConnector(t.Context(), g.session, g.account, "test"); err != nil {
+		t.Fatal(err)
+	}
+	friend := g.person(t, "friend", "admin", "owner")
+	account, err := source.SignInForTest(t, g.pool, g.people, friend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if account == g.account {
+		t.Fatal("the account is still that of the first person")
+	}
+	added, err := g.sources.CreateGrant(t.Context(), friend, source.CreateGrantInput{ConnectorAccountID: account, LibraryID: g.library, RootPath: cloudFolder}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moving := `SELECT carlina.is_moving($1::uuid, $2)::text`
+	for _, place := range []string{"in/a.jpg", "to/a.jpg"} {
+		if is := g.text(moving, added.Grant.ID, g.path(place)); is != "true" {
+			t.Errorf("for the other person, %s is moving: %s", place, is)
+		}
+	}
+	g.overdue()
+	g.scan(t)
+	g.wantOpenMoves("after a scan of the other person", 0)
+}
+
 // What is in the trash of Nextcloud is deleted for good only there.
 func TestNothingInNextcloudIsDeletedForGood(t *testing.T) {
 	g := inNextcloud(t, map[string]string{"in/a.jpg": "a", "b.jpg": "b"})
