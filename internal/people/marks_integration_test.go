@@ -586,3 +586,20 @@ func TestAMarkAndAFindOfTheSamePersonInOnePhoto(t *testing.T) {
 		t.Errorf("person = %+v, %v", person, err)
 	}
 }
+
+// The gallery has found the face by itself since, so it does not go with the mark.
+func TestAMarkIsNotTakenBackOnceTheFaceIsFound(t *testing.T) {
+	g := newGallery(t)
+	g.facesOn(t, true)
+	photo := g.emptyPhoto(t)
+	_, undo, err := g.markName(t, g.UserID, photo.AssetID, "Anna", box(0, 0.25, 0.1, 0.1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.searchAgain(t, photo, seen{name: "a1"})
+	g.expect(t, "Anna: a1*")
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), undo); !errors.Is(err, ErrChangedSince) {
+		t.Errorf("take back the mark: %v", err)
+	}
+	g.expect(t, "Anna: a1*")
+}

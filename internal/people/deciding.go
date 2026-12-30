@@ -282,16 +282,16 @@ func (step *step) join(ctx context.Context, goes, stays string, faces Faces) err
 	return step.leave(ctx, stays, wrong)
 }
 
-// nameIsFree says whether nobody else in the library has a name, as far as the person
-// who asks can see.
-func (step *step) nameIsFree(ctx context.Context, name, id string) error {
+// nameIsFree says whether nobody in the library but some people has a name, as far as the
+// person who asks can see.
+func (step *step) nameIsFree(ctx context.Context, name string, except ...string) error {
 	var taken bool
 	if err := step.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT FROM carlina.people AS person
-			WHERE library_id = $1::uuid AND person_id <> $2::uuid AND name <> '' AND lower(name) = lower($3)
+			WHERE library_id = $1::uuid AND person_id <> ALL($2::uuid[]) AND name <> '' AND lower(name) = lower($3)
 			  AND EXISTS (SELECT FROM carlina.person_faces AS face WHERE face.person_id = person.person_id AND face.origin_id = ANY($4::uuid[])))`,
-		step.library, id, name, step.origins).Scan(&taken); err != nil {
+		step.library, except, name, step.origins).Scan(&taken); err != nil {
 		return err
 	}
 	if taken {

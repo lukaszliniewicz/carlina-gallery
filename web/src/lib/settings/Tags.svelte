@@ -24,12 +24,20 @@
   const id = $props.id();
   const moment = (time: string) => new Date(time).toLocaleString(locale, { dateStyle: 'long', timeStyle: 'short' });
   const sorted = $derived((status?.nodes ?? []).toSorted((a, b) => a.label.localeCompare(b.label)));
-  const children = $derived(Map.groupBy(sorted.filter(({ merged }) => !merged), (tag) => tag.parent_id ?? ''));
+  const byID = $derived(new Map(sorted.map((tag) => [tag.id, tag])));
+  const children = $derived(Map.groupBy(sorted.filter(({ merged }) => !merged), place));
   /** The tags that are a part of another one, by the ID of that one */
   const parts = $derived(Map.groupBy(sorted.filter(({ merged }) => merged), (tag) => tag.parent_id ?? ''));
   const open = $derived(status?.nodes.find((tag) => tag.id === changing));
 
   onMount(load);
+
+  /** The tag below which this one is shown. A hidden one can still belong to a tag that has become a part of another. */
+  function place(tag: Tag) {
+    let above = byID.get(tag.parent_id ?? '');
+    while (above?.merged) above = byID.get(above.parent_id ?? '');
+    return above?.id ?? '';
+  }
 
   async function load() {
     try {
@@ -42,17 +50,18 @@
   /** Brings the open form up to date, except for what the person has changed in it. */
   async function reload() {
     const before = open;
+    const was = before && place(before);
     await load();
     if (!before || changing !== before.id || !open) return;
     if (name === before.label) name = open.label;
-    if (parent === (before.parent_id ?? '')) parent = open.parent_id ?? '';
+    if (parent === was) parent = place(open);
     if (meaning === (before.description ?? '')) meaning = open.description ?? '';
   }
 
   function change(tag: Tag) {
     changing = changing === tag.id ? '' : tag.id;
     name = tag.label;
-    parent = tag.parent_id ?? '';
+    parent = place(tag);
     meaning = tag.description ?? '';
     into = '';
     below = '';
@@ -96,8 +105,10 @@
   async function save(event: SubmitEvent, tag: Tag) {
     event.preventDefault();
     const steps: Step[] = [];
-    if (name.trim() !== tag.label) steps.push({ operation: 'rename', node_id: tag.id, label: name.trim() });
-    if (parent !== (tag.parent_id ?? '')) steps.push({ operation: 'move', node_id: tag.id, parent_node_id: parent });
+    const renamed = name.trim() !== tag.label;
+    if (renamed) steps.push({ operation: 'rename', node_id: tag.id, label: name.trim() });
+    // With another name, it can really go to where it is shown.
+    if (parent !== place(tag) || (renamed && parent !== (tag.parent_id ?? ''))) steps.push({ operation: 'move', node_id: tag.id, parent_node_id: parent });
     if (meaning.trim() !== (tag.description ?? '')) steps.push({ operation: 'describe', node_id: tag.id, description: meaning.trim() });
     if (await apply(steps) && changing === tag.id) changing = '';
   }
@@ -143,7 +154,7 @@
                 <div class="actions">
                   <button
                     class="primary-action" type="submit"
-                    disabled={busy || (name.trim() === tag.label && parent === tag.parent_id && meaning.trim() === (tag.description ?? ''))}
+                    disabled={busy || (name.trim() === tag.label && parent === place(tag) && meaning.trim() === (tag.description ?? ''))}
                   >{t.tags.save}</button>
                   <button
                     class="secondary-action" type="button" disabled={busy}

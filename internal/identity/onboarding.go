@@ -61,7 +61,7 @@ func (repository *Repository) createInitialLibraryOnce(ctx context.Context, sess
 		return OnboardingLibraryResult{}, err
 	}
 	if len(libraries) == 1 {
-		membership, replayErr := repository.exactInitialLibraryReplay(ctx, transaction, session.User.ID, library.Name, libraries[0])
+		membership, replayErr := repository.exactInitialLibraryReplay(ctx, transaction, session.User.ID, library, libraries[0])
 		if replayErr != nil {
 			return OnboardingLibraryResult{}, replayErr
 		}
@@ -117,6 +117,7 @@ type initialLibraryShape struct {
 	libraryID          string
 	libraryKey         string
 	name               string
+	language           string
 	originalStoreKey   string
 	originalStoreKind  string
 	originalStoreState string
@@ -127,7 +128,7 @@ type initialLibraryShape struct {
 
 func readInitialLibraryShapes(ctx context.Context, transaction pgx.Tx) ([]initialLibraryShape, error) {
 	rows, err := transaction.Query(ctx, `
-	SELECT l.library_id::text, l.library_key, l.name,
+	SELECT l.library_id::text, l.library_key, l.name, l.language,
 			o.backend_key, o.kind, o.state,
 			COALESCE(d.backend_key, ''), COALESCE(d.kind, ''), COALESCE(d.state, '')
 		FROM carlina.libraries AS l
@@ -142,7 +143,7 @@ func readInitialLibraryShapes(ctx context.Context, transaction pgx.Tx) ([]initia
 	shapes := make([]initialLibraryShape, 0, 1)
 	for rows.Next() {
 		var shape initialLibraryShape
-		if err := rows.Scan(&shape.libraryID, &shape.libraryKey, &shape.name,
+		if err := rows.Scan(&shape.libraryID, &shape.libraryKey, &shape.name, &shape.language,
 			&shape.originalStoreKey, &shape.originalStoreKind, &shape.originalStoreState,
 			&shape.previewStoreKey, &shape.previewStoreKind, &shape.previewStoreState); err != nil {
 			return nil, fmt.Errorf("scan initial-library topology: %w", err)
@@ -155,10 +156,10 @@ func readInitialLibraryShapes(ctx context.Context, transaction pgx.Tx) ([]initia
 	return shapes, nil
 }
 
-func (repository *Repository) exactInitialLibraryReplay(ctx context.Context, transaction pgx.Tx, actorUserID, name string,
-	shape initialLibraryShape,
+func (repository *Repository) exactInitialLibraryReplay(ctx context.Context, transaction pgx.Tx, actorUserID string,
+	library NewLibrary, shape initialLibraryShape,
 ) (Membership, error) {
-	if shape.libraryKey != initialLibraryKey || shape.name != name ||
+	if shape.libraryKey != initialLibraryKey || shape.name != library.Name || shape.language != library.Language ||
 		shape.originalStoreKey != repository.managedOriginalStoreKey || shape.originalStoreKind != "local" || shape.originalStoreState != "active" ||
 		shape.previewStoreKey != repository.previewStoreKey || shape.previewStoreKind != "local" || shape.previewStoreState != "active" {
 		return Membership{}, ErrConflict

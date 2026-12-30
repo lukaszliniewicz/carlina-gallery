@@ -74,39 +74,81 @@ func (g *gallery) photo(t *testing.T, faces ...seen) testsupport.Photo {
 func (g *gallery) find(t *testing.T, photo testsupport.Photo, faces ...seen) {
 	t.Helper()
 	g.in(t, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `
-			INSERT INTO carlina.face_searches (revision_id, asset_id, library_id, detector)
-			SELECT $1::uuid, asset_id, library_id, 'test' FROM carlina.assets WHERE asset_id = $2::uuid`, photo.RevisionID, photo.AssetID); err != nil {
+		if err := g.save(t, tx, photo, faces...); err != nil {
 			return err
 		}
-		for index, face := range faces {
-			if face.score == 0 {
-				face.score = 0.9
-			}
-			if face.pixels == 0 {
-				face.pixels = 300
-			}
-			vector := make([]float32, 8)
-			angle := face.degrees * math.Pi / 180
-			vector[2*face.looks], vector[2*face.looks+1] = float32(math.Cos(angle)), float32(math.Sin(angle))
-			var id string
-			if err := tx.QueryRow(t.Context(), `
-				INSERT INTO carlina.faces (face_id, revision_id, x, y, width, height, landmarks, score, pixels, store_id,
-					cutout_x, cutout_y, cutout_width, cutout_height, byte_length, sha256)
-				SELECT gen_random_uuid(), $1::uuid, $2::real, 0.25, 0.1, 0.1, array_fill(0.5::real, ARRAY[10]), $3, $4, $5::uuid, 0, 0, 1, 1, 1, repeat('a', 64)
-				RETURNING face_id::text`, photo.RevisionID, 0.1*float64(index), face.score, face.pixels, g.StoreID).Scan(&id); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(t.Context(), `
-				INSERT INTO carlina.face_vectors (face_id, model, embedding) VALUES ($1::uuid, $2, $3::real[]::halfvec)`, id, media.SFace, vector); err != nil {
-				return err
-			}
-			g.names[id], g.ids[face.name] = face.name, id
-			if err := Arrived(t.Context(), tx, media.SFace, g.LibraryID, []string{id}); err != nil {
+		for _, face := range faces {
+			if err := g.describe(t.Context(), tx, face); err != nil {
 				return err
 			}
 		}
 		return nil
+	})
+}
+
+// save keeps faces that have no vectors yet.
+func (g *gallery) save(t *testing.T, tx pgx.Tx, photo testsupport.Photo, faces ...seen) error {
+	t.Helper()
+	if _, err := tx.Exec(t.Context(), `
+		INSERT INTO carlina.face_searches (revision_id, asset_id, library_id, detector)
+		SELECT $1::uuid, asset_id, library_id, 'test' FROM carlina.assets WHERE asset_id = $2::uuid`, photo.RevisionID, photo.AssetID); err != nil {
+		return err
+	}
+	for index, face := range faces {
+		if face.score == 0 {
+			face.score = 0.9
+		}
+		if face.pixels == 0 {
+			face.pixels = 300
+		}
+		var id string
+		if err := tx.QueryRow(t.Context(), `
+			INSERT INTO carlina.faces (face_id, revision_id, x, y, width, height, landmarks, score, pixels, store_id,
+				cutout_x, cutout_y, cutout_width, cutout_height, byte_length, sha256)
+			SELECT gen_random_uuid(), $1::uuid, $2::real, 0.25, 0.1, 0.1, array_fill(0.5::real, ARRAY[10]), $3, $4, $5::uuid, 0, 0, 1, 1, 1, repeat('a', 64)
+			RETURNING face_id::text`, photo.RevisionID, 0.1*float64(index), face.score, face.pixels, g.StoreID).Scan(&id); err != nil {
+			return err
+		}
+		g.names[id], g.ids[face.name] = face.name, id
+	}
+	return nil
+}
+
+// describe gives faces of one photo their vectors.
+func (g *gallery) describe(ctx context.Context, tx pgx.Tx, faces ...seen) error {
+	ids := make([]string, len(faces))
+	for index, face := range faces {
+		vector := make([]float32, 8)
+		angle := face.degrees * math.Pi / 180
+		vector[2*face.looks], vector[2*face.looks+1] = float32(math.Cos(angle)), float32(math.Sin(angle))
+		ids[index] = g.ids[face.name]
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO carlina.face_vectors (face_id, model, embedding) VALUES ($1::uuid, $2, $3::real[]::halfvec)`, ids[index], media.SFace, vector); err != nil {
+			return err
+		}
+	}
+	return Arrived(ctx, tx, media.SFace, g.LibraryID, ids)
+}
+
+// searchAgain finds other faces in the places of those that a photo has, as a better
+// detector does. They have no vectors yet.
+func (g *gallery) searchAgain(t *testing.T, photo testsupport.Photo, faces ...seen) {
+	t.Helper()
+	g.in(t, func(tx pgx.Tx) error {
+		memory, err := Remember(t.Context(), tx, []string{photo.AssetID})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(t.Context(), `DELETE FROM carlina.faces WHERE revision_id = $1::uuid AND NOT by_hand`, photo.RevisionID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(t.Context(), `DELETE FROM carlina.face_searches WHERE asset_id = $1::uuid`, photo.AssetID); err != nil {
+			return err
+		}
+		if err := g.save(t, tx, photo, faces...); err != nil {
+			return err
+		}
+		return memory.GiveBack(t.Context(), tx, photo.RevisionID)
 	})
 }
 
@@ -341,6 +383,107 @@ func TestANameBringsFacesFromBefore(t *testing.T) {
 	}
 	g.sort(t)
 	g.expect(t, "Anna: a1* a2* a3* a4* single")
+}
+
+// While a new version of a photo has no vectors yet, the other faces do not take its place.
+func TestOnlyConfirmedFacesStandForSomebodyWhoHasSeveral(t *testing.T) {
+	g := newGallery(t)
+	first, second := seen{name: "a1"}, seen{name: "a4", degrees: 15}
+	photo, unconfirmed := g.photo(t, first), g.photo(t, second)
+	g.photo(t, seen{name: "a2", degrees: 5})
+	g.photo(t, seen{name: "a3", degrees: 10})
+	g.sort(t)
+	anna := g.name(t, "Anna", "a1", "a2", "a3")
+	g.sort(t)
+	exemplars := func() string {
+		return g.text(t, `
+			SELECT concat_ws(' ', count(*) FILTER (WHERE exemplar.confirmed), 'and', count(*) FILTER (WHERE NOT exemplar.confirmed))
+			FROM carlina.exemplars AS exemplar WHERE person_id = $1::uuid`, anna)
+	}
+	g.searchAgain(t, photo, first)
+	g.arrive(t, seen{name: "a5", degrees: 7})
+	g.expect(t, "Anna: a1* a2* a3* a4 a5")
+	if got := exemplars(); got != "2 and 0" {
+		t.Errorf("after a new photo, Anna has %s exemplars", got)
+	}
+	g.searchAgain(t, unconfirmed, second)
+	g.in(t, func(tx pgx.Tx) error { return g.describe(t.Context(), tx, second) })
+	if got := exemplars(); got != "2 and 0" {
+		t.Errorf("after another search in an old photo, Anna has %s exemplars", got)
+	}
+	g.in(t, func(tx pgx.Tx) error { return g.describe(t.Context(), tx, first) })
+	if got := exemplars(); got != "3 and 0" {
+		t.Errorf("in the end, Anna has %s exemplars", got)
+	}
+}
+
+func TestSomebodyHasAHundredExemplarsAtMost(t *testing.T) {
+	g := newGallery(t)
+	twice := []seen{{name: "a1"}, {name: "a2", looks: 1}}
+	photo := g.photo(t, twice...)
+	g.sort(t)
+	if _, err := g.Join(t.Context(), g.by(t, g.UserID), g.of(t, "a2"), g.of(t, "a1"), Faces{}); err != nil {
+		t.Fatal(err)
+	}
+	other := g.photo(t)
+	testsupport.Exec(t, g.pool, `
+		WITH face AS (
+			INSERT INTO carlina.faces (face_id, revision_id, x, y, width, height, landmarks, score, pixels, store_id, cutout_x, cutout_y, cutout_width, cutout_height, byte_length, sha256)
+			SELECT gen_random_uuid(), $1::uuid, 0, 0, 0.1, 0.1, array_fill(0.5::real, ARRAY[10]), 0.9, 300, $2::uuid, 0, 0, 1, 1, 1, repeat('a', 64) FROM generate_series(1, 99)
+			RETURNING face_id
+		), member AS (
+			INSERT INTO carlina.person_faces (face_id, person_id, asset_id, confirmed) SELECT face_id, $3::uuid, $4::uuid, TRUE FROM face RETURNING face_id
+		)
+		INSERT INTO carlina.exemplars (face_id, person_id, library_id, confirmed, model, embedding)
+		SELECT face_id, $3::uuid, $5::uuid, TRUE, $6, '[1,0,0,0,0,0,0,0]' FROM member`, other.RevisionID, g.StoreID, g.of(t, "a1"), other.AssetID, g.LibraryID, media.SFace)
+	testsupport.Exec(t, g.pool, `UPDATE carlina.person_faces SET confirmed = TRUE WHERE asset_id = $1::uuid`, photo.AssetID)
+	g.searchAgain(t, photo, twice...)
+	g.in(t, func(tx pgx.Tx) error { return g.describe(t.Context(), tx, twice...) })
+	if number := g.text(t, `SELECT count(*)::text FROM carlina.exemplars`); number != "100" {
+		t.Errorf("there are %s exemplars", number)
+	}
+}
+
+// The vector of a new version of a photo arrives while somebody gives the face to another
+// person.
+func TestAFaceArrivesWhileSomebodyMovesIt(t *testing.T) {
+	g := newGallery(t)
+	first := seen{name: "a1"}
+	photo := g.photo(t, first)
+	g.arrive(t, seen{name: "b1", looks: 1})
+	g.searchAgain(t, photo, first)
+
+	moving, err := g.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer moving.Rollback(t.Context()) //nolint:errcheck
+	if err := lock(t.Context(), moving, g.LibraryID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := moving.Exec(t.Context(), `UPDATE carlina.person_faces SET person_id = $2::uuid WHERE face_id = $1::uuid`, g.ids["a1"], g.of(t, "b1")); err != nil {
+		t.Fatal(err)
+	}
+	arrived := make(chan error, 1)
+	go func() {
+		arrived <- pgx.BeginFunc(t.Context(), g.pool, func(tx pgx.Tx) error { return g.describe(t.Context(), tx, first) })
+	}()
+	for waiting := false; !waiting && len(arrived) == 0; time.Sleep(10 * time.Millisecond) {
+		if err := g.pool.QueryRow(t.Context(), `
+			SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := moving.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-arrived; err != nil {
+		t.Fatal(err)
+	}
+	if wrong := g.text(t, `
+		SELECT count(*)::text FROM carlina.exemplars AS exemplar JOIN carlina.person_faces AS face USING (face_id) WHERE exemplar.person_id <> face.person_id`); wrong != "0" {
+		t.Error("the face stands for the person that it was taken from")
+	}
 }
 
 func TestAnotherModelComparesTheSamePeople(t *testing.T) {

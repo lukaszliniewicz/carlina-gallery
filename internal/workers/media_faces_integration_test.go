@@ -647,7 +647,7 @@ func TestALostCutOutIsMadeAgain(t *testing.T) {
 	if now := f.cutOuts(t); !slices.Equal(now, files) || f.belongings(t) != before {
 		t.Errorf("cut-outs = %q, want %q", now, files)
 	}
-	if lost := f.cutAgain[0]; lost.CutOut != f.sees[0].CutOut && lost.CutOut != f.sees[1].CutOut || lost.Pixels != 96 && lost.Pixels != 200 {
+	if lost := f.cutAgain[0]; !slices.ContainsFunc(f.sees, func(face media.Face) bool { return face.CutOut == lost.CutOut && face.Pixels == lost.Pixels }) {
 		t.Errorf("cut out again: %+v", lost)
 	}
 }

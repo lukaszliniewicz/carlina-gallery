@@ -26,6 +26,17 @@ func (g *gallery) two(t *testing.T) (one, other string) {
 	return g.of(t, "a1"), g.of(t, "b1")
 }
 
+// photoOf returns the photo with a face.
+func (g *gallery) photoOf(t *testing.T, name string) testsupport.Photo {
+	t.Helper()
+	var photo testsupport.Photo
+	if err := g.pool.QueryRow(t.Context(), `
+		SELECT asset_id::text, revision_id::text FROM carlina.person_faces JOIN carlina.faces USING (face_id) WHERE face_id = $1::uuid`, g.ids[name]).Scan(&photo.AssetID, &photo.RevisionID); err != nil {
+		t.Fatal(err)
+	}
+	return photo
+}
+
 func (g *gallery) questions(t *testing.T) string {
 	t.Helper()
 	return g.text(t, `SELECT count(*)::text FROM carlina.people_pairs WHERE NOT different`)
@@ -476,6 +487,102 @@ func TestAStepIsTakenBackAfterAPhotoHasGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.expect(t, "a1 a2 a3 a4 | b1 b2 b3")
+}
+
+// Another search finds the same face again, under another number.
+func TestAStepIsTakenBackAfterAnotherSearch(t *testing.T) {
+	g := newGallery(t)
+	one, _ := g.two(t)
+	check := func(faces Faces) string {
+		t.Helper()
+		undo, err := g.Check(t.Context(), g.by(t, g.UserID), one, faces, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return undo
+	}
+	is, isNot := check(Faces{Are: g.faces("a1")}), check(Faces{AreNot: g.faces("a1")})
+	g.expect(t, "a1 | a2 a3 a4 | b1 b2 b3")
+	g.searchAgain(t, g.photoOf(t, "a1"), seen{name: "a1"})
+	g.in(t, func(tx pgx.Tx) error { return g.describe(t.Context(), tx, seen{name: "a1"}) })
+	g.sort(t)
+	g.expect(t, "a1 | a2 a3 a4 | b1 b2 b3")
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), is); !errors.Is(err, ErrChangedSince) {
+		t.Errorf("the first of two steps: %v", err)
+	}
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), isNot); err != nil {
+		t.Fatal(err)
+	}
+	g.expect(t, "a1* a2 a3 a4 | b1 b2 b3")
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), is); err != nil {
+		t.Fatal(err)
+	}
+	g.expect(t, "a1 a2 a3 a4 | b1 b2 b3")
+	if taken := g.text(t, `SELECT count(*)::text FROM carlina.faces_taken_away`); taken != "0" {
+		t.Error("the face is still taken away from somebody")
+	}
+}
+
+func TestANameGoesBackToWhoHadIt(t *testing.T) {
+	g := newGallery(t)
+	one, other := g.two(t)
+	g.name(t, "Anna", "a1")
+	before := g.everything(t)
+	undo, err := g.Join(t.Context(), g.by(t, g.UserID), one, other, Faces{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.expect(t, "Anna: a1* a2 a3 a4 b1 b2 b3")
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), undo); err != nil || g.everything(t) != before {
+		t.Errorf("take back: %v, and there is\n%s\nwant\n%s", err, g.everything(t), before)
+	}
+}
+
+// Whoever has chosen a face for a group has said something about it, so it stays.
+func TestAGroupWithAChosenFaceStays(t *testing.T) {
+	g := newGallery(t)
+	photo := g.photo(t, seen{name: "a1"})
+	g.sort(t)
+	undo, err := g.Change(t.Context(), g.by(t, g.UserID), g.of(t, "a1"), Change{Cover: &photo.AssetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.arrive(t, seen{name: "a2"})
+	g.expect(t, "a1 | a2")
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), undo); err != nil {
+		t.Fatal(err)
+	}
+	g.arrive(t, seen{name: "a3"})
+	g.expect(t, "a1 a2 a3")
+}
+
+// Somebody can lose access to photos after they have said who is in them.
+func TestNobodyTakesBackWhatTheyDoNotSeeAnyMore(t *testing.T) {
+	g := newGallery(t)
+	one, other := g.two(t)
+	hide := true
+	hidden, err := g.Change(t.Context(), g.by(t, g.UserID), other, Change{Hidden: &hide})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken, err := g.Check(t.Context(), g.by(t, g.UserID), one, Faces{AreNot: g.faces("a4")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := g.everything(t)
+	if _, err := g.pool.Exec(t.Context(), `UPDATE carlina.listed_photos SET origin_id = gen_random_uuid() WHERE asset_id <> $1::uuid`, g.photoOf(t, "a4").AssetID); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), hidden); !errors.Is(err, photolist.ErrNotFound) || g.everything(t) != before {
+		t.Errorf("about somebody whom they do not see: %v", err)
+	}
+	// This photo is still theirs, and with it they see the person again.
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), taken); err != nil {
+		t.Errorf("about a photo that they see: %v", err)
+	}
+	if _, err := photos.Repair(t.Context(), g.pool); err != nil { // Every test has to leave the list right.
+		t.Fatal(err)
+	}
 }
 
 // Two people open the same page. One takes a face away, and the other one says a

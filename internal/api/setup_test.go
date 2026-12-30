@@ -148,4 +148,11 @@ func TestNobodyTakesOverAGalleryThatWasForgotten(t *testing.T) {
 	if response := ask(http.MethodGet, "/api/v1/setup", ""); strings.TrimSpace(response.Body.String()) != `{"administrator_needed":false,"closed":false}` {
 		t.Fatalf("a gallery with an administrator: %s", response.Body.String())
 	}
+	if response := ask(http.MethodPost, "/api/v1/setup/administrator", firstAdministratorBody); !strings.Contains(response.Body.String(), "setup_complete") {
+		t.Errorf("somebody else was first: %d %s", response.Code, response.Body.String())
+	}
+	service.err = errors.New("database is away")
+	if response := ask(http.MethodPost, "/api/v1/setup/administrator", firstAdministratorBody); response.Code != http.StatusInternalServerError {
+		t.Errorf("nobody knows: %d %s", response.Code, response.Body.String())
+	}
 }

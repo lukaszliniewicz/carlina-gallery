@@ -263,6 +263,22 @@ func TestASmartAlbumByMeaningIsTheSameEverywhere(t *testing.T) {
 		t.Errorf("the albums: %+v, %v", albums, err)
 	}
 
+	// A photo that the model has not had yet only counts if it could be in the list.
+	unprepared := gallery.AddPhoto(t, testsupport.Original{Name: "new.jpg"})
+	for text, want := range map[string]int{
+		`{"album":"` + album + `"}`:                                  1,
+		`{"all":[{"album":"` + album + `"},{"name":"new"}]}`:         1,
+		`{"all":[{"album":"` + album + `"},{"name":"b"}]}`:           0,
+		`{"all":[{"meaning":"boats"},{"name":"b"}]}`:                 0,
+		`{"all":[{"all":[{"album":"` + album + `"}]},{"name":"b"}]}`: 0,
+	} {
+		page, err := repository.Page(t.Context(), gallery.UserID, photolist.Query{Selection: selection(t, text), Sort: "meaning", Limit: 10})
+		if err != nil || page.Unprepared != want {
+			t.Errorf("%s: %d photos are not prepared, %v, want %d", text, page.Unprepared, err, want)
+		}
+	}
+	addVector(t, pool, unprepared, 170)
+
 	// How many photos a suggestion would have shows only when somebody chooses it.
 	suggestions, err := repository.Suggestions(t.Context(), gallery.UserID, "Boats  ", "", selection(t, `{"meaning":"boats"}`))
 	want := []photolist.Suggestion{

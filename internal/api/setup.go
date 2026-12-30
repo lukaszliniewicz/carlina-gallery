@@ -37,19 +37,23 @@ func (firstAdministratorRequest) GoString() string { return "api.firstAdministra
 func registerSetupRoutes(mux *routes, dependencies Dependencies) {
 	started := dependencies.Now()
 	closed := func() bool { return dependencies.Now().Sub(started) > firstAdministratorWindow }
+	needed := func(writer http.ResponseWriter, request *http.Request) (needed, ok bool) {
+		needed, err := dependencies.FirstAdministrator.NeedsAdministrator(request.Context())
+		if err != nil {
+			dependencies.Logger.Error("read setup status", "request_id", requestID(request), "error", err)
+			writeError(writer, request, http.StatusInternalServerError, "setup_failed", "the setup status could not be read")
+		}
+		return needed, err == nil
+	}
 	mux.HandleFunc("GET /api/v1/setup", func(writer http.ResponseWriter, request *http.Request) {
 		noStore(writer)
 		if dependencies.FirstAdministrator == nil {
 			writeJSON(writer, http.StatusOK, map[string]any{"administrator_needed": false, "closed": false})
 			return
 		}
-		needed, err := dependencies.FirstAdministrator.NeedsAdministrator(request.Context())
-		if err != nil {
-			dependencies.Logger.Error("read setup status", "request_id", requestID(request), "error", err)
-			writeError(writer, request, http.StatusInternalServerError, "setup_failed", "the setup status could not be read")
-			return
+		if needed, ok := needed(writer, request); ok {
+			writeJSON(writer, http.StatusOK, map[string]any{"administrator_needed": needed, "closed": needed && closed()})
 		}
-		writeJSON(writer, http.StatusOK, map[string]any{"administrator_needed": needed, "closed": needed && closed()})
 	})
 
 	mux.HandleFunc("POST /api/v1/setup/administrator", func(writer http.ResponseWriter, request *http.Request) {
@@ -62,8 +66,16 @@ func registerSetupRoutes(mux *routes, dependencies Dependencies) {
 			writeError(writer, request, http.StatusForbidden, "cross_site_request_blocked", "cross-site requests are not permitted")
 			return
 		}
+		complete := func() {
+			writeError(writer, request, http.StatusConflict, "setup_complete", "this gallery already has an administrator")
+		}
 		if closed() {
-			writeError(writer, request, http.StatusForbidden, "setup_closed", "restart the gallery to create the first administrator")
+			// Whoever has had the page open since before may not know that somebody else was first.
+			if needed, ok := needed(writer, request); ok && needed {
+				writeError(writer, request, http.StatusForbidden, "setup_closed", "restart the gallery to create the first administrator")
+			} else if ok {
+				complete()
+			}
 			return
 		}
 		var body firstAdministratorRequest
@@ -76,7 +88,7 @@ func registerSetupRoutes(mux *routes, dependencies Dependencies) {
 			Username: body.Username, DisplayName: body.DisplayName, Email: body.Email, Password: password,
 		}, clientLabel(request), requestID(request))
 		if errors.Is(err, identity.ErrAlreadyBootstrapped) {
-			writeError(writer, request, http.StatusConflict, "setup_complete", "this gallery already has an administrator")
+			complete()
 			return
 		}
 		if err != nil {
