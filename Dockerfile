@@ -97,9 +97,9 @@ RUN gcc -std=gnu11 -O2 -static -Wall -Wextra -Werror helpers/confine.c -o /usr/l
       -o /usr/local/bin/carlina-pictures $(pkg-config --cflags vips) -ljpegli-static $(pkg-config --libs vips libhwy) \
     && ! nm --defined-only /usr/local/bin/carlina-pictures | grep ' jpeg_' \
     && g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic helpers/libraw-capabilities.cpp \
-      -o /usr/local/bin/carlina-libraw-capabilities $(pkg-config --cflags --libs libraw_r) \
+      -o /usr/local/bin/carlina-libraw-capabilities $(pkg-config --cflags --libs libraw_r lcms2) \
     && g++ -std=c++17 -O2 -Wall -Wextra -Werror helpers/tests/libraw_capture_test.cpp \
-      -o libraw-capture-test $(pkg-config --cflags --libs libraw_r) \
+      -o libraw-capture-test $(pkg-config --cflags --libs libraw_r lcms2) \
     && ./libraw-capture-test \
     && mkdir -p /out/lib /out/bin /out/share \
     && install -D --mode=0644 --target-directory=/usr/local/share/licences/libvips LICENSE \
