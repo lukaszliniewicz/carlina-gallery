@@ -214,7 +214,7 @@ func (repository *Repository) Delete(ctx context.Context, actor Actor, id string
 }
 
 // Move puts photos in front of another one, or at the end, in the given order.
-// Photos that are not in the album are left out.
+// Photos that are not in the album, or that the person does not see, are left out.
 func (repository *Repository) Move(ctx context.Context, actor Actor, id string, photoIDs []string, before string) error {
 	for _, photoID := range photoIDs {
 		if !isID(photoID) {
@@ -233,11 +233,17 @@ func (repository *Repository) Move(ctx context.Context, actor Actor, id string, 
 				return err
 			}
 		}
-		_, err := transaction.Exec(ctx, `
+		origins, err := photolist.Origins(ctx, transaction, actor.UserID)
+		if err != nil {
+			return err
+		}
+		_, err = transaction.Exec(ctx, `
 			WITH arranged AS (
 				UPDATE carlina.albums SET arranged = TRUE WHERE album_id = $1::uuid AND NOT arranged
 			), moved AS (
-				SELECT asset_id, min(place) AS place FROM unnest($2::uuid[]) WITH ORDINALITY AS given (asset_id, place) GROUP BY asset_id
+				SELECT asset_id, min(given.place) AS place FROM unnest($2::uuid[]) WITH ORDINALITY AS given (asset_id, place)
+				JOIN carlina.listed_photos AS photo USING (asset_id)
+				WHERE photo.origin_id = ANY($4::uuid[]) AND photo.trashed_at IS NULL GROUP BY asset_id
 			), target AS (
 				SELECT COALESCE((SELECT position FROM carlina.album_photos WHERE album_id = $1::uuid AND asset_id = NULLIF($3, '')::uuid), 2147483647) AS position
 			), placed AS (
@@ -246,7 +252,7 @@ func (repository *Repository) Move(ctx context.Context, actor Actor, id string, 
 				FROM target, carlina.album_photos AS member LEFT JOIN moved USING (asset_id) WHERE member.album_id = $1::uuid
 			)
 			UPDATE carlina.album_photos AS member SET position = placed.position FROM placed
-			WHERE member.album_id = $1::uuid AND member.asset_id = placed.asset_id AND member.position <> placed.position`, id, photoIDs, before)
+			WHERE member.album_id = $1::uuid AND member.asset_id = placed.asset_id AND member.position <> placed.position`, id, photoIDs, before, origins)
 		return err
 	})
 }
@@ -271,13 +277,11 @@ func (repository *Repository) change(ctx context.Context, actor Actor, id string
 	}))
 }
 
-// begin does something in one transaction. The key of a program works until its end.
+// begin does something in one transaction. The person is signed in until its end.
 func (repository *Repository) begin(ctx context.Context, actor Actor, do func(pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		if actor.ProgramID != "" {
-			if err := changelog.Hold(ctx, transaction, actor); err != nil {
-				return err
-			}
+		if err := changelog.Hold(ctx, transaction, actor); err != nil {
+			return err
 		}
 		return do(transaction)
 	})

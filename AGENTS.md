@@ -30,7 +30,9 @@ These rules are for whoever, or whatever, changes code or runs commands here.
 - Take locks in the same order as the existing code. A change to a transaction or
   to its order needs a test against PostgreSQL.
 - Error messages, logs and API answers contain no secrets, file paths, private
-  coordinates, job contents or replies from AI services.
+  coordinates, job contents or replies from AI services. Whoever may see a
+  photo may also know its folder inside the source, but not where the source is on the
+  server.
 - Photos and their details go to an outside service only after an owner or manager of
   the library has allowed it, and those from somebody's Nextcloud only after that
   person has.

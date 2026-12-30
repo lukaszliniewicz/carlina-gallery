@@ -97,6 +97,11 @@ func fill(ctx context.Context, pool *pgxpool.Pool, list []byte) error {
 		if err != nil {
 			return err
 		}
+		// A photo that is imported at this moment has a place of the former list. The lock
+		// waits for it, and whatever comes later waits for the new list.
+		if _, err := transaction.Exec(ctx, `LOCK TABLE carlina.asset_locations IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return err
+		}
 		if _, err := transaction.Exec(ctx, `
 			UPDATE carlina.asset_locations AS photo SET place_id = found.place_id
 			FROM (SELECT revision_id, `+PhotoPlaceSQL+` AS place_id FROM carlina.asset_locations AS location) AS found

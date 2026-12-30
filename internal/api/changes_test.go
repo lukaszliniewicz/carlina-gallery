@@ -100,7 +100,11 @@ func TestTheLogOfPrograms(t *testing.T) {
 			if got := albums.last + changes.last + tags.takenBack + people.last; got != last {
 				t.Errorf("%s: %q, want %q", name, got, last)
 			}
-			if test.status != http.StatusBadRequest && log.asked != (changelog.Actor{UserID: authTestUUID(4), ProgramID: program}) {
+			who := changelog.Actor{UserID: authTestUUID(4), ProgramID: program}
+			if program == "" {
+				who.SessionID = authTestUUID(1)
+			}
+			if test.status != http.StatusBadRequest && log.asked != who {
 				t.Errorf("%s: %+v has asked", name, log.asked)
 			}
 		}

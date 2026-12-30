@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
@@ -32,7 +33,7 @@ import (
 type Actor = sourcemutation.Actor
 
 // ErrSignedOut is the answer if the session has ended in the meantime.
-var ErrSignedOut = errors.New("the session has ended")
+var ErrSignedOut = access.ErrSignedOut
 
 // Reasons why a photo was not changed.
 const (

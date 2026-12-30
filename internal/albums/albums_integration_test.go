@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -31,11 +32,14 @@ func openGallery(t *testing.T) (*pgxpool.Pool, *testsupport.Gallery) {
 }
 
 // person is somebody in a browser.
-func person(userID string) albums.Actor { return albums.Actor{UserID: userID} }
+func person(t *testing.T, pool *pgxpool.Pool, userID string) albums.Actor {
+	t.Helper()
+	return albums.Actor{UserID: userID, SessionID: testsupport.SignedIn(t, pool, userID)}
+}
 
 func create(t *testing.T, pool *pgxpool.Pool, userID string, album albums.New, photos ...testsupport.Photo) string {
 	t.Helper()
-	id, err := albums.NewRepository(pool).Create(t.Context(), person(userID), album)
+	id, err := albums.NewRepository(pool).Create(t.Context(), person(t, pool, userID), album)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +113,7 @@ func TestAnAlbumHasItsOwnOrderAndCover(t *testing.T) {
 	byHand, byDate := "hand", "date"
 	sorted := func(order string) {
 		t.Helper()
-		if err := repository.Change(t.Context(), person(gallery.UserID), id, albums.Change{Order: &order}); err != nil {
+		if err := repository.Change(t.Context(), person(t, pool, gallery.UserID), id, albums.Change{Order: &order}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -118,7 +122,7 @@ func TestAnAlbumHasItsOwnOrderAndCover(t *testing.T) {
 	if got := names(inOrder()); got != "a b c d" {
 		t.Errorf("an order by hand begins with %s", got)
 	}
-	if err := repository.Move(t.Context(), person(gallery.UserID), id, []string{photos[3].AssetID}, photos[0].AssetID); err != nil {
+	if err := repository.Move(t.Context(), person(t, pool, gallery.UserID), id, []string{photos[3].AssetID}, photos[0].AssetID); err != nil {
 		t.Fatal(err)
 	}
 	sorted(byDate)
@@ -145,7 +149,7 @@ func TestAnAlbumHasItsOwnOrderAndCover(t *testing.T) {
 		if move.before >= 0 {
 			before = photos[move.before].AssetID
 		}
-		if err := repository.Move(t.Context(), person(gallery.UserID), id, ids, before); err != nil {
+		if err := repository.Move(t.Context(), person(t, pool, gallery.UserID), id, ids, before); err != nil {
 			t.Fatal(err)
 		}
 		if got := names(inOrder()); got != move.want {
@@ -155,8 +159,8 @@ func TestAnAlbumHasItsOwnOrderAndCover(t *testing.T) {
 
 	name, description, order := "Lakes", "A week\nin July", "hand"
 	if err := errors.Join(
-		repository.Change(t.Context(), person(gallery.UserID), id, albums.Change{Name: &name, Description: &description, Order: &order}),
-		repository.Change(t.Context(), person(gallery.UserID), id, albums.Change{Cover: &photos[1].AssetID}),
+		repository.Change(t.Context(), person(t, pool, gallery.UserID), id, albums.Change{Name: &name, Description: &description, Order: &order}),
+		repository.Change(t.Context(), person(t, pool, gallery.UserID), id, albums.Change{Cover: &photos[1].AssetID}),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +173,7 @@ func TestAnAlbumHasItsOwnOrderAndCover(t *testing.T) {
 	if album = albumOf(t, pool, gallery.UserID, id); names(album.Cover) != "d c a" {
 		t.Errorf("without its cover: %s", names(album.Cover))
 	}
-	if err := repository.Delete(t.Context(), person(gallery.UserID), id); err != nil {
+	if err := repository.Delete(t.Context(), person(t, pool, gallery.UserID), id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := lists.Album(t.Context(), gallery.UserID, id); !errors.Is(err, photolist.ErrNotFound) {
@@ -232,17 +236,20 @@ func TestWhoSeesAndChangesAnAlbum(t *testing.T) {
 			t.Errorf("%s: albums of the photo are %v", test.who, details.Albums)
 		}
 		want := []error{photolist.ErrNotFound, albums.ErrNotAllowed, nil}[test.may]
+		if test.userID == disabled {
+			want = access.ErrSignedOut
+		}
 		for what, err := range map[string]error{
-			"change": repository.Change(t.Context(), person(test.userID), test.album, albums.Change{Name: &name}),
-			"move":   repository.Move(t.Context(), person(test.userID), test.album, []string{photo.AssetID}, ""),
-			"cover":  repository.Change(t.Context(), person(test.userID), test.album, albums.Change{Cover: &photo.AssetID}),
+			"change": repository.Change(t.Context(), person(t, pool, test.userID), test.album, albums.Change{Name: &name}),
+			"move":   repository.Move(t.Context(), person(t, pool, test.userID), test.album, []string{photo.AssetID}, ""),
+			"cover":  repository.Change(t.Context(), person(t, pool, test.userID), test.album, albums.Change{Cover: &photo.AssetID}),
 		} {
 			if !errors.Is(err, want) {
 				t.Errorf("%s, %s: %v, want %v", test.who, what, err, want)
 			}
 		}
 		if test.may != change {
-			if err := repository.Delete(t.Context(), person(test.userID), test.album); !errors.Is(err, want) {
+			if err := repository.Delete(t.Context(), person(t, pool, test.userID), test.album); !errors.Is(err, want) {
 				t.Errorf("%s, delete: %v, want %v", test.who, err, want)
 			}
 		}
@@ -254,11 +261,11 @@ func TestWhoSeesAndChangesAnAlbum(t *testing.T) {
 	}{
 		"a viewer, for the library": {viewer, albums.New{Name: "New", Library: gallery.LibraryID}, albums.ErrNotAllowed},
 		"a former member":           {former, albums.New{Name: "New", Library: gallery.LibraryID, Private: true}, photolist.ErrNotFound},
-		"a disabled person":         {disabled, albums.New{Name: "New", Library: gallery.LibraryID, Private: true}, photolist.ErrNotFound},
+		"a disabled person":         {disabled, albums.New{Name: "New", Library: gallery.LibraryID, Private: true}, access.ErrSignedOut},
 		"without any library":       {former, albums.New{Name: "New", Private: true}, photolist.ErrNotFound},
 		"in the only library":       {viewer, albums.New{Name: "New", Private: true}, nil},
 	} {
-		if _, err := repository.Create(t.Context(), person(test.userID), test.album); !errors.Is(err, test.want) {
+		if _, err := repository.Create(t.Context(), person(t, pool, test.userID), test.album); !errors.Is(err, test.want) {
 			t.Errorf("%s: %v", who, err)
 		}
 	}
@@ -272,7 +279,7 @@ func TestOnlyItsCreatorSharesAnAlbumAndTakesItBack(t *testing.T) {
 	id := create(t, pool, carla, albums.New{Name: "Holiday", Library: gallery.LibraryID, Private: true}, photo)
 	own := create(t, pool, vera, albums.New{Name: "Mine", Library: gallery.LibraryID, Private: true}, photo)
 	hide := func(userID, id string, private bool) error {
-		return repository.Change(t.Context(), person(userID), id, albums.Change{Private: &private})
+		return repository.Change(t.Context(), person(t, pool, userID), id, albums.Change{Private: &private})
 	}
 	seenBy := func(userID, id string) bool {
 		_, err := lists.Album(t.Context(), userID, id)
@@ -323,7 +330,7 @@ func TestAnAlbumTellsNothingAboutHiddenPhotos(t *testing.T) {
 	viewer := gallery.AddMember(t, "vera", "viewer")
 	both := create(t, pool, gallery.UserID, albums.New{Name: "Both", Library: gallery.LibraryID}, hidden, kept)
 	secret := create(t, pool, gallery.UserID, albums.New{Name: "Secret", Library: gallery.LibraryID}, hidden)
-	if err := repository.Change(t.Context(), person(gallery.UserID), both, albums.Change{Cover: &hidden.AssetID}); err != nil {
+	if err := repository.Change(t.Context(), person(t, pool, gallery.UserID), both, albums.Change{Cover: &hidden.AssetID}); err != nil {
 		t.Fatal(err)
 	}
 	if album := albumOf(t, pool, viewer, both); album.Photos != 2 || *album.Until != "2024-07-05" || album.Cover[0].ID != hidden.AssetID {
@@ -340,12 +347,21 @@ func TestAnAlbumTellsNothingAboutHiddenPhotos(t *testing.T) {
 		t.Errorf("an album with only hidden photos: %v", err)
 	}
 	for what, err := range map[string]error{
-		"cover":    repository.Change(t.Context(), person(gallery.UserID), secret, albums.Change{Cover: &hidden.AssetID}),
-		"in front": repository.Move(t.Context(), person(gallery.UserID), both, []string{kept.AssetID}, hidden.AssetID),
+		"cover":    repository.Change(t.Context(), person(t, pool, gallery.UserID), secret, albums.Change{Cover: &hidden.AssetID}),
+		"in front": repository.Move(t.Context(), person(t, pool, gallery.UserID), both, []string{kept.AssetID}, hidden.AssetID),
 	} {
 		if _, isInput := errors.AsType[photolist.InputError](err); !isInput {
 			t.Errorf("%s: %v", what, err)
 		}
+	}
+	// Whoever still knows the ID of such a photo cannot give it another place.
+	if err := repository.Move(t.Context(), person(t, pool, gallery.UserID), both, []string{hidden.AssetID}, ""); err != nil {
+		t.Fatal(err)
+	}
+	var first string
+	if err := pool.QueryRow(t.Context(), `
+		SELECT asset_id::text FROM carlina.album_photos WHERE album_id = $1::uuid ORDER BY position LIMIT 1`, both).Scan(&first); err != nil || first != hidden.AssetID {
+		t.Errorf("a photo that cannot be seen has another place, %v", err)
 	}
 }
 
@@ -356,11 +372,11 @@ func TestAlbumsRefuseWhatMakesNoSense(t *testing.T) {
 	id := create(t, pool, gallery.UserID, albums.New{Name: "Holiday", Library: gallery.LibraryID}, photo)
 	text := func(text string) *string { return &text }
 	create := func(name string) error {
-		_, err := repository.Create(t.Context(), person(gallery.UserID), albums.New{Name: name, Library: gallery.LibraryID})
+		_, err := repository.Create(t.Context(), person(t, pool, gallery.UserID), albums.New{Name: name, Library: gallery.LibraryID})
 		return err
 	}
 	change := func(change albums.Change) error {
-		return repository.Change(t.Context(), person(gallery.UserID), id, change)
+		return repository.Change(t.Context(), person(t, pool, gallery.UserID), id, change)
 	}
 	for what, err := range map[string]error{
 		"no name":              create(" "),
@@ -371,8 +387,8 @@ func TestAlbumsRefuseWhatMakesNoSense(t *testing.T) {
 		"an unknown order":     change(albums.Change{Order: text("name")}),
 		"a cover from outside": change(albums.Change{Cover: &outside.AssetID}),
 		"a cover without ID":   change(albums.Change{Cover: text("cover")}),
-		"in front of itself":   repository.Move(t.Context(), person(gallery.UserID), id, []string{photo.AssetID}, photo.AssetID),
-		"in front of nothing":  repository.Move(t.Context(), person(gallery.UserID), id, []string{photo.AssetID}, outside.AssetID),
+		"in front of itself":   repository.Move(t.Context(), person(t, pool, gallery.UserID), id, []string{photo.AssetID}, photo.AssetID),
+		"in front of nothing":  repository.Move(t.Context(), person(t, pool, gallery.UserID), id, []string{photo.AssetID}, outside.AssetID),
 	} {
 		if _, isInput := errors.AsType[photolist.InputError](err); !isInput {
 			t.Errorf("%s: %v", what, err)
@@ -436,9 +452,9 @@ func TestASmartAlbumFindsItsPhotos(t *testing.T) {
 
 	hand, day := "hand", "date"
 	for what, err := range map[string]error{
-		"an order by hand": repository.Change(t.Context(), person(gallery.UserID), id, albums.Change{Order: &hand}),
-		"a cover":          repository.Change(t.Context(), person(gallery.UserID), id, albums.Change{Cover: &b.AssetID}),
-		"another place":    repository.Move(t.Context(), person(gallery.UserID), id, []string{b.AssetID}, ""),
+		"an order by hand": repository.Change(t.Context(), person(t, pool, gallery.UserID), id, albums.Change{Order: &hand}),
+		"a cover":          repository.Change(t.Context(), person(t, pool, gallery.UserID), id, albums.Change{Cover: &b.AssetID}),
+		"another place":    repository.Move(t.Context(), person(t, pool, gallery.UserID), id, []string{b.AssetID}, ""),
 		"a page by hand": func() error {
 			_, err := lists.Page(t.Context(), gallery.UserID, photolist.Query{Selection: chosen(t, `{"album":"`+id+`"}`), Sort: "album", Limit: 10})
 			return err
@@ -449,13 +465,13 @@ func TestASmartAlbumFindsItsPhotos(t *testing.T) {
 		}
 	}
 	name, private := "The year", true
-	if err := repository.Change(t.Context(), person(gallery.UserID), id, albums.Change{Name: &name, Order: &day, Private: &private}); err != nil {
+	if err := repository.Change(t.Context(), person(t, pool, gallery.UserID), id, albums.Change{Name: &name, Order: &day, Private: &private}); err != nil {
 		t.Error(err)
 	}
 
 	// Its condition is about an album that is gone.
 	rest := create(t, pool, gallery.UserID, smart("Rest", gallery.LibraryID, `{"album":"`+ordinary+`"}`))
-	if err := repository.Delete(t.Context(), person(gallery.UserID), ordinary); err != nil {
+	if err := repository.Delete(t.Context(), person(t, pool, gallery.UserID), ordinary); err != nil {
 		t.Fatal(err)
 	}
 	page, err := lists.Page(t.Context(), gallery.UserID, photolist.Query{Selection: chosen(t, `{"album":"`+rest+`"}`), Limit: 10})
@@ -498,16 +514,16 @@ func TestWhatASmartAlbumCannotBeMadeOf(t *testing.T) {
 		`"2024"`:                                 false,
 	} {
 		album := smart("Album", gallery.LibraryID, selection)
-		if _, err := repository.Create(t.Context(), person(gallery.UserID), album); !isInput(err) {
+		if _, err := repository.Create(t.Context(), person(t, pool, gallery.UserID), album); !isInput(err) {
 			t.Errorf("%s for the library: %v", selection, err)
 		}
 		album.Private = true
-		id, err := repository.Create(t.Context(), person(gallery.UserID), album)
+		id, err := repository.Create(t.Context(), person(t, pool, gallery.UserID), album)
 		if privately != (err == nil) || !privately && !isInput(err) {
 			t.Errorf("%s for oneself: %v", selection, err)
 		}
 		if privately {
-			if err := repository.Change(t.Context(), person(gallery.UserID), id, albums.Change{Private: &shared}); !isInput(err) {
+			if err := repository.Change(t.Context(), person(t, pool, gallery.UserID), id, albums.Change{Private: &shared}); !isInput(err) {
 				t.Errorf("%s is shared: %v", selection, err)
 			}
 		}
@@ -517,7 +533,7 @@ func TestWhatASmartAlbumCannotBeMadeOf(t *testing.T) {
 	id := create(t, pool, gallery.UserID, smart("All", gallery.LibraryID, `{"all":[]}`))
 	twice := func(id string) string { return `{"any":[{"album":"` + id + `"},{"album":"` + id + `"}]}` }
 	for level := 1; ; level++ {
-		next, err := repository.Create(t.Context(), person(gallery.UserID), smart("More", gallery.LibraryID, twice(id)))
+		next, err := repository.Create(t.Context(), person(t, pool, gallery.UserID), smart("More", gallery.LibraryID, twice(id)))
 		if err != nil {
 			if !isInput(err) || level != 5 {
 				t.Errorf("level %d: %v", level, err)

@@ -40,7 +40,8 @@ func (err InputError) Error() string { return string(err) }
 //	{"taken": "2024", "2024-07" or "2024-07-19"}, or {"from": "2024-07-19T14:00:00", "before": …}
 //	{"added": the same, by the clock of UTC}
 //	{"corrected": true} for a date that a person has corrected
-//	{"place": ID of a town or region}, {"west": …, "south": …, "east": …, "north": …}, or {"latitude": …, "longitude": …, "radius_km": …}
+//	{"place": ID of a town or region}, {"place": {"west": …, "south": …, "east": …, "north": …}},
+//	or {"place": {"latitude": …, "longitude": …, "radius_km": …}}
 //	{"located": true}
 //	{"camera": model, with or without the maker}
 //	{"type": "raw", or the ending of a format such as "jpg"}

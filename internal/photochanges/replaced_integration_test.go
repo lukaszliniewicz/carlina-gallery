@@ -24,7 +24,7 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 	}
 	photo := f.AddPhoto(t, original("a"))
 	travel := f.query(`SELECT node_id::text FROM carlina.active_tags WHERE label = 'Travel'`)
-	holiday, err := albums.NewRepository(f.pool).Create(t.Context(), albums.Actor{UserID: f.UserID}, albums.New{Name: "Holiday", Library: f.LibraryID})
+	holiday, err := albums.NewRepository(f.pool).Create(t.Context(), albums.Actor{UserID: f.UserID, SessionID: f.owner.SessionID}, albums.New{Name: "Holiday", Library: f.LibraryID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestWorkOfPeopleStaysWhenTheFileChanges(t *testing.T) {
 	} {
 		f.apply(f.owner, change, photo.AssetID)
 	}
-	if err := albums.NewRepository(f.pool).Change(t.Context(), albums.Actor{UserID: f.UserID}, holiday, albums.Change{Cover: &photo.AssetID}); err != nil {
+	if err := albums.NewRepository(f.pool).Change(t.Context(), albums.Actor{UserID: f.UserID, SessionID: f.owner.SessionID}, holiday, albums.Change{Cover: &photo.AssetID}); err != nil {
 		t.Fatal(err)
 	}
 	isFound := func(when string) {
