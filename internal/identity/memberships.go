@@ -15,6 +15,9 @@ import (
 // the membership, and nobody but the member could put them back.
 var ErrOwnFolders = errors.New("folders of this person in Nextcloud would go too, so only a person can do this")
 
+// ErrAccessChanged is the answer to somebody who has not seen how the access is now.
+var ErrAccessChanged = errors.New("the access of this person has been changed since then")
+
 // Access is what a member may do and see, as the log of changes has it.
 type Access struct {
 	Role              string            `json:"role"`
@@ -131,6 +134,15 @@ func (repository *Repository) SetMembership(ctx context.Context, session Session
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Membership{}, fmt.Errorf("load existing membership: %w", err)
 	}
+	if input.Seen != nil {
+		var now int64
+		if priorState == "active" {
+			now = priorRevision
+		}
+		if *input.Seen != now {
+			return Membership{}, ErrAccessChanged
+		}
+	}
 	if err == nil && priorState == "active" && priorRole == role && priorPrecision == string(precision) {
 		if err := transaction.Commit(ctx); err != nil {
 			return Membership{}, fmt.Errorf("commit membership replay: %w", err)
@@ -211,20 +223,29 @@ func (repository *Repository) RevokeMembership(ctx context.Context, session Sess
 	}
 	var before Access
 	var displayName string
-	var ownFolders bool
 	if err := transaction.QueryRow(ctx, `
-		SELECT membership.role, membership.location_precision, person.display_name, EXISTS (
-			SELECT FROM carlina.source_grants AS source_grant JOIN carlina.connector_accounts AS account USING (connector_account_id)
-			WHERE source_grant.library_id = membership.library_id AND source_grant.state = 'active' AND account.user_id = person.user_id)
+		SELECT membership.role, membership.location_precision, person.display_name
 		FROM carlina.library_memberships AS membership JOIN carlina.users AS person USING (user_id)
 		WHERE membership.library_id = $1::uuid AND membership.user_id = $2::uuid AND membership.state = 'active'
-		FOR UPDATE OF membership`, libraryID, targetUserID).Scan(&before.Role, &before.LocationPrecision, &displayName, &ownFolders); errors.Is(err, pgx.ErrNoRows) {
+		FOR UPDATE OF membership`, libraryID, targetUserID).Scan(&before.Role, &before.LocationPrecision, &displayName); errors.Is(err, pgx.ErrNoRows) {
 		return ErrConflict
 	} else if err != nil {
 		return fmt.Errorf("load membership for revocation: %w", err)
 	}
-	if ownFolders && session.Program != nil {
-		return ErrOwnFolders
+	if session.Program != nil {
+		// Whoever adds a folder holds the membership too, so this statement of its own sees
+		// also one that came while this waited.
+		var ownFolders bool
+		if err := transaction.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT FROM carlina.source_grants AS source_grant JOIN carlina.connector_accounts AS account USING (connector_account_id)
+				WHERE source_grant.library_id = $1::uuid AND source_grant.state = 'active' AND account.user_id = $2::uuid)`,
+			libraryID, targetUserID).Scan(&ownFolders); err != nil {
+			return fmt.Errorf("look for folders of a member: %w", err)
+		}
+		if ownFolders {
+			return ErrOwnFolders
+		}
 	}
 	if before.Role == MembershipRoleOwner {
 		if err := requireAnotherOwner(ctx, transaction, libraryID, targetUserID); err != nil {

@@ -21,10 +21,11 @@ import (
 type stubImportSettings struct {
 	limits importsettings.Limits
 	saves  int
+	err    error
 }
 
 func (stub *stubImportSettings) Limits(context.Context) (importsettings.Limits, error) {
-	return stub.limits, nil
+	return stub.limits, stub.err
 }
 
 func (stub *stubImportSettings) SaveLimits(_ context.Context, _ settings.Actor, limits importsettings.Limits) (importsettings.Limits, error) {

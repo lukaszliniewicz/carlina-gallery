@@ -35,16 +35,22 @@ func takeSettingBack(writer http.ResponseWriter, request *http.Request, dependen
 	if !requireScope(writer, request, session, scopeOfSetting(step.Of)) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(changelog.Quietly(context.WithoutCancel(request.Context())), maximumChangeTime)
+	ctx, cancel := context.WithTimeout(changelog.TakingBack(context.WithoutCancel(request.Context()), change.ID, step), maximumChangeTime)
 	defer cancel()
-	err := putBack(ctx, dependencies, session, requestID(request), step)
-	if err == nil {
+	var later bool
+	var err error
+	if step.Of == changelog.Rules {
+		later, err = putRulesBack(ctx, dependencies.Sources, session, requestID(request), step)
+	} else {
+		err = putBack(ctx, dependencies, session, requestID(request), step)
+	}
+	if err == nil && !later {
 		err = dependencies.ChangeLog.Done(ctx, change)
 	}
 	const operation = "take back a setting"
 	switch {
 	case err == nil:
-		writeJSON(writer, http.StatusOK, photochanges.Result{Refused: []photochanges.Refusal{}})
+		writeJSON(writer, http.StatusOK, photochanges.Result{Refused: []photochanges.Refusal{}, Pending: later})
 	case errors.Is(err, changelog.ErrChangedSince), errors.Is(err, source.ErrNotFound), errors.Is(err, source.ErrConflict):
 		writeListError(writer, request, dependencies, changelog.ErrChangedSince)
 	case step.Of == changelog.Folder, step.Of == changelog.Rules:
@@ -114,13 +120,8 @@ func putBack(ctx context.Context, dependencies Dependencies, session identity.Se
 			if before == (identity.Access{}) {
 				return dependencies.Admin.RevokeMembership(ctx, session, libraryID, userID, requestID)
 			}
-			_, err := dependencies.Admin.SetMembership(ctx, session, libraryID, userID, identity.SetMembershipInput(before), requestID)
-			return err
-		})
-	case changelog.Rules:
-		selection, err := dependencies.Sources.GetSelection(ctx, session, step.ID)
-		return change(step, selection.ActivePolicy.ID, err, func(before string) error {
-			_, err := dependencies.Sources.ActivateSelectionPolicy(ctx, session, step.ID, before, requestID, &selection.SelectionGeneration)
+			_, err := dependencies.Admin.SetMembership(ctx, session, libraryID, userID,
+				identity.SetMembershipInput{Role: before.Role, LocationPrecision: before.LocationPrecision}, requestID)
 			return err
 		})
 	case changelog.Folder:
@@ -129,7 +130,8 @@ func putBack(ctx context.Context, dependencies Dependencies, session identity.Se
 	return dependencies.Settings.PutBack(ctx, actor, step.Of, step.Before, step.After)
 }
 
-// change puts a setting back if it is now still as the program has left it.
+// change puts a setting back if it is now still as the program has left it. LogSetting
+// looks again, in the transaction that saves it.
 func change[Setting comparable](step changelog.SettingStep, now Setting, err error, save func(before Setting) error) error {
 	var before, after Setting
 	if err := errors.Join(err, json.Unmarshal(step.Before, &before), json.Unmarshal(step.After, &after)); err != nil {
@@ -141,16 +143,33 @@ func change[Setting comparable](step changelog.SettingStep, now Setting, err err
 	return save(before)
 }
 
-// accessOf is empty for somebody who is not a member.
-func accessOf(libraries []identity.LibraryDirectory, libraryID, userID string) identity.Access {
+// memberOf is empty for somebody who is not a member.
+func memberOf(libraries []identity.LibraryDirectory, libraryID, userID string) identity.LibraryMember {
 	for _, library := range libraries {
 		for _, member := range library.Members {
 			if library.LibraryID == libraryID && member.UserID == userID {
-				return identity.Access{Role: member.Role, LocationPrecision: member.LocationPrecision}
+				return member
 			}
 		}
 	}
-	return identity.Access{}
+	return identity.LibraryMember{}
+}
+
+func accessOf(libraries []identity.LibraryDirectory, libraryID, userID string) identity.Access {
+	member := memberOf(libraries, libraryID, userID)
+	return identity.Access{Role: member.Role, LocationPrecision: member.LocationPrecision}
+}
+
+// putRulesBack also says whether the rules only take effect later, because there are many
+// photos. The entry of the log is then done with them, and stays if somebody stops it.
+func putRulesBack(ctx context.Context, sources source.Service, session identity.Session, requestID string, step changelog.SettingStep) (later bool, err error) {
+	selection, err := sources.GetSelection(ctx, session, step.ID)
+	err = change(step, selection.ActivePolicy.ID, err, func(before string) error {
+		result, err := sources.ActivateSelectionPolicy(ctx, session, step.ID, before, requestID, &selection.SelectionGeneration)
+		later = result.Activation != nil && !result.Activated && result.Activation.State != "completed"
+		return err
+	})
+	return later, err
 }
 
 // putFolderBack removes a folder that a program has added, or adds one that it has

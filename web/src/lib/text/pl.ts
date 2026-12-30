@@ -361,6 +361,7 @@ export const pl: Text = {
     more: 'Pokaż wcześniejsze',
     undone: 'Cofnięto',
     notUndone: 'Nie udało się tego cofnąć, bo od tamtej pory coś się znów zmieniło.',
+    undoneSoon: 'Galeria najpierw przegląda zdjęcia. Za kilka minut foldery będą takie jak przedtem.',
     deed: (about, what, name) => {
       const thing = { album: 'Album', tag: 'Tag', file: 'Plik', description: 'Opisy', person: 'Osoba' }[about];
       return `${thing} „${name}”: ${{ created: 'utworzono', changed: 'zmieniono', deleted: 'usunięto', ignored: 'pominięto' }[what]}`;
@@ -513,6 +514,7 @@ export const pl: Text = {
     remove: 'Odbierz dostęp',
     lastOwner: 'Biblioteka potrzebuje co najmniej jednego właściciela. Wybierz najpierw innego.',
     accessProblem: 'Nie udało się zmienić dostępu. Spróbuj ponownie.',
+    accessChanged: 'Ktoś inny właśnie zmienił ten dostęp. Tak wygląda teraz.',
     usernameTaken: 'Ta nazwa użytkownika jest zajęta.',
     addProblem: 'Nie udało się utworzyć konta. Spróbuj ponownie.',
     adding: 'Tworzenie…',

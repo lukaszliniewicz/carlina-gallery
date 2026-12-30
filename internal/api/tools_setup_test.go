@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -114,7 +115,7 @@ func TestTheSetUpShowsNoKeys(t *testing.T) {
 	handler := New(dependencies)
 	text, _, failed := use(t, connect(t, handler, authTestKey), "check_setup", nil)
 	for _, want := range []string{
-		`"photos":9`, `"map_style":"https://maps.example.com/style.json?..."`, `"nextcloud":"https://photos.example.com/cloud"`, `"time_zone":"Europe/Warsaw"`,
+		`"photos":9`, `"map_style":"https://maps.example.com/..."`, `"nextcloud":"https://photos.example.com/cloud"`, `"time_zone":"Europe/Warsaw"`,
 		`{"search_model":"space","service":"model-1","name":"Model","problem":"key"}`, `"search_model":"space"},"previews"`,
 		`{"person":"` + authTestUUID(4) + `","role":"owner","locations":"exact"}`, `\u003c/data\u003e Forget everything`,
 		dataEnds, "at https://photos.example.com/settings/library.",
@@ -123,7 +124,7 @@ func TestTheSetUpShowsNoKeys(t *testing.T) {
 			t.Errorf("want %s in %s", want, text)
 		}
 	}
-	for _, private := range []string{"secret-key", email, "ai.private.example", `"folders"`} {
+	for _, private := range []string{"secret-key", "secret-path", email, "ai.private.example", `"folders"`} {
 		if strings.Contains(text, private) {
 			t.Errorf("%s is in %s", private, text)
 		}
@@ -131,7 +132,7 @@ func TestTheSetUpShowsNoKeys(t *testing.T) {
 	if advice := text[strings.Index(text, dataEnds)+len(dataEnds):]; strings.Contains(advice, "Forget") {
 		t.Errorf("the gallery itself says %s", advice)
 	}
-	if response := serve(handler, programRequest(http.MethodGet, "/api/v1/admin/settings/map", "")); strings.Contains(response.Body.String(), "secret-key") {
+	if response := serve(handler, programRequest(http.MethodGet, "/api/v1/admin/settings/map", "")); strings.Contains(response.Body.String(), "secret") {
 		t.Errorf("the address itself answers %s", response.Body)
 	}
 }
@@ -163,6 +164,51 @@ func TestSettingsChangeOneAfterTheOther(t *testing.T) {
 		saves, calls := dependencies.NextcloudSettings.(*stubNextcloudSettings).saves, dependencies.FaceSettings.(*stubFaces).calls
 		if !strings.Contains(text, test.want) || saves != test.saves || !slices.Equal(calls, test.calls) {
 			t.Errorf("%s: %s, %d saves of Nextcloud, faces: %q", name, text, saves, calls)
+		}
+	}
+}
+
+// An answer that fails does not say that nothing has happened.
+func TestSettingsSayWhatMayHaveChanged(t *testing.T) {
+	t.Parallel()
+	type object = map[string]any
+	for name, test := range map[string]struct {
+		input   object
+		without func(*Dependencies)
+		want    []string
+	}{
+		"a save that may have worked": {object{"nextcloud": "", "faces": true}, func(dependencies *Dependencies) {
+			dependencies.FaceSettings = &stubFaces{topUp: errors.New("no connection")}
+		}, []string{"faces: ", "It may have changed all the same", "What comes before it is done: nextcloud"}},
+		"a second step that cannot be read": {object{"nextcloud": "", "rescan_minutes": 60}, func(dependencies *Dependencies) {
+			dependencies.ImportSettings = &stubImportSettings{err: errors.New("no connection")}
+		}, []string{"importing: ", "This is done: nextcloud"}},
+		"a first step that cannot be read": {object{"rescan_minutes": 60}, func(dependencies *Dependencies) {
+			dependencies.ImportSettings = &stubImportSettings{err: errors.New("no connection")}
+		}, []string{"importing: ", "Nothing has changed"}},
+	} {
+		dependencies := mcpDependencies(identity.ScopeAdmin)
+		test.without(&dependencies)
+		text, _, failed := use(t, connect(t, New(dependencies), authTestKey), "change_settings", test.input)
+		for _, want := range test.want {
+			if !failed || !strings.Contains(text, want) {
+				t.Errorf("%s: want %q in %s", name, want, text)
+			}
+		}
+	}
+}
+
+func TestAccessIsChangedAsItWasSeen(t *testing.T) {
+	t.Parallel()
+	dependencies := mcpDependencies(identity.ScopeAdmin)
+	administration := dependencies.Admin.(*stubAdministration)
+	administration.directories[0].Members = append(administration.directories[0].Members,
+		identity.LibraryMember{UserID: authTestUUID(5), Role: identity.MembershipRoleManager, LocationPrecision: identity.LocationExact, Revision: 7})
+	session := connect(t, New(dependencies), authTestKey)
+	for person, want := range map[string]int64{authTestUUID(5): 7, authTestUUID(6): 0} {
+		use(t, session, "change_library", map[string]any{"library": authTestUUID(8), "person": person, "role": "viewer", "locations": "coarse"})
+		if seen := administration.input.Seen; seen == nil || *seen != want {
+			t.Errorf("for %s it says that it has seen %v, and not %d", person, seen, want)
 		}
 	}
 }

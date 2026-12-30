@@ -44,6 +44,9 @@ func (renderer *Renderer) DescribeFaces(ctx context.Context, model string, cutOu
 	}
 	pictures := make([]rgb, len(cutOuts))
 	for index, cutOut := range cutOuts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		config, err := jpeg.DecodeConfig(bytes.NewReader(cutOut.JPEG))
 		if err != nil || max(config.Width, config.Height) > maximumCutOutEdge {
 			return nil, renderFailure("media.face_picture", "the cut-out of a face is damaged", false)

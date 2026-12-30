@@ -261,7 +261,7 @@ func (repository *Repository) createLocalBinding(ctx context.Context, session id
 		// It is there already.
 	} else if overlaps {
 		return CreateBindingResult{}, fmt.Errorf("%w: this folder, or one above or below it, is already in the library", ErrConflict)
-	} else if bindingID, err = reviveLocalBinding(ctx, transaction, input); err != nil {
+	} else if bindingID, err = reviveLocalBinding(ctx, transaction, input, session.User.ID); err != nil {
 		return CreateBindingResult{}, err
 	} else if bindingID != "" {
 		created = true
@@ -326,17 +326,18 @@ func (repository *Repository) createLocalBinding(ctx context.Context, session id
 
 // reviveLocalBinding brings a folder back that was removed from the library, if there is
 // one. Its photos then keep their albums, tags and corrections, as those of a folder in
-// Nextcloud do.
-func reviveLocalBinding(ctx context.Context, transaction pgx.Tx, input CreateLocalBindingInput) (id string, err error) {
+// Nextcloud do. It belongs to whoever adds it, because the person from before may have
+// left the library.
+func reviveLocalBinding(ctx context.Context, transaction pgx.Tx, input CreateLocalBindingInput, userID string) (id string, err error) {
 	err = transaction.QueryRow(ctx, `
 		UPDATE carlina.source_bindings
-		SET state = 'active', authority_revision = authority_revision + 1, local_folder_identity = $4, updated_at = clock_timestamp(),
+		SET state = 'active', authority_revision = authority_revision + 1, local_folder_identity = $4, created_by = $5::uuid, updated_at = clock_timestamp(),
 			next_scan_at = clock_timestamp(), full_check_at = NULL, unavailable_since = NULL, unavailable_reason = NULL
 		WHERE source_binding_id = (
 			SELECT source_binding_id FROM carlina.source_bindings
 			WHERE library_id = $1::uuid AND kind = 'local_readonly' AND root_reference = $2 AND local_root_path = $3 AND state = 'revoked'
 			ORDER BY updated_at DESC LIMIT 1)
-		RETURNING source_binding_id::text`, input.LibraryID, input.RootID, input.RootPath, input.folderIdentity).Scan(&id)
+		RETURNING source_binding_id::text`, input.LibraryID, input.RootID, input.RootPath, input.folderIdentity, userID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

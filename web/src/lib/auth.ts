@@ -221,11 +221,13 @@ export async function listLibraryDirectory(
   return requestJSON(fetcher, '/api/v1/admin/libraries');
 }
 
+/** `seen` is the revision of the membership on the page, or 0 if there was none. If it is another one by now, the server says no. */
 export async function setMembership(
   libraryID: string,
   userID: string,
   role: Membership['role'],
   locationPrecision: Membership['location_precision'],
+  seen: number | undefined,
   csrfToken: string,
   fetcher: Fetcher = fetch
 ): Promise<Membership> {
@@ -234,7 +236,7 @@ export async function setMembership(
     `/api/v1/admin/libraries/${encodeURIComponent(libraryID)}/members/${encodeURIComponent(userID)}`,
     {
       ...mutation('PUT', csrfToken),
-      body: JSON.stringify({ role, location_precision: locationPrecision })
+      body: JSON.stringify({ role, location_precision: locationPrecision, revision: seen })
     }
   );
 }

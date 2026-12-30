@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -148,7 +147,7 @@ func (records *Records) Change(ctx context.Context, actor Actor, topic string,
 // of the AI services stays out of it.
 func logChange(ctx context.Context, transaction pgx.Tx, actor Actor, topic string, before, after []byte) error {
 	if !slices.Contains([]string{changelog.Importing, changelog.Previews, changelog.Faces, changelog.Map, changelog.Nextcloud}, topic) ||
-		same(before, after) {
+		changelog.Same(before, after) {
 		return nil
 	}
 	return changelog.LogSetting(ctx, transaction, actor.UserID, actor.SessionID, changelog.SettingChange{
@@ -160,17 +159,11 @@ func logChange(ctx context.Context, transaction pgx.Tx, actor Actor, topic strin
 // after the change that is taken back.
 func (records *Records) PutBack(ctx context.Context, actor Actor, topic string, before, after json.RawMessage) error {
 	return records.Change(ctx, actor, topic, func(_ context.Context, _ pgx.Tx, current []byte) (any, error) {
-		if !same(current, after) {
+		if !changelog.Same(current, after) {
 			return nil, changelog.ErrChangedSince
 		}
 		return before, nil
 	})
-}
-
-// same compares records. The database has an order of its own for what is in one.
-func same(one, other []byte) bool {
-	var first, second any
-	return json.Unmarshal(one, &first) == nil && json.Unmarshal(other, &second) == nil && reflect.DeepEqual(first, second)
 }
 
 // RequireAdministrator holds the account and the session until the end of the

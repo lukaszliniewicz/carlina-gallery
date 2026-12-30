@@ -206,7 +206,7 @@ func checkPlace(place string) error {
 // sameName is for names that some drives take for the same.
 func sameName(first, second string) bool { return foldName(first) == foldName(second) }
 
-func foldName(name string) string { return foldSelectionString(norm.NFC.String(name)) }
+func foldName(name string) string { return FoldSelection(norm.NFC.String(name)) }
 
 // checkFree says whether a place is free for what is at from. The name can be the same
 // but for capital letters or the form of its accents. On a drive that takes both for the

@@ -163,11 +163,11 @@ describe('identity API client', () => {
         headers: { 'Content-Type': 'application/json' }
       })
     );
-    await setMembership('library/id', 'user/id', 'contributor', 'coarse', 'csrf-membership', fetcher);
+    await setMembership('library/id', 'user/id', 'contributor', 'coarse', 4, 'csrf-membership', fetcher);
     let [url, init] = vi.mocked(fetcher).mock.calls[0];
     expect(String(url)).toContain('library%2Fid/members/user%2Fid');
     expect(init?.method).toBe('PUT');
-    expect(init?.body).toBe(JSON.stringify({ role: 'contributor', location_precision: 'coarse' }));
+    expect(init?.body).toBe(JSON.stringify({ role: 'contributor', location_precision: 'coarse', revision: 4 }));
     expect((init?.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-membership');
 
     await revokeMembership('library/id', 'user/id', 'csrf-revoke', fetcher);

@@ -78,6 +78,7 @@ func TestAProgramLooksAfterTheFoldersWithTools(t *testing.T) {
 	rules, names := []object{{"action": "exclude", "matcher": "prefix", "pattern": "/Garage"}}, []string{"screen*"}
 	check("change_folder", object{"rules": rules, "names": names, "try": []string{"/2024/sea.jpg", "/Phone/Screenshots/two.png"}},
 		`"/2024/sea.jpg":"include (no rule fits)"`, `"/Phone/Screenshots/two.png":"exclude (rule 2, regex (?i).*/screen[^/]*(/.*)?)"`)
+	check("change_folder", object{"names": []string{"Screen*"}, "ignore_case": true, "try": []string{"/Phone/SCREENSHOTS/two.png"}}, `two.png":"exclude`)
 	check("change_folder", object{"in": "archive", "path": "/", "names": []string{"2024/Hel"}}, "is not a name")
 	check("change_folder", object{"in": "archive", "path": "/", "rules": []object{{"action": "exclude", "matcher": "regex", "pattern": "("}}}, "regex pattern is invalid")
 	added := check("change_folder", object{"in": "archive", "path": "/", "rules": rules, "names": names}, "The folder is added")
@@ -101,6 +102,12 @@ func TestAProgramLooksAfterTheFoldersWithTools(t *testing.T) {
 	check("change_folder", other, "The new rules are in effect.")
 	if files := known(); files != "/2024/sea.jpg /Garage/camera.jpg" {
 		t.Errorf("these may come in: %s", files)
+	}
+	// The folder is not as it was added any more, so adding it cannot be taken back.
+	adding := regexp.MustCompile(`"id":"([^"]+)"`).FindAllStringSubmatch(check("undo_change", nil), -1)[1][1]
+	check("undo_change", object{"change": adding}, "changed or taken back since")
+	if known() == "" {
+		t.Error("the folder is gone")
 	}
 	undo()
 	if files := known(); files != "/2024/sea.jpg" {

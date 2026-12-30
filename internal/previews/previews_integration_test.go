@@ -646,6 +646,26 @@ func TestSettingsHideNothing(t *testing.T) {
 	}
 }
 
+// Somebody can take a new round back while some pictures are made already.
+func TestANewRoundIsAfterAllThatHaveBegun(t *testing.T) {
+	f := newFixture(t)
+	actor, photo := f.administrator(t), f.photo(t)
+	remake := func() {
+		t.Helper()
+		if err := f.previews.Remake(t.Context(), actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remake()
+	f.request(t, photo, false, PriorityRest)
+	f.make(t)
+	f.exec(t, `UPDATE carlina.settings SET value = value || '{"round":1}' WHERE topic = $1`, settingsTopic)
+	remake()
+	if done, queued := f.topUp(t); done && len(queued) == 0 {
+		t.Error("the pictures of the round that was taken back stay")
+	}
+}
+
 func TestAdministratorChangesOneSettingAtATime(t *testing.T) {
 	f := newFixture(t)
 	actor, balanced := f.administrator(t), defaults().PreviewEncoding

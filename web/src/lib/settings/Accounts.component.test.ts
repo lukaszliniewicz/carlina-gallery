@@ -46,11 +46,11 @@ describe('accounts', () => {
     const { server, user } = show();
     await user.selectOptions((await entry('Cyril')).getByLabelText('Access to My photos'), 'May add photos');
     await waitFor(() => expect(server.calls(`PUT ${members}/${cyril.id}`)).toHaveLength(1));
-    expect(server.calls(`PUT ${members}/${cyril.id}`)[0].body).toEqual({ role: 'contributor', location_precision: 'exact' });
+    expect(server.calls(`PUT ${members}/${cyril.id}`)[0].body).toEqual({ role: 'contributor', location_precision: 'exact', revision: 0 });
 
     await user.selectOptions((await entry('Bea')).getByLabelText('Access to My photos'), 'May manage the library');
     await waitFor(() => expect(server.calls(`PUT ${members}/${bea.id}`)).toHaveLength(1));
-    expect(server.calls(`PUT ${members}/${bea.id}`)[0].body).toEqual({ role: 'manager', location_precision: 'coarse' });
+    expect(server.calls(`PUT ${members}/${bea.id}`)[0].body).toEqual({ role: 'manager', location_precision: 'coarse', revision: 1 });
   });
 
   it('lets an administrator say who may connect programs', async () => {
@@ -201,7 +201,24 @@ describe('accounts', () => {
     expect(entryOfBea.getByLabelText('Access to My photos')).toBeTruthy();
     expect(entryOfBea.queryByLabelText('Access to Cyril')).toBeNull();
     await user.selectOptions(entryOfBea.getByLabelText('Access to another library'), 'Cyril');
-    await waitFor(() => expect(server.calls(`PUT ${other}`).map(({ body }) => body)).toEqual([{ role: 'viewer', location_precision: 'exact' }]));
+    await waitFor(() => expect(server.calls(`PUT ${other}`).map(({ body }) => body)).toEqual([{ role: 'viewer', location_precision: 'exact', revision: 0 }]));
+  });
+
+  it('shows the access that somebody else has just changed', async () => {
+    const own = `/api/v1/admin/libraries/${library.library_id}/members/${bea.id}`;
+    const access = (role: string, revision: number) => ({ libraries: [
+      { library_id: library.library_id, library_key: 'photos', name: 'My photos', members: [{ user_id: bea.id, display_name: 'Bea', role, location_precision: 'exact', revision }] }
+    ] });
+    const { server, user } = show({
+      'GET /api/v1/admin/libraries': access('manager', 3),
+      [`PUT ${own}`]: () => status(409, { error: { code: 'access_changed', message: 'x' } })
+    });
+    const places = (await entry('Bea')).getByLabelText('Places in My photos');
+    server.on('GET /api/v1/admin/libraries', access('viewer', 4));
+    await user.selectOptions(places, 'hidden');
+    expect((await screen.findByRole('alert')).textContent).toContain('Somebody else has just changed this access.');
+    expect(server.calls(`PUT ${own}`)[0].body).toEqual({ role: 'manager', location_precision: 'hidden', revision: 3 });
+    expect((await entry('Bea')).getByLabelText<HTMLSelectElement>('Access to My photos').value).toBe('viewer');
   });
 
   it('sets a new password for somebody who has forgotten theirs', async () => {

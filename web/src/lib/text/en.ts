@@ -374,6 +374,7 @@ export const en = {
     more: 'Show earlier ones',
     undone: 'Undone',
     notUndone: 'This could not be undone, because something has changed again since then.',
+    undoneSoon: 'The gallery goes through the photos first. In a few minutes, the folders are as they were before.',
     /** What happened to something that is not a photo. Only the name of a tag that a model has proposed can be ignored. */
     deed: (about: 'album' | 'tag' | 'file' | 'description' | 'person', what: 'created' | 'changed' | 'deleted' | 'ignored', name: string) =>
       ({ album: 'Album', tag: 'Tag', file: 'File', description: 'Descriptions', person: 'Person' })[about] + ` “${name}” ${what}`,
@@ -527,6 +528,7 @@ export const en = {
     remove: 'Take access away',
     lastOwner: 'A library needs at least one owner. Choose another owner first.',
     accessProblem: 'The access could not be changed. Try again.',
+    accessChanged: 'Somebody else has just changed this access. This is how it is now.',
     usernameTaken: 'This username is taken.',
     addProblem: 'The account could not be created. Try again.',
     adding: 'Creating…',
