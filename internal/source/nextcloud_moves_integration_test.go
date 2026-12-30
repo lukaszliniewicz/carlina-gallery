@@ -513,6 +513,12 @@ func TestPhotosInAFolderInTheTrash(t *testing.T) {
 	g.wantState(a, "active completed")
 	g.wantFiles(map[string]string{"in/deep/b.jpg": "b", "d.jpg": "d", "in/a.jpg": "another", "in/a (2).jpg": "a", trash + "in/deep/c.jpg": "c"})
 
+	// Nextcloud does not say that something in there is a folder.
+	g.cloud.Unreadable = func(name string) bool { return path.Base(name) == "deep" }
+	g.checkTrash()
+	g.wantEmptied(c, false)
+	g.cloud.Unreadable = nil
+
 	g.cloud.EmptyTrash()
 	g.checkTrash()
 	g.wantEmptied(c, true)

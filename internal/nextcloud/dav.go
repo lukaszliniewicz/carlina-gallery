@@ -472,14 +472,14 @@ type davPropstat struct {
 }
 
 type davProperty struct {
-	ResourceType  davResourceType `xml:"resourcetype"`
-	ETag          string          `xml:"getetag"`
-	ContentLength string          `xml:"getcontentlength"`
-	ContentType   string          `xml:"getcontenttype"`
-	LastModified  string          `xml:"getlastmodified"`
-	FileID        string          `xml:"fileid"`
-	Permissions   string          `xml:"permissions"`
-	MountType     string          `xml:"mount-type"`
+	ResourceType  *davResourceType `xml:"resourcetype"`
+	ETag          string           `xml:"getetag"`
+	ContentLength string           `xml:"getcontentlength"`
+	ContentType   string           `xml:"getcontenttype"`
+	LastModified  string           `xml:"getlastmodified"`
+	FileID        string           `xml:"fileid"`
+	Permissions   string           `xml:"permissions"`
+	MountType     string           `xml:"mount-type"`
 }
 
 type davResourceType struct {
@@ -553,21 +553,23 @@ func davReadError(err error) error {
 }
 
 func (client *Client) davEntry(response davResponse, davRoot *url.URL, directory string) (DAVEntry, error) {
+	entry := DAVEntry{Unreadable: true}
+	for _, propstat := range response.Propstats {
+		if strings.Contains(propstat.Status, " 200 ") {
+			// Without its type, a folder would look like a file.
+			entry.Unreadable = entry.Unreadable && propstat.Prop.ResourceType == nil
+			mergeDAVProperty(&entry, propstat.Prop)
+		}
+	}
 	entryPath, err := client.resolveDAVHref(response.Href, davRoot, directory)
 	if errors.Is(err, errDAVName) {
 		name, _ := url.PathUnescape(path.Base(strings.TrimSpace(response.Href)))
-		return DAVEntry{Name: name, BadName: true}, nil
+		return DAVEntry{Name: name, FileID: entry.FileID, BadName: true}, nil
 	}
 	if err != nil {
 		return DAVEntry{}, err
 	}
-	entry := DAVEntry{Path: entryPath, Name: path.Base(entryPath), Unreadable: true}
-	for _, propstat := range response.Propstats {
-		if strings.Contains(propstat.Status, " 200 ") {
-			entry.Unreadable = false
-			mergeDAVProperty(&entry, propstat.Prop)
-		}
-	}
+	entry.Path, entry.Name = entryPath, path.Base(entryPath)
 	return entry, nil
 }
 
@@ -624,7 +626,7 @@ func (client *Client) resolveDAVHref(rawHref string, davRoot *url.URL, requested
 // mergeDAVProperty takes over what Nextcloud says about a file and leaves out
 // what makes no sense, so that one odd file does not spoil the whole folder.
 func mergeDAVProperty(entry *DAVEntry, property davProperty) {
-	entry.IsCollection = entry.IsCollection || property.ResourceType.Collection != nil
+	entry.IsCollection = entry.IsCollection || property.ResourceType != nil && property.ResourceType.Collection != nil
 	for _, text := range []struct {
 		target  *string
 		value   string

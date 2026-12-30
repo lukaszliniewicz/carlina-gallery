@@ -103,7 +103,8 @@ const davFindBody = `<?xml version="1.0" encoding="UTF-8"?>
 </d:basicsearch></d:searchrequest>`
 
 // FindDAVEntry finds a file or folder by its ID, wherever the person has it. It does not
-// look into the trash. ErrDAVNotFound means that it is nowhere else.
+// look into the trash. ErrDAVNotFound means that it is nowhere else, and ErrInvalidResponse
+// also that it is somewhere with a name that cannot be used.
 func (client *Client) FindDAVEntry(ctx context.Context, userID, loginName string, password []byte, fileID string) (DAVEntry, error) {
 	if err := validateDAVCredentials(userID, loginName, password); err != nil {
 		return DAVEntry{}, err
@@ -145,9 +146,13 @@ func (client *Client) FindDAVEntry(ctx context.Context, userID, loginName string
 			return DAVEntry{}, err
 		}
 		// A server that does not know this question may answer with everything.
-		if entry.FileID == fileID && !entry.BadName {
-			return entry, nil
+		if entry.FileID != fileID {
+			continue
 		}
+		if entry.BadName {
+			return DAVEntry{}, ErrInvalidResponse
+		}
+		return entry, nil
 	}
 	return DAVEntry{}, ErrDAVNotFound
 }

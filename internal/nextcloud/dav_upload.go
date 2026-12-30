@@ -129,13 +129,13 @@ type davUploadPropstatXML struct {
 }
 
 type davUploadPropertyXML struct {
-	ResourceType  davResourceType `xml:"resourcetype"`
-	ETag          string          `xml:"getetag"`
-	ContentLength string          `xml:"getcontentlength"`
-	ContentType   string          `xml:"getcontenttype"`
-	FileID        string          `xml:"fileid"`
-	Permissions   string          `xml:"permissions"`
-	Checksums     string          `xml:"checksums"`
+	ResourceType  *davResourceType `xml:"resourcetype"`
+	ETag          string           `xml:"getetag"`
+	ContentLength string           `xml:"getcontentlength"`
+	ContentType   string           `xml:"getcontenttype"`
+	FileID        string           `xml:"fileid"`
+	Permissions   string           `xml:"permissions"`
+	Checksums     string           `xml:"checksums"`
 }
 
 const davUploadPropfindBody = `<?xml version="1.0" encoding="UTF-8"?>

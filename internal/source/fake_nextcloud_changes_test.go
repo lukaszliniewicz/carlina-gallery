@@ -164,6 +164,9 @@ func (cloud *FakeNextcloud) ListDAVTrashDirectory(_ context.Context, _, _ string
 		if below == folder || below != "" && strings.TrimSuffix(path.Dir(below), "/") == folder {
 			entry := cloud.entry("/"+item.name+below, item.files[below])
 			entry.ETag = `"when it was deleted"`
+			if below != folder && cloud.Unreadable != nil && cloud.Unreadable(entry.Path) {
+				entry.Unreadable, entry.IsCollection = true, false
+			}
 			entries = append(entries, entry)
 		}
 	}

@@ -91,6 +91,15 @@ func listDAVPhotos(t *testing.T, listing string) ([]DAVEntry, error) {
 	return client.ListDAVDirectory(t.Context(), "user", "login", []byte(strings.Repeat("s", 32)), "/Photos")
 }
 
+func TestAnEntryWithoutATypeIsUnreadable(t *testing.T) {
+	t.Parallel()
+	entries, err := listDAVPhotos(t, davListing(davListed("/remote.php/dav/files/user/Photos/in", `<oc:fileid>2</oc:fileid>`),
+		davListed("/remote.php/dav/files/user/Photos/a.jpg", `<d:resourcetype/><oc:fileid>3</oc:fileid>`)))
+	if err != nil || len(entries) != 3 || !entries[1].Unreadable || entries[1].FileID != "2" || entries[2].Unreadable {
+		t.Errorf("%+v, %v", entries, err)
+	}
+}
+
 func TestListDAVDirectoryKeepsNamesAsTheyAre(t *testing.T) {
 	t.Parallel()
 	names := []string{"end.jpg ", " start.jpg", "tab\there.jpg", `back\slash.jpg`, "100% #1 a?b&c.jpg", "a%2Fb.jpg",
@@ -137,7 +146,7 @@ func TestListDAVDirectoryNamesWhatItCannotUse(t *testing.T) {
 	t.Parallel()
 	const folder = "/remote.php/dav/files/user/Photos/"
 	entries, err := listDAVPhotos(t, davListing(
-		davListed(folder+"first.jpg", `<oc:fileid>2</oc:fileid>`),
+		davListed(folder+"first.jpg", `<d:resourcetype/><oc:fileid>2</oc:fileid>`),
 		davListed(folder+"%FF.jpg", ""),
 		davListed(folder+strings.Repeat("%6Cong", 1500), ""),
 		davListed(folder+"first.jpg", `<oc:fileid>3</oc:fileid>`),
