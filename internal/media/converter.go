@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/semaphore"
@@ -51,12 +52,15 @@ var errLeft = errors.New("whoever asked first has left")
 
 // JPEG returns the preview with this ID as a JPEG, which belongs to the caller. If it
 // is not known yet, read returns the JPEG XL. Everybody who wants the same preview at
-// the same time gets the result of one conversion.
+// the same time gets the result of one conversion, and can leave before that.
 func (converter *Converter) JPEG(ctx context.Context, id string, read func(context.Context) ([]byte, error)) ([]byte, error) {
 	if known := converter.newest.get(id); known != nil {
 		return known, nil
 	}
-	converted, err, _ := converter.running.Do(id, func() (any, error) {
+	// The conversion that this call has begun reads what belongs to its caller.
+	var reads atomic.Bool
+	answer := converter.running.DoChan(id, func() (any, error) {
+		reads.Store(true)
 		if known := converter.newest.get(id); known != nil {
 			return known, nil
 		}
@@ -65,6 +69,9 @@ func (converter *Converter) JPEG(ctx context.Context, id string, read func(conte
 			return nil, errLeft
 		}
 		defer converter.slots.Release(1)
+		if ctx.Err() != nil {
+			return nil, errLeft
+		}
 		// Others may wait for this, so it goes on when the first one leaves.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), conversionTime)
 		defer cancel()
@@ -78,16 +85,25 @@ func (converter *Converter) JPEG(ctx context.Context, id string, read func(conte
 		converter.newest.add(id, contents)
 		return contents, nil
 	})
-	if errors.Is(err, errLeft) {
+	var converted singleflight.Result
+	select {
+	case converted = <-answer:
+	case <-ctx.Done():
+		if !reads.Load() {
+			return nil, ctx.Err()
+		}
+		converted = <-answer
+	}
+	if errors.Is(converted.Err, errLeft) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		return converter.JPEG(ctx, id, read) // Somebody else has left.
 	}
-	if err != nil {
-		return nil, err
+	if converted.Err != nil {
+		return nil, converted.Err
 	}
-	return slices.Clone(converted.([]byte)), nil
+	return slices.Clone(converted.Val.([]byte)), nil
 }
 
 // convert writes a JPEG XL as another file, whose name can have options for

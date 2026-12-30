@@ -123,6 +123,32 @@ func TestConverterHasOnePlaceForEachPicture(t *testing.T) {
 	})
 }
 
+// Whoever waits for a picture that somebody else has asked for can leave, also while that
+// one still waits for a place.
+func TestConverterLetsThoseGoWhoWait(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		converter := newConverter("test-pictures", 0, &conversions{time: time.Second})
+		var all sync.WaitGroup
+		for _, id := range []string{"a", "b", "c", "same"} {
+			all.Go(func() {
+				if _, err := converter.JPEG(t.Context(), id, reading(id)); err != nil {
+					t.Errorf("%s: %v", id, err)
+				}
+			})
+			synctest.Wait()
+		}
+		begun := time.Now()
+		impatient, cancel := context.WithTimeout(t.Context(), time.Second/2)
+		defer cancel()
+		_, err := converter.JPEG(impatient, "same", reading("same"))
+		if took := time.Since(begun); !errors.Is(err, context.DeadlineExceeded) || took != time.Second/2 {
+			t.Errorf("they leave after %s: %v", took, err)
+		}
+		all.Wait()
+	})
+}
+
 // If the first one leaves before a conversion has begun, the others still get it.
 func TestConverterGoesOnForThoseWhoStay(t *testing.T) {
 	t.Parallel()
