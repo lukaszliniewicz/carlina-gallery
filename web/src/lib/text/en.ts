@@ -687,7 +687,8 @@ export const en = {
     failed: 'The last change did not go through, so everything is as it was. Save it again.',
     saved: 'The folders are saved.',
     tooManyFolders: 'These are too many single folders and rules. Tick a folder above them instead.',
-    changedElsewhere: 'Somebody else has just changed the folders. This is how they are now.'
+    changedElsewhere: 'Somebody else has just changed the folders. This is how they are now.',
+    changedUnseen: 'Somebody else has just changed the folders. How they are now could not be loaded.'
   },
 
   /** What comes in, rule by rule, for those who want to say it exactly. */

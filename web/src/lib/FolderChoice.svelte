@@ -31,6 +31,8 @@
   let follows = $state(false);
   let busy = $state(false);
   let problem = $state('');
+  /** Somebody else has changed them, and the page has not shown yet how they are now. */
+  let overtaken = false;
   /** What came of saving. It goes with the next change. */
   let outcome = $state('');
   let leaving = $state.raw<{ photos: number; examples: string[] }>();
@@ -47,7 +49,10 @@
 
   $effect(() => {
     void part;
-    untrack(() => void load());
+    untrack(() => {
+      overtaken = false;
+      void load();
+    });
     return () => (latest += 1);
   });
 
@@ -72,8 +77,10 @@
       if (turn !== latest) return;
       gallery = asked && general.active_policy ? (choiceFrom(general.active_policy) ?? undefined) : undefined;
       show(own ?? general);
+      if (overtaken) problem = t.folderChoice.changedElsewhere;
+      overtaken = false;
     } catch {
-      if (turn === latest) problem = t.common.loadProblem;
+      if (turn === latest) problem = overtaken ? t.folderChoice.changedUnseen : t.common.loadProblem;
     }
   }
 
@@ -119,8 +126,8 @@
       await action();
     } catch (error) {
       if (error instanceof APIError && error.status === 409) {
+        overtaken = true;
         await load();
-        problem ||= t.folderChoice.changedElsewhere;
       } else problem = ruleProblem(error) ?? t.common.saveProblem;
     } finally {
       busy = false;

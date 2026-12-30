@@ -328,6 +328,10 @@ describe('choosing folders', () => {
     show();
     await person.click(await box('Work'));
     await person.click(screen.getByRole('button', { name: 'Save' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('This could not be loaded. Try again');
+    expect((await screen.findByRole('alert')).textContent).toBe('Somebody else has just changed the folders. How they are now could not be loaded. Try again');
+    server.on(`GET ${base}/selection`, present(policy('exclude', rule('include', '/2024'))));
+    await person.click(screen.getByRole('button', { name: 'Try again' }));
+    expect((await box('2024')).checked).toBe(true);
+    expect(screen.getByRole('alert').textContent!.trim()).toBe('Somebody else has just changed the folders. This is how they are now.');
   });
 });
