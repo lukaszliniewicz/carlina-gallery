@@ -200,6 +200,21 @@ describe('doing something with photos', () => {
     expect(photos.map(({ id }) => list.known(id)?.rating)).toEqual([4, 4, 4, photos[3].rating]);
   });
 
+  it('does not lead back if the way back fails or is only half of it', async () => {
+    for (const answer of [status(500), outcome({ changed: 0, refused_total: 1, refused: [{ id: photos[0].id, reason: 'read_only' }] })]) {
+      const back = vi.fn();
+      server.on(changes, outcome({ undo: [{ photos: [photos[0].id], change: { restore: true } }] }));
+      await act(list, { ...only(photos[0]), back }, [{ trash: true }], t.done.trash);
+      server.on(changes, answer);
+      const again = server.calls('GET /api/v1/photos/months').length;
+      message.actions.find(({ label }) => label === 'Undo')!.run();
+      await vi.waitFor(() => expect(message.text).toBe(t.done.undoProblem));
+      await vi.waitFor(() => expect(server.calls('GET /api/v1/photos/months').length).toBeGreaterThan(again));
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(back).not.toHaveBeenCalled();
+    }
+  });
+
   it('has not worked if the server refuses all of it', async () => {
     server.on(changes, outcome({ changed: 0, refused_total: 1, refused: [{ id: photos[0].id, reason: 'read_only' }] }));
     expect(await act(list, only(photos[0]), [{ trash: true }], t.done.trash)).toBe(false);

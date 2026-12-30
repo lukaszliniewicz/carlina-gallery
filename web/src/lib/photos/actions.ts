@@ -61,7 +61,7 @@ export async function act(
   let told = false;
   const refused = new Map<string, Refusal>();
   let refusals = 0;
-  const back = () => (undo.length ? [{ label: t.common.undo, run: () => void goBack(undo, [...months]).then(target.back) }] : []);
+  const back = () => (undo.length ? [{ label: t.common.undo, run: () => void goBack(undo, [...months]).then((complete) => complete && target.back?.()) }] : []);
   try {
     for (const change of changes) {
       const outcome: Outcome = await send({ ...which, change }, (done, all) => {
@@ -100,25 +100,27 @@ export async function act(
 /** One thing that leads back. An entry of the log is undone as a whole. */
 type Back = Step | { entry: string; photos: number };
 
-async function goBack(steps: Back[], months: string[]) {
+/** Returns whether everything is as it was. */
+async function goBack(steps: Back[], months: string[]): Promise<boolean> {
   // There can be a step for each photo, for example if all had other dates.
   const sizes = steps.map((step) => ('entry' in step ? step.photos : 'photos' in step ? step.photos.length : step.expected));
   const all = sizes.reduce((sum, size) => sum + size, 0);
   const started = Date.now();
   let before = 0;
+  let complete = true;
   try {
-    let complete = true;
     for (const [index, step] of steps.entries()) {
       const outcome = 'entry' in step ? await takeBack(step.entry) : await send(step, (done) => working(before + done, all));
       complete = !outcome.refused_total && complete;
       before += sizes[index];
       if (Date.now() - started > 700) working(before, all);
     }
-    message.say(complete ? t.done.undone : t.done.undoProblem);
   } catch {
-    message.say(t.done.undoProblem);
+    complete = false;
   }
+  message.say(complete ? t.done.undone : t.done.undoProblem);
   await refreshLists(months);
+  return complete;
 }
 
 /** A download that fails must not take the place of the page. */
