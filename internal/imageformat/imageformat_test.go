@@ -18,6 +18,7 @@ func TestRawDescriptorsAndCaseInsensitiveSuffixes(t *testing.T) {
 		{name: "Camera.RAF", want: FormatRAF, mime: "image/x-carlina-raf"},
 		{name: "Camera.OrF", want: FormatORF, mime: "image/x-carlina-orf"},
 		{name: "Camera.rW2", want: FormatRW2, mime: "image/x-carlina-rw2"},
+		{name: "Camera.raw", want: FormatRAW, mime: "image/x-carlina-raw"},
 	} {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
