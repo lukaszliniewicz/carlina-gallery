@@ -221,6 +221,16 @@ describe('accounts', () => {
     expect((await entry('Bea')).getByLabelText<HTMLSelectElement>('Access to My photos').value).toBe('viewer');
   });
 
+  it('does not call old access the present one', async () => {
+    const own = `/api/v1/admin/libraries/${library.library_id}/members/${bea.id}`;
+    const { server, user } = show({ [`PUT ${own}`]: () => status(409, { error: { code: 'access_changed', message: 'x' } }) });
+    const role = (await entry('Bea')).getByLabelText('Access to My photos');
+    server.on('GET /api/v1/admin/libraries', status(503));
+    await user.selectOptions(role, 'manager');
+    expect(await screen.findByText(/Somebody else has just changed this access\. Load the page again/)).toBeTruthy();
+    expect(screen.queryByText(/This is how it is now/)).toBeNull();
+  });
+
   it('sets a new password for somebody who has forgotten theirs', async () => {
     const address = `POST /api/v1/admin/users/${bea.id}/password`;
     const { server, user } = show({ [address]: status(204) });

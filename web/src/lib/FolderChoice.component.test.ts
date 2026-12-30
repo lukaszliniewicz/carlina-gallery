@@ -315,4 +315,19 @@ describe('choosing folders', () => {
     expect((await box('2024')).checked).toBe(true);
     expect((await box('Work')).checked).toBe(false);
   });
+
+  it('does not call an old choice the present one', async () => {
+    const server = serve({
+      [`GET ${base}/selection`]: present(policy('exclude')),
+      [`POST ${base}/selection`]: () => {
+        server.on(`GET ${base}/selection`, status(503));
+        return status(409, { error: { code: 'source_conflict', message: 'x' } });
+      }
+    });
+    const person = userEvent.setup();
+    show();
+    await person.click(await box('Work'));
+    await person.click(screen.getByRole('button', { name: 'Save' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('This could not be loaded. Try again');
+  });
 });

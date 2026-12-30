@@ -18,23 +18,28 @@
 
   onMount(load);
 
+  /** Says whether it worked, or whether somebody has asked again since. */
   async function load() {
     const turn = ++latest;
     try {
       const [{ users }, directory] = await Promise.all([listUsers(), listLibraryDirectory()]);
-      if (turn !== latest) return;
+      if (turn !== latest) return true;
       libraries = directory.libraries;
       // Accounts that are switched off come last.
       people = users.toSorted((a, b) => Number(a.state !== 'active') - Number(b.state !== 'active') || a.display_name.localeCompare(b.display_name));
       problem = '';
+      return true;
     } catch {
-      if (turn === latest) problem = t.common.loadProblem;
+      if (turn !== latest) return true;
+      problem = t.common.loadProblem;
+      return false;
     }
   }
 
   /** The change can be about the person who makes it. */
   async function changed() {
-    await Promise.all([load(), session.refresh()]);
+    const [seen] = await Promise.all([load(), session.refresh()]);
+    return seen;
   }
 
   async function added(text: string) {

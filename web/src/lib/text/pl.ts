@@ -515,6 +515,7 @@ export const pl: Text = {
     lastOwner: 'Biblioteka potrzebuje co najmniej jednego właściciela. Wybierz najpierw innego.',
     accessProblem: 'Nie udało się zmienić dostępu. Spróbuj ponownie.',
     accessChanged: 'Ktoś inny właśnie zmienił ten dostęp. Tak wygląda teraz.',
+    accessChangedUnseen: 'Ktoś inny właśnie zmienił ten dostęp. Wczytaj stronę ponownie, aby zobaczyć, jak wygląda teraz.',
     usernameTaken: 'Ta nazwa użytkownika jest zajęta.',
     addProblem: 'Nie udało się utworzyć konta. Spróbuj ponownie.',
     adding: 'Tworzenie…',
