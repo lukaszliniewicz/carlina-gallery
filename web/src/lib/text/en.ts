@@ -247,7 +247,8 @@ export const en = {
     map: 'Map',
     importing: 'Importing',
     previews: 'Previews',
-    faces: 'Faces'
+    faces: 'Faces',
+    webhook: 'Webhook'
   },
 
   /** What a person may do in a library, from most to least. */

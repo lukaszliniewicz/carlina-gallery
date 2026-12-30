@@ -65,6 +65,16 @@ describe('folders with photos', () => {
     expect(server.calls(`PUT ${consents}/far`)[0].body).toEqual({ uploaded: false, source_ids: [mine.id] });
   });
 
+  it('says how soon it notices what others change', async () => {
+    const after = (n: number, seconds: number) => ({ ...source, id: uuid(n), root_path: `/${n}`, status: { ...source.status, changes_after_seconds: seconds } });
+    fakeServer({ 'GET /api/v1/sources': { sources: [after(400, 0), after(401, 10), after(402, 900)] } });
+    show();
+    const card = async (n: number) => (await screen.findByRole('listitem', { name: String(n) })).textContent;
+    expect(await card(400)).toContain('Changes appear within seconds.');
+    expect(await card(401)).toContain('The gallery looks for changes every 10 seconds.');
+    expect(await card(402)).toContain('every 15 minutes.');
+  });
+
   it('says what is there, what is on the way and what is left out', async () => {
     fakeServer({
       'GET /api/v1/sources': {
@@ -326,7 +336,7 @@ describe('what the gallery may do in a folder', () => {
     const question = within(await screen.findByRole('dialog', { name: 'Let the gallery change files in “Holidays”?' }));
     expect(question.getByText(/hidden folder in it, named “.carlina-trash”/)).toBeTruthy();
     expect(question.getByText(/^This folder is also shown in Family and Work\./)).toBeTruthy();
-    expect(question.getByText(/^Then Nextcloud only sees changes after it has scanned the folder\./)).toBeTruthy();
+    expect(question.getByText(/^Then Nextcloud only sees changes after it has scanned the folder, or if you say/)).toBeTruthy();
     expect(change.checked).toBe(false);
     expect(server.calls(`PATCH /api/v1/sources/${source.id}`)).toHaveLength(0);
 
@@ -341,6 +351,49 @@ describe('what the gallery may do in a folder', () => {
     await user.click(look);
     expect(await card.findByText(/^The gallery only looks now\./)).toBeTruthy();
     await waitFor(() => expect(look.checked).toBe(true));
+  });
+
+  it('tells Nextcloud of changes once somebody has shown it the folder there', async () => {
+    const mine = { ...source, may_change: true };
+    const put = `PUT /api/v1/sources/${source.id}/nextcloud-folder`;
+    const server = fakeServer({
+      'GET /api/v1/sources': { sources: [mine] },
+      'GET /api/v1/sources/local-roots': { roots: [] },
+      'GET /api/v1/connectors': { connectors: [account] },
+      [`POST /api/v1/connectors/nextcloud/${account.id}/directories`]: ({ body }: { body: { path: string } }) =>
+        ({ path: body.path, directories: body.path === '/' ? [{ name: 'Photos', path: '/Photos' }] : [] }),
+      [put]: status(409, { error: { code: 'not_the_same', message: '' } })
+    });
+    const user = userEvent.setup();
+    show('admin', true);
+    const card = within(await screen.findByRole('listitem', { name: 'Holidays' }));
+    await user.click(card.getByText('What the gallery may do here'));
+    await user.click(await card.findByRole('button', { name: 'Choose it in Nextcloud' }));
+    const question = within(await screen.findByRole('dialog', { name: 'Which folder in Nextcloud is “Holidays”?' }));
+    await user.click(await question.findByRole('button', { name: /Photos/ }));
+    await user.click(await question.findByRole('button', { name: 'Take “Photos”' }));
+    expect((await question.findByRole('alert')).textContent).toContain('This is another folder.');
+
+    const told = { ...mine, nextcloud_folder: { connector_account_id: account.id, account: 'Ada', path: '/Photos' } };
+    server.on(put, told);
+    server.on('GET /api/v1/sources', { sources: [told] });
+    await user.click(question.getByRole('button', { name: 'Take “Photos”' }));
+    expect(await card.findByText('Nextcloud, Ada, Photos')).toBeTruthy();
+    expect(card.getByText('Nextcloud hears of the next change.')).toBeTruthy();
+    expect(server.calls(put).at(-1)?.body).toEqual({ connector_account_id: account.id, path: '/Photos' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    server.on(`DELETE /api/v1/sources/${source.id}/nextcloud-folder`, status(204));
+    server.on('GET /api/v1/sources', { sources: [mine] });
+    await user.click(card.getByRole('button', { name: 'Stop telling Nextcloud' }));
+    expect(await card.findByRole('button', { name: 'Choose it in Nextcloud' })).toBeTruthy();
+  });
+
+  it('says why Nextcloud has not heard of a change', async () => {
+    const nextcloud_folder = { connector_account_id: uuid(301), account: 'Ben', path: '/', problem: 'old_names_stay' };
+    const { card } = await open(fakeServer({ 'GET /api/v1/sources': { sources: [{ ...source, may_change: true, nextcloud_folder }] }, 'GET /api/v1/sources/local-roots': { roots: [] } }));
+    expect(card.getByText('Nextcloud, Ben, All files')).toBeTruthy();
+    expect(card.getByText(/still shows files that are gone/)).toBeTruthy();
   });
 
   it('stays as it is if the folder does not allow it, and says why', async () => {

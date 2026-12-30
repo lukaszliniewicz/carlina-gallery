@@ -43,6 +43,7 @@ type Dependencies struct {
 	Onboarding         identity.OnboardingService
 	Nextcloud          nextcloud.Service
 	NextcloudSettings  NextcloudSettings
+	ChangeHook         ChangeHook
 	ImportSettings     ImportSettings
 	PreviewSettings    PreviewSettings
 	PreviewSamples     PreviewSamples
@@ -126,9 +127,11 @@ func register(dependencies Dependencies) *routes {
 	registerOnboardingRoutes(mux, dependencies)
 	registerNextcloudRoutes(mux, dependencies)
 	registerNextcloudSettingsRoutes(mux, dependencies)
+	registerChangeHookRoutes(mux, dependencies)
 	registerImportSettingsRoutes(mux, dependencies)
 	registerComputerRoute(mux, dependencies)
 	registerSourceRoutes(mux, dependencies)
+	registerNextcloudFolderRoutes(mux, dependencies)
 	registerFolderRoutes(mux, dependencies)
 	registerSourceProcessingSelectionRoutes(mux, dependencies)
 	registerSourceSelectionActivationRoutes(mux, dependencies)

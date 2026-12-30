@@ -41,6 +41,10 @@ export const polishSettingsTexts: typeof settingsTexts = {
     lookingLeft: (folders) => `Szukanie nowych zdjęć, do sprawdzenia: ${many('folder', 'foldery', 'folderów')(folders)}`,
     looked: ({ day, time }) => `Ostatnio sprawdzono ${day ?? 'dzisiaj'} o ${time}`,
     looksSoon: 'Galeria zaraz przejrzy ten folder',
+    notices: (seconds) =>
+      seconds === 0
+        ? 'Zmiany pojawiają się w ciągu kilku sekund'
+        : `Galeria szuka zmian co ${seconds < 120 ? many('sekundę', 'sekundy', 'sekund')(seconds) : many('minutę', 'minuty', 'minut')(Math.round(seconds / 60))}`,
     unavailableSince: ({ day, time }) => `Niedostępny od ${day ?? 'dzisiaj'}, od ${time}`,
     photosStay: 'Zdjęcia, które już są w galerii, pozostają widoczne.',
     paused: 'Nowe zdjęcia nie przychodzą',
@@ -119,7 +123,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
     ],
     nextcloud: 'Czy ten folder należy do Nextcloud?',
     nextcloudHelp:
-      'Wtedy Nextcloud zauważa zmiany dopiero po przeskanowaniu folderu. Przeniesione zdjęcie jest dla niego nowym plikiem, bez udostępnień i ulubionych, a tego, co usuniesz tutaj, nie ma w koszu Nextcloud. Jeśli zamiast tego połączysz swoje konto Nextcloud i tam dodasz ten folder, nic takiego się nie dzieje.',
+      'Wtedy Nextcloud zauważa zmiany dopiero po przeskanowaniu folderu albo gdy potem wskażesz tutaj, który to folder w Nextcloud. Przeniesione zdjęcie jest dla niego nowym plikiem, bez udostępnień i ulubionych, a tego, co usuniesz tutaj, nie ma w koszu Nextcloud. Jeśli zamiast tego połączysz swoje konto Nextcloud i tam dodasz ten folder, nic takiego się nie dzieje.',
     inNextcloud:
       'Robi to, o co ją poprosisz, o ile Nextcloud Ci na to pozwala: tworzy foldery oraz zmienia nazwy zdjęć i folderów, przenosi je lub usuwa. Nikt inny nie może stąd zmieniać tych plików. Udostępnienia i ulubione pozostają, a to, co usuniesz, trafia do kosza w Nextcloud.',
     allow: 'Pozwól zmieniać pliki',
@@ -134,6 +138,66 @@ export const polishSettingsTexts: typeof settingsTexts = {
       folder_disk_full: 'Dysk z tym folderem jest pełny.',
       folder_drive_unsuitable: 'Na tym dysku galeria nie może przenieść pliku bez ryzyka, że zastąpi inny. Dlatego tylko ogląda.',
       folder_changed: 'Coś w folderze właśnie się zmieniło. Spróbuj ponownie.'
+    }
+  },
+
+  tellNextcloud: {
+    title: 'Czy ten folder widać też w Nextcloud?',
+    help: 'Wskaż go tam. Po każdej zmianie galeria prosi Nextcloud, żeby do niego zajrzał, więc zmiana wkrótce pojawia się także tam i w jego aplikacjach. Przeniesione zdjęcie nadal jest dla Nextcloud nowym plikiem, bez udostępnień i ulubionych.',
+    connectFirst: 'Aby go wskazać, najpierw połącz swoje konto Nextcloud.',
+    choose: 'Wskaż w Nextcloud',
+    another: 'Wybierz inny folder',
+    stop: 'Nie informuj już Nextcloud',
+    question: (folder) => `Który folder w Nextcloud to „${folder}”?`,
+    compares: 'Galeria porównuje kilka zdjęć, więc nie da się pomylić folderu.',
+    account: 'Konto',
+    take: (folder) => `Wybierz „${folder}”`,
+    comparing: 'Porównywanie…',
+    waits: 'Nextcloud dowie się o następnej zmianie.',
+    worked: ({ day, time }) => `Nextcloud ostatnio dowiedział się o zmianie ${day ?? 'dzisiaj'} o ${time}.`,
+    problem: 'Nie udało się tego zapisać. Spróbuj ponownie.',
+    other: 'Nie udało się poinformować Nextcloud o ostatniej zmianie.',
+    problems: {
+      not_the_same: 'To inny folder. Są w nim inne zdjęcia.',
+      nothing_to_compare: 'Galeria nie zna jeszcze żadnego zdjęcia z tego folderu, więc nie ma czego porównać. Spróbuj ponownie, gdy pojawią się pierwsze.',
+      may_not_change: 'Galeria tylko ogląda ten folder, więc nie ma o czym informować.',
+      unreachable: 'Nextcloud teraz nie odpowiada.',
+      password_refused: 'Nextcloud nie przyjmuje już tego połączenia. Połącz konto ponownie na stronie Moje konto.',
+      off: 'Nextcloud jest wyłączony w ustawieniach.',
+      folder_missing: 'W Nextcloud nie ma już tego folderu.',
+      not_permitted: 'To konto nie może otworzyć tego folderu w Nextcloud.',
+      old_names_stay:
+        'Nextcloud widzi to, co nowe, ale nadal pokazuje pliki, których już nie ma. Jeśli folder jest tam magazynem zewnętrznym, ustaw w jego opcjach sprawdzanie zmian przy każdym bezpośrednim dostępie. W folderze danych samego Nextcloud pomaga tylko skanowanie.'
+    }
+  },
+
+  webhook: {
+    help: 'Gdy galeria zmieni pliki w folderach na tym serwerze, może wysłać ich nazwy pod wybrany adres. Inne programy, na przykład kopia zapasowa albo serwer multimediów, od razu o tym wiedzą. Instrukcja instalacji pokazuje, jak wygląda taka wiadomość.',
+    address: 'Adres',
+    addressHelp: 'Zaczyna się od https:// albo od http://, jeśli jest na tym komputerze lub w Twojej własnej sieci.',
+    secret: 'Sekret',
+    secretHelp: 'Galeria podpisuje nim każdą wiadomość, żeby drugi program mógł poznać, że jest prawdziwa. Wpisz tam ten sam. Zobaczysz go tylko, dopóki nie opuścisz tej strony.',
+    keeps: 'Zostaw puste, aby zachować obecny.',
+    make: 'Wymyśl sekret',
+    trying: 'Sprawdzanie…',
+    stop: 'Przestań wysyłać',
+    works: 'Działa. Adres odpowiedział.',
+    stopped: 'Galeria niczego już nie wysyła.',
+    worked: ({ day, time }) => `Adres ostatnio odpowiedział ${day ?? 'dzisiaj'} o ${time}.`,
+    again: 'Adres jest zapisany, a galeria spróbuje ponownie przy następnej zmianie.',
+    loadProblem: 'Nie udało się wczytać tego ustawienia. Odśwież stronę, aby spróbować ponownie.',
+    problem: 'Nie udało się zapisać tego ustawienia. Spróbuj ponownie.',
+    other: 'Ostatnia wiadomość nie dotarła.',
+    refused: {
+      invalid_address: 'Tego adresu nie można użyć. Wpisz go w całości, zaczynając od https://',
+      invalid_secret: 'Sekret musi mieć od 16 do 256 znaków. Przy nowym adresie trzeba go też wpisać ponownie.'
+    },
+    problems: {
+      unreachable: 'Pod tym adresem nic nie odpowiada.',
+      certificate: 'Adres nie ma ważnego certyfikatu.',
+      not_encrypted: 'Ten adres jest poza Twoją siecią, więc potrzebuje https://. Inaczej inni po drodze mogliby odczytać nazwy Twoich plików.',
+      redirected: 'Adres odsyła galerię pod inny. Wpisz tamten.',
+      refused: 'Adres odpowiada błędem. Może jest tam wpisany inny sekret.'
     }
   },
 
@@ -427,7 +491,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
       provider_model_not_found: 'Dostawca nie ma modelu o tej nazwie.',
       provider_no_images: 'Ten model odpowiada, ale nie widzi obrazów.',
       provider_unusable_answers: 'Ten model odpowiada, ale w sposób, którego galeria nie może użyć. Lepszy może być większy model albo taki, który nie myśli przed odpowiedzią.',
-      provider_model_changed: 'Pod tą nazwą odpowiada teraz inny model. Jeśli model został wpisany przez Ciebie, zapisz dostawcę ponownie, aby go używać. W przeciwnym razie przywróć poprzedni model.',
+      provider_model_changed: 'Pod tą nazwą odpowiada teraz inny model. Jeśli model został wpisany przez Ciebie, zapisz dostawcę ponownie, aby go używać. W przeciwnym razie przywróć poprzedni model albo połącz inny.',
       provider_changed: 'Ktoś inny właśnie zmienił tego dostawcę. Załaduj stronę ponownie, aby zobaczyć obecny stan.',
       provider_not_found: 'Ten dostawca nie jest już podłączony. Załaduj stronę ponownie.',
       provider_failed: 'Dostawca odpowiedział błędem. Spróbuj później.',

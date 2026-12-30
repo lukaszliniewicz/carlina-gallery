@@ -236,7 +236,8 @@ export const pl: Text = {
     map: 'Mapa',
     importing: 'Import',
     previews: 'Podglądy',
-    faces: 'Twarze'
+    faces: 'Twarze',
+    webhook: 'Webhook'
   },
 
   roles: {

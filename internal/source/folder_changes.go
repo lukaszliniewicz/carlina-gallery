@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/announce"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
@@ -379,7 +380,7 @@ func (coordinator *Coordinator) storeFolder(ctx context.Context, tx pgx.Tx, abov
 	if err := folders.writeFolders(ctx, tx, scanFolder{ID: above.ID}, []found{{ExternalID: made.ExternalID, Path: made.Path}}, ids); err != nil {
 		return "", fmt.Errorf("record a folder: %w", err)
 	}
-	return ids[made.ExternalID], nil
+	return ids[made.ExternalID], announce.Write(ctx, tx, above.SourceID, announce.Change{To: made.Path, IsFolder: true})
 }
 
 // ChangeFolder gives a folder another name, or puts it into another folder, or both.
@@ -837,6 +838,9 @@ func (coordinator *Coordinator) removeMadeFolder(ctx context.Context, session id
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM carlina.source_folders WHERE folder_id = $1::uuid AND path = $2`, folder.ID, folder.Path); err != nil {
 			return fmt.Errorf("forget a folder: %w", err)
+		}
+		if err := announce.Write(ctx, tx, folder.SourceID, announce.Change{From: folder.Path, IsFolder: true}); err != nil {
+			return err
 		}
 		return coordinator.auditFolder(ctx, tx, session, folder.SourceID, "folder.removed", folder.ID, requestID)
 	})

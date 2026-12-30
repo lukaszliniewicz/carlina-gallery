@@ -16,6 +16,7 @@ type Forgotten struct {
 	AppPasswords     int64 `json:"app_passwords"`
 	LoginFlows       int64 `json:"login_flows"`
 	PasswordCleanups int64 `json:"password_cleanups"`
+	Webhooks         int64 `json:"webhooks"`
 }
 
 // Forget clears everything that only the lost key could open, and the check
@@ -61,6 +62,9 @@ func Forget(ctx context.Context, pool *pgxpool.Pool, check func(context.Context,
 			WHERE state <> 'revoked'`},
 		{&forgotten.PasswordCleanups, `
 			DELETE FROM carlina.nextcloud_credential_cleanups WHERE state = 'pending'`},
+		// Nobody can sign for the address any more.
+		{&forgotten.Webhooks, `DELETE FROM carlina.change_listeners WHERE secret_ciphertext IS NOT NULL`},
+		{nil, `UPDATE carlina.settings SET value = '{"address": ""}', version = version + 1 WHERE topic = 'change_hook'`},
 	} {
 		result, err := transaction.Exec(ctx, step.query)
 		if err != nil {

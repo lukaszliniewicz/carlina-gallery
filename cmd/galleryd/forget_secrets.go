@@ -34,6 +34,7 @@ func runForgetSecrets(args []string, stdout io.Writer, stderr io.Writer) error {
   - the app passwords of connected Nextcloud accounts, which then have to be connected again
   - Nextcloud connections that somebody is just setting up
   - the list of old app passwords that the gallery still wanted to delete in Nextcloud
+  - the webhook with its secret
 Photos, albums, tags, folders and accounts stay.
 
 Nothing has been changed. Stop the gallery, then run "galleryd forget-secrets --yes".
@@ -67,10 +68,11 @@ Removed app passwords: %d
 Nextcloud accounts to connect again: %d
 Cancelled Nextcloud connections: %d
 Old app passwords that the gallery will not delete in Nextcloud any more: %d
+Removed webhooks: %d
 
 Start the gallery again. It uses the key file that is there, or creates a new one.
 The removed app passwords stay valid in Nextcloud until you delete them there.
-`, forgotten.APIKeys, forgotten.AppPasswords, forgotten.Accounts, forgotten.LoginFlows, forgotten.PasswordCleanups)
+`, forgotten.APIKeys, forgotten.AppPasswords, forgotten.Accounts, forgotten.LoginFlows, forgotten.PasswordCleanups, forgotten.Webhooks)
 	return err
 }
 

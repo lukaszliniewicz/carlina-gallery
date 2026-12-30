@@ -24,7 +24,8 @@ export function settingsPages(auth: AuthenticatedSession, config: PublicConfig):
           page('map', t.settings.map),
           page('importing', t.settings.importing),
           page('previews', t.settings.previews),
-          page('faces', t.settings.faces)
+          page('faces', t.settings.faces),
+          page('webhook', t.settings.webhook)
         ]
       : [])
   ];

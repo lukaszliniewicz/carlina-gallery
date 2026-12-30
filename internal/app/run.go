@@ -14,6 +14,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/announce"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/api"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/buildinfo"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
@@ -107,6 +108,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var nextcloudService nextcloud.Service
 	var nextcloudCoordinator *nextcloud.Coordinator
 	var sourceService source.Service
+	var changeHook api.ChangeHook
 	var galleryService catalog.GalleryService
 	var repairPhotoList func(context.Context) (int, error)
 	var uploads *upload.Repository
@@ -152,6 +154,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		if credentialErr != nil {
 			return credentialErr
 		}
+		changeHook = announce.NewHook(pool, credentialCipher, localRoots.Name)
 		jobRepository, jobsErr := jobs.New(pool, jobs.Options{})
 		if jobsErr != nil {
 			return fmt.Errorf("prepare job repository: %w", jobsErr)
@@ -360,7 +363,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		Handler: api.New(api.Dependencies{
 			Config: cfg, Version: build.Version, Readiness: checker, Settings: settingRecords, MapSettings: mapSettings,
 			Identity: identityService, FirstAdministrator: firstAdministratorService, Admin: administrationService, Onboarding: onboardingService, TimeZones: timeZoneService, Photos: photoLists,
-			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ImportSettings: importSettings, PreviewSettings: previewSettings, PreviewSamples: previewSamples, FaceSettings: faceSettings, Logger: logger,
+			Nextcloud: nextcloudService, NextcloudSettings: nextcloudSettings, ChangeHook: changeHook, ImportSettings: importSettings, PreviewSettings: previewSettings, PreviewSamples: previewSamples, FaceSettings: faceSettings, Logger: logger,
 			Sources:       sourceService,
 			Gallery:       galleryService,
 			LibrarySearch: librarySearch,

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/announce"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
@@ -182,6 +183,9 @@ func (coordinator *Coordinator) RecordFolderUpload(ctx context.Context, session 
 				return ErrConflict
 			}
 			if result.SourceObjectID, err = rules.storeUpload(ctx, tx, file); err != nil {
+				return err
+			}
+			if err := announce.Write(ctx, tx, target.SourceBindingID, announce.Change{To: file.Path}); err != nil {
 				return err
 			}
 			if result.Materialization, err = coordinator.repository.requestImport(ctx, tx, result.SourceObjectID, priorityWaited); err != nil {

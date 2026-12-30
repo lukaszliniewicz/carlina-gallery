@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/announce"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 )
@@ -180,6 +181,9 @@ func (p *Processor) deleteFile(ctx context.Context, tx pgx.Tx, intent purgeInten
 		}
 	}
 	if err := p.complete(ctx, tx, intent); err != nil {
+		return err
+	}
+	if err := announce.Write(ctx, tx, file.source, announce.Change{From: file.path}); err != nil {
 		return err
 	}
 	// Somebody can have taken the file out of the trash by hand. If a scan finds it

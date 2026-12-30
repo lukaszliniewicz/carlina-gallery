@@ -383,3 +383,49 @@ func TestNamesThatStayOut(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectionLeavesOutFolders(t *testing.T) {
+	t.Parallel()
+	rule := func(action SelectionAction, matcher SelectionMatcher, pattern string) SelectionRule {
+		return SelectionRule{Action: action, Matcher: matcher, Pattern: pattern}
+	}
+	for name, test := range map[string]struct {
+		only  bool // what is chosen, and nothing else
+		rules []SelectionRule
+		out   []string
+		in    []string
+	}{
+		"everything": {in: []string{"/", "/a"}},
+		"nothing":    {only: true, out: []string{"/", "/a"}},
+		"without a folder": {rules: []SelectionRule{rule(SelectionExclude, SelectionMatchPrefix, "/a")},
+			out: []string{"/a", "/a/b"}, in: []string{"/", "/ab"}},
+		"only a folder": {only: true, rules: []SelectionRule{rule(SelectionInclude, SelectionMatchPrefix, "/a/b")},
+			out: []string{"/b", "/a/c"}, in: []string{"/", "/a", "/a/b", "/a/b/c"}},
+		"a folder in one that is left out": {rules: []SelectionRule{rule(SelectionExclude, SelectionMatchPrefix, "/a"), rule(SelectionInclude, SelectionMatchPrefix, "/a/b")},
+			out: []string{"/a/c"}, in: []string{"/a", "/a/b", "/a/b/c"}},
+		"left out again": {rules: []SelectionRule{rule(SelectionInclude, SelectionMatchPrefix, "/a/b"), rule(SelectionExclude, SelectionMatchPrefix, "/a")},
+			out: []string{"/a", "/a/b"}},
+		"some names": {only: true, rules: []SelectionRule{rule(SelectionInclude, SelectionMatchGlob, "/**/*.jpg")}, in: []string{"/", "/a"}},
+		"without some names": {rules: []SelectionRule{rule(SelectionExclude, SelectionMatchGlob, "/a/*"), rule(SelectionExclude, SelectionMatchExact, "/a")},
+			in: []string{"/a"}},
+	} {
+		definition := SelectionDefinition{Name: name, DefaultAction: SelectionInclude, CaseMode: SelectionCaseFolded, Rules: test.rules}
+		if test.only {
+			definition.DefaultAction = SelectionExclude
+		}
+		selection, err := CompileSelection(definition)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, folder := range test.out {
+			if !selection.leavesOut(folder) || !selection.leavesOut(strings.ToUpper(folder)) {
+				t.Errorf("%s: %s is not left out", name, folder)
+			}
+		}
+		for _, folder := range test.in {
+			if selection.leavesOut(folder) {
+				t.Errorf("%s: %s is left out", name, folder)
+			}
+		}
+	}
+}

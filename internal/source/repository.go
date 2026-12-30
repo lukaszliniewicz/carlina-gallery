@@ -94,11 +94,46 @@ func (repository *Repository) listBindings(ctx context.Context, session identity
 		if err := addOtherLibraries(ctx, transaction, session.User.ID, bindings); err != nil {
 			return nil, err
 		}
+		if err := addNextcloudFolders(ctx, transaction, session.User.ID, bindings); err != nil {
+			return nil, err
+		}
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit source binding listing: %w", err)
 	}
 	return bindings, nil
+}
+
+// addNextcloudFolders says which Nextcloud folder shows the same files as a folder
+// of the server. Only somebody who decides about MayChange sees it.
+func addNextcloudFolders(ctx context.Context, transaction pgx.Tx, userID string, bindings []Binding) error {
+	rows, _ := transaction.Query(ctx, `
+		SELECT listener.source_binding_id::text, account.connector_account_id::text,
+			COALESCE(NULLIF(account.display_name, ''), account.login_name), listener.nextcloud_path,
+			listener.worked_at, COALESCE(listener.problem, '')
+		FROM carlina.change_listeners AS listener
+		JOIN carlina.source_bindings AS source ON source.source_binding_id = listener.source_binding_id
+		JOIN carlina.connector_accounts AS account ON account.connector_account_id = listener.connector_account_id
+		JOIN carlina.library_memberships AS member ON member.library_id = source.library_id AND member.user_id = $1::uuid
+		JOIN carlina.users AS person ON person.user_id = member.user_id
+		WHERE listener.source_binding_id IS NOT NULL AND source.kind = 'local_readonly'
+		  AND source.state = 'active' AND source.may_change
+		  AND member.state = 'active' AND member.role IN ($2, $3) AND person.system_role = $4
+		ORDER BY listener.source_binding_id`, userID, identity.MembershipRoleOwner, identity.MembershipRoleManager,
+		identity.SystemRoleAdmin)
+	var sourceID string
+	var folder NextcloudFolder
+	if _, err := pgx.ForEachRow(rows, []any{&sourceID, &folder.ConnectorAccountID, &folder.Account, &folder.Path,
+		&folder.WorkedAt, &folder.Problem}, func() error {
+		if index := slices.IndexFunc(bindings, func(binding Binding) bool { return binding.ID == sourceID }); index >= 0 {
+			copy := folder
+			bindings[index].NextcloudFolder = &copy
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("look for Nextcloud folders of sources: %w", err)
+	}
+	return nil
 }
 
 // addOtherLibraries says which other libraries have the folder of a source, a part of it
@@ -315,6 +350,12 @@ func (repository *Repository) revokeBinding(ctx context.Context, session identit
 		SET state = 'revoked', may_change = FALSE, authority_revision = authority_revision + 1, updated_at = $2
 		WHERE source_binding_id = $1::uuid`, bindingID, now); err != nil {
 		return fmt.Errorf("revoke local source binding: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `DELETE FROM carlina.change_listeners WHERE source_binding_id = $1::uuid`, bindingID); err != nil {
+		return fmt.Errorf("tell Nextcloud nothing more: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `DELETE FROM carlina.unheard_changes WHERE source_binding_id = $1::uuid`, bindingID); err != nil {
+		return fmt.Errorf("forget what was waiting for others: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `
 		UPDATE carlina.source_objects SET state = 'missing', missing_at = $2, updated_at = $2
@@ -1587,7 +1628,7 @@ const bindingSelect = `
 		COALESCE(connector.display_name, ''), COALESCE(connector.login_name, ''),
 		binding.library_id::text, library.library_key, library.name,
 		COALESCE(binding.local_root_path, binding.root_reference), binding.root_reference, binding.state, binding.authority_revision,
-		binding.created_at, binding.updated_at, binding.folders_left, binding.scan_finished_at,
+		binding.created_at, binding.updated_at, binding.folders_left, binding.scan_finished_at, binding.changes_after_seconds,
 		binding.unavailable_since, COALESCE(binding.unavailable_reason, ''),
 		binding.photos, binding.waiting, binding.failed, binding.skipped, binding.created_by::text, binding.may_change,
 		EXISTS (SELECT FROM carlina.users AS creator WHERE creator.user_id = binding.created_by AND creator.state = 'disabled')
@@ -1627,7 +1668,7 @@ func scanBinding(row rowScanner) (Binding, error) {
 		&binding.ConnectorDisplayName, &binding.ConnectorLoginName,
 		&binding.LibraryID, &binding.LibraryKey, &binding.LibraryName,
 		&binding.RootPath, &binding.RootReference, &binding.State, &binding.AuthorityRevision,
-		&binding.CreatedAt, &binding.UpdatedAt, &foldersLeft, &binding.Status.CheckedAt,
+		&binding.CreatedAt, &binding.UpdatedAt, &foldersLeft, &binding.Status.CheckedAt, &binding.Status.ChangesAfterSeconds,
 		&unavailableSince, &unavailableReason,
 		&binding.Status.Photos, &binding.Status.Waiting, &binding.Status.Failed, &binding.Status.Skipped, &binding.createdBy, &binding.MayChange, &binding.Status.Paused); err != nil {
 		return Binding{}, err

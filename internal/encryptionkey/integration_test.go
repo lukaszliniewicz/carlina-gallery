@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/announce"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/credentialpurpose"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
@@ -125,6 +126,9 @@ func TestLoadDoesNotAdoptAKeyForValuesThatExist(t *testing.T) {
 				RETURNING connector_account_id)
 			INSERT INTO carlina.connector_credentials (connector_account_id, secret_kind, nonce, ciphertext)
 			SELECT connector_account_id, 'app_password', repeat('n', 12)::bytea, repeat('c', 17)::bytea FROM account`,
+		"secret of the webhook": `
+			INSERT INTO carlina.change_listeners (secret_nonce, secret_ciphertext)
+			VALUES (repeat('n', 12)::bytea, repeat('c', 17)::bytea)`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := pool.Exec(ctx, insert); err != nil {
@@ -323,13 +327,18 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	hook := announce.NewHook(pool, cipher, func(rootID string) string { return rootID })
+	const nobody = "http://127.0.0.1:1/changes"
+	if _, err := hook.Save(ctx, admin, nobody, "forget-test-secret"); err != nil {
+		t.Fatal(err)
+	}
 
 	before := tableContents(t, ctx, pool)
 	forgotten, err := Forget(ctx, pool, nothingRuns)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Forgotten{APIKeys: 1, Accounts: 1, AppPasswords: 1, LoginFlows: 1, PasswordCleanups: 1}); forgotten != want {
+	if want := (Forgotten{APIKeys: 1, Accounts: 1, AppPasswords: 1, LoginFlows: 1, PasswordCleanups: 1, Webhooks: 1}); forgotten != want {
 		t.Fatalf("forgotten = %+v, want %+v", forgotten, want)
 	}
 	after := tableContents(t, ctx, pool)
@@ -340,7 +349,7 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 		}
 	}
 	slices.Sort(changed)
-	if want := []string{"ai_provider_credentials", "audit_events", "connector_accounts", "connector_credentials", "installation",
+	if want := []string{"ai_provider_credentials", "audit_events", "change_listeners", "connector_accounts", "connector_credentials", "installation",
 		"nextcloud_credential_cleanups", "nextcloud_login_flows", "settings"}; !slices.Equal(changed, want) {
 		t.Fatalf("changed tables = %v, want %v", changed, want)
 	}
@@ -354,7 +363,8 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 		SELECT (SELECT count(*) FROM carlina.ai_provider_credentials WHERE COALESCE(nonce, ciphertext) IS NOT NULL)
 			+ (SELECT count(*) FROM carlina.connector_credentials WHERE COALESCE(nonce, ciphertext) IS NOT NULL)
 			+ (SELECT count(*) FROM carlina.nextcloud_login_flows WHERE COALESCE(nonce, poll_token_ciphertext) IS NOT NULL)
-			+ (SELECT count(*) FROM carlina.nextcloud_credential_cleanups WHERE COALESCE(nonce, ciphertext) IS NOT NULL)`).
+			+ (SELECT count(*) FROM carlina.nextcloud_credential_cleanups WHERE COALESCE(nonce, ciphertext) IS NOT NULL)
+			+ (SELECT count(*) FROM carlina.change_listeners WHERE COALESCE(secret_nonce, secret_ciphertext) IS NOT NULL)`).
 		Scan(&encrypted); err != nil || encrypted != 0 {
 		t.Fatalf("%d encrypted values are left, %v", encrypted, err)
 	}
@@ -365,7 +375,7 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 		WHERE event_type = 'installation.secrets_forgotten' AND outcome = 'success'`).Scan(&auditEvents, &details); err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]int{"api_keys": 1, "accounts": 1, "app_passwords": 1, "login_flows": 1, "password_cleanups": 1}; auditEvents != 1 || !maps.Equal(details, want) {
+	if want := map[string]int{"api_keys": 1, "accounts": 1, "app_passwords": 1, "login_flows": 1, "password_cleanups": 1, "webhooks": 1}; auditEvents != 1 || !maps.Equal(details, want) {
 		t.Fatalf("%d audit events with %v, want one with %v", auditEvents, details, want)
 	}
 	if accounts, err := g.repository.ListConnectorAccounts(ctx, fixture.Actor.UserID); err != nil || len(accounts) != 1 ||
@@ -403,6 +413,16 @@ func TestForgetLeavesOnlyWhatTheLostKeyCannotOpen(t *testing.T) {
 	if err != nil || !renewed.HasCredential || renewed.Models[0].State != aisettings.StateReady ||
 		renewed.Models[0].SpaceID != provider.Models[0].SpaceID {
 		t.Fatalf("enter the key of the AI provider again = %+v, %v", renewed, err)
+	}
+	hook = announce.NewHook(pool, cipher, func(rootID string) string { return rootID })
+	if state, err := hook.State(ctx); err != nil || state.Address != "" {
+		t.Fatalf("webhook after forgetting its secret = %+v, %v", state, err)
+	}
+	if _, err := hook.Save(ctx, admin, nobody, ""); !errors.Is(err, announce.ErrInvalidSecret) {
+		t.Fatalf("save the webhook without its secret: %v", err)
+	}
+	if state, err := hook.Save(ctx, admin, nobody, "forget-test-secret"); err != nil || state.Address != nobody || state.Problem != announce.Unreachable {
+		t.Fatalf("enter the secret of the webhook again = %+v, %v", state, err)
 	}
 }
 

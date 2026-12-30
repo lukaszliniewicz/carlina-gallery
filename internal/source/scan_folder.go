@@ -148,6 +148,9 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 	if known.moved {
 		return false, scan.passOver(ctx, folder)
 	}
+	if err := scan.watch(folder); err != nil {
+		return false, err
+	}
 	listing, err := scan.tree.List(ctx, folder.Path)
 	if err == nil && folder.ExternalID != "" && folder.ExternalID != listing.folder.ExternalID {
 		err = ErrNotFound // another folder is in its place
@@ -163,9 +166,14 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 	listed := make(map[string]bool, len(listing.files))
 	for _, file := range listing.files {
 		listed[file.ExternalID] = true
-		if known, exists := known.files[file.ExternalID]; !exists || !known.is(file) {
-			changed = append(changed, file)
+		if known, exists := known.files[file.ExternalID]; exists && known.is(file) {
+			continue
 		}
+		if scan.unfinished(file) {
+			listing.unread[file.Path] = true
+			continue
+		}
+		changed = append(changed, file)
 	}
 	if changed, err = scan.withoutTrashed(ctx, changed); err != nil {
 		return false, err

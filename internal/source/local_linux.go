@@ -26,6 +26,8 @@ type localFolder struct {
 	mount uint64
 	// inodesLast is false on disks that number their files anew at times.
 	inodesLast bool
+	// silent is true on disks where others can change something without a word.
+	silent bool
 	// identity tells this folder from an empty one that is there while its drive
 	// is not. It is empty if the disk cannot say.
 	identity string
@@ -50,7 +52,8 @@ func openLocalFolder(root, chosen string) (*localFolder, error) {
 		_ = unix.Close(fd)
 		return nil, err
 	}
-	folder := &localFolder{fd: fd, path: chosen, mount: stat.Mnt_id, inodesLast: inodesLast(fd)}
+	disk := diskKind(fd)
+	folder := &localFolder{fd: fd, path: chosen, mount: stat.Mnt_id, inodesLast: inodesLast(disk), silent: silentDisk(disk)}
 	folder.identity = localIdentity(folder.inode(stat))
 	return folder, nil
 }
@@ -153,13 +156,16 @@ func (folder *localFolder) open(filePath string) (*localFile, error) {
 	if stat.Mode&unix.S_IFMT != unix.S_IFREG {
 		return nil, ErrLocalUnsafe
 	}
-	fd, err := unix.Open("/proc/self/fd/"+strconv.Itoa(found), unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(openedPath(found), unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, localUnixError(err)
 	}
 	return &localFile{file: os.NewFile(uintptr(fd), "local-source-file"), entry: folder.entry(filePath, stat),
 		changedAt: stat.Ctime, remaining: int64(stat.Size)}, nil
 }
+
+// openedPath leads to what is open, wherever it is by now.
+func openedPath(fd int) string { return "/proc/self/fd/" + strconv.Itoa(fd) }
 
 func (folder *localFolder) entry(entryPath string, stat unix.Statx_t) LocalEntry {
 	inode := folder.inode(stat)
@@ -202,15 +208,20 @@ func (folder *localFolder) inode(stat unix.Statx_t) string {
 	return fmt.Sprintf("%d.%d.%d", stat.Ino, stat.Btime.Sec, stat.Btime.Nsec)
 }
 
-// inodesLast knows the disks and network drives that give their files other
-// numbers after a restart. They are mostly FAT, and what runs outside the kernel.
-func inodesLast(fd int) bool {
+// diskKind is the number of a file system, or zero if the disk does not say.
+func diskKind(fd int) uint32 {
 	var disk unix.Statfs_t
 	if err := unix.Fstatfs(fd, &disk); err != nil {
-		return false
+		return 0
 	}
-	switch uint32(disk.Type) {
-	case unix.MSDOS_SUPER_MAGIC, unix.EXFAT_SUPER_MAGIC, unix.FUSE_SUPER_MAGIC, unix.V9FS_MAGIC,
+	return uint32(disk.Type)
+}
+
+// inodesLast knows the disks and network drives that give their files other
+// numbers after a restart. They are mostly FAT, and what runs outside the kernel.
+func inodesLast(disk uint32) bool {
+	switch disk {
+	case 0, unix.MSDOS_SUPER_MAGIC, unix.EXFAT_SUPER_MAGIC, unix.FUSE_SUPER_MAGIC, unix.V9FS_MAGIC,
 		unix.SMB_SUPER_MAGIC, unix.CIFS_SUPER_MAGIC, unix.SMB2_SUPER_MAGIC:
 		return false
 	}

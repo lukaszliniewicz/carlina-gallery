@@ -34,6 +34,7 @@ func TestTheStatusOfASource(t *testing.T) {
 			t.Helper()
 			status := g.status(t, sourceID)
 			status.CheckedAt = nil
+			status.ChangesAfterSeconds = nil
 			document, err := json.Marshal(status)
 			if err != nil {
 				t.Fatal(err)

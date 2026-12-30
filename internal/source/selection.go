@@ -243,11 +243,7 @@ func (selection *CompiledSelection) Decide(candidate string) (SelectionDecision,
 	if err != nil {
 		return SelectionDecision{}, err
 	}
-	// A rule applies to a name however its accents are written.
-	comparison := norm.NFC.String(canonical)
-	if selection.definition.CaseMode == SelectionCaseFolded {
-		comparison = foldSelectionString(comparison)
-	}
+	comparison := selection.comparable(canonical)
 	decision := SelectionDecision{
 		Path: canonical, Action: selection.definition.DefaultAction,
 		Included: selection.definition.DefaultAction == SelectionInclude,
@@ -262,6 +258,31 @@ func (selection *CompiledSelection) Decide(candidate string) (SelectionDecision,
 		decision.WinningRule = &winning
 	}
 	return decision, nil
+}
+
+// comparable makes a rule apply to a name however its accents are written.
+func (selection *CompiledSelection) comparable(path string) string {
+	path = norm.NFC.String(path)
+	if selection.definition.CaseMode == SelectionCaseFolded {
+		path = foldSelectionString(path)
+	}
+	return path
+}
+
+// leavesOut is true for a folder in which nothing can be chosen, whatever its name is.
+func (selection *CompiledSelection) leavesOut(folder string) bool {
+	folder = selection.comparable(folder)
+	out := selection.definition.DefaultAction == SelectionExclude
+	for _, rule := range selection.rules {
+		whole := rule.Matcher == SelectionMatchPrefix && rule.matches(folder)
+		switch {
+		case rule.Action == SelectionExclude:
+			out = out || whole
+		case whole, rule.Matcher != SelectionMatchPrefix, strings.HasPrefix(rule.Pattern, strings.TrimSuffix(folder, "/")+"/"):
+			out = false
+		}
+	}
+	return out
 }
 
 func (rule compiledSelectionRule) matches(path string) bool {

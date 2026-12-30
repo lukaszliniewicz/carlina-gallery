@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/announce"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
@@ -466,6 +467,15 @@ func (coordinator *Coordinator) recordMove(ctx context.Context, tx pgx.Tx, move 
 	}
 	if ended.RowsAffected() == 0 {
 		return errTakenOver
+	}
+	var changes []announce.Change
+	for _, part := range move.Parts {
+		if part.now != "" && part.now != part.From {
+			changes = append(changes, announce.Change{From: part.From, To: part.now, IsFolder: move.Kind != moveFiles})
+		}
+	}
+	if err := announce.Write(ctx, tx, move.SourceID, changes...); err != nil {
+		return err
 	}
 	arrived, part := move.arrived(), move.Parts[0]
 	switch {
