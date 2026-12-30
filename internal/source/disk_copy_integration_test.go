@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
@@ -109,6 +111,28 @@ func TestDiskCopyReadsImportsAndOriginalsFromTheDisk(t *testing.T) {
 		t.Fatalf("importing from the disk asked Nextcloud for %v", requests)
 	}
 	g.wantPhotos(t, map[string]string{"cloud:a.jpg": "disks"})
+}
+
+func TestDiskCopyInAFolderWithASpaceAtTheEnd(t *testing.T) {
+	g := newGallery(t)
+	readyForChangeOver(t, g)
+	g.save(t, "cloud:a.jpg", "cloud", 0)
+	putLocal(t, g, "Photos /a.jpg", "disks", 0, 0)
+	g.scan(t)
+	if _, _, err := setDiskCopy(t, g, g.session, "photos", "/Photos ", false); err != nil {
+		t.Fatalf("set disk copy: %v", err)
+	}
+	if content, _, err := g.open(t, g.session, g.nextcloud, g.photoIn(t, g.nextcloud), source.OriginalRequest{}); err != nil || content != jpegHeader+"disks" {
+		t.Fatalf("the original = %q, %v", content, err)
+	}
+	for _, half := range [][2]any{{nil, "/"}, {"photos", nil}} {
+		_, err := g.pool.Exec(t.Context(), `
+			UPDATE carlina.source_bindings SET disk_root_reference = $2, disk_path = $3
+			WHERE source_binding_id = $1::uuid`, g.nextcloud, half[0], half[1])
+		if refusal := (*pgconn.PgError)(nil); !errors.As(err, &refusal) || refusal.ConstraintName != "source_bindings_kind_shape" {
+			t.Errorf("only half of a disk copy %v: %v", half, err)
+		}
+	}
 }
 
 func TestDiskCopyFallsBackToNextcloud(t *testing.T) {
