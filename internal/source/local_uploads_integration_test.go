@@ -233,6 +233,47 @@ func TestAPhotoThatIsReadyBeforeItsUpload(t *testing.T) {
 	}
 }
 
+// Whoever looks at the photo has its job when the upload comes to its end, and writes
+// down afterwards what has become of the photo.
+func TestAnUploadWaitsForTheEndOfTheInspection(t *testing.T) {
+	g := newUploading(t)
+	g.save(t, "a.jpg", "a", 0)
+	g.work(t)
+	ended := make(chan error, 1)
+	g.known = func() {
+		g.fetch(t)
+		inspection, err := g.pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found, err := inspection.Exec(t.Context(), `
+			SELECT FROM carlina.jobs WHERE job_id = (SELECT inspection_job_id FROM carlina.asset_revisions WHERE state = 'pending_metadata') FOR UPDATE`); err != nil || found.RowsAffected() != 1 {
+			t.Fatalf("%d photos wait, %v", found.RowsAffected(), err)
+		}
+		go func() {
+			for waits := false; !waits; time.Sleep(5 * time.Millisecond) {
+				if err := g.pool.QueryRow(t.Context(), `
+					SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waits); err != nil {
+					ended <- errors.Join(err, inspection.Rollback(t.Context()))
+					return
+				}
+			}
+			_, err := inspection.Exec(t.Context(), `
+				UPDATE carlina.asset_revisions SET state = 'failed', inspection_version = $1, inspection_error_code = 'media.decode_failed', inspected_at = clock_timestamp()
+				WHERE state = 'pending_metadata'`, media.InspectionVersion)
+			if err != nil {
+				ended <- errors.Join(err, inspection.Rollback(t.Context()))
+				return
+			}
+			ended <- inspection.Commit(t.Context())
+		}()
+	}
+	status, err := g.upload("/", "b.jpg", "b", "b")
+	if err := errors.Join(err, <-ended); err != nil || status.State != upload.StateFailed {
+		t.Errorf("the upload is %+v, %v", status, err)
+	}
+}
+
 // Whatever moment an upload stops at and a scan comes by, there is one file and one
 // photo after the browser has sent it again.
 func TestAnUploadThatStopsInTheMiddle(t *testing.T) {
