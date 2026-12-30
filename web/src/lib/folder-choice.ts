@@ -30,8 +30,8 @@ export function nameOf({ action, matcher, pattern }: SourceSelectionRule): strin
   return name && !name.includes('/') && ruleOf(name) === pattern ? name : undefined;
 }
 
-/** Letter by letter, as the server takes capital and small ones alike */
-const letters = (text: string) => Array.from(text, (letter) => letter.toLowerCase().toUpperCase());
+/** Letter by letter, as the server takes capital and small ones alike. The `ı` of Turkish is another letter than `i` there. */
+const letters = (text: string) => Array.from(text, (letter) => (letter === 'ı' ? letter : letter.toLowerCase().toUpperCase()));
 
 /** Whether a name with `*` and `?` in it is this one. A regular expression could take for ever to find out. */
 function fits(name: string[], given: string[]): boolean {
