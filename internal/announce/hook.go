@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -29,6 +30,7 @@ const (
 	topic = "change_hook"
 	// maximumAddress leaves room in the purpose of the secret.
 	maximumAddress = 480
+	// Both count characters, as the page does.
 	shortestSecret = 16
 	longestSecret  = 256
 	answerTimeout  = 10 * time.Second
@@ -89,7 +91,7 @@ func (hook *Hook) Save(ctx context.Context, actor settings.Actor, address, secre
 	if err := checkAddress(address); err != nil {
 		return HookState{}, err
 	}
-	if address != "" && secret != "" && (len(secret) < shortestSecret || len(secret) > longestSecret) {
+	if length := utf8.RuneCountInString(secret); address != "" && secret != "" && (length < shortestSecret || length > longestSecret) {
 		return HookState{}, ErrInvalidSecret
 	}
 	if err := settings.NewRecords(hook.pool).Change(ctx, actor, topic, func(ctx context.Context, tx pgx.Tx, current []byte) (any, error) {

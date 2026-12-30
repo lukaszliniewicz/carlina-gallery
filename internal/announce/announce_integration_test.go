@@ -667,6 +667,18 @@ func TestHookSecretIsBoundToItsAddress(t *testing.T) {
 	}
 }
 
+func TestTheLengthOfASecretIsInCharacters(t *testing.T) {
+	f := newAnnounceFixture(t)
+	hook := announce.NewHook(f.pool, f.cipher, func(string) string { return "Photos" })
+	actor := settings.Actor{UserID: f.session.User.ID, SessionID: f.session.ID, RequestID: "test"}
+	for length, valid := range map[int]bool{15: false, 16: true, 256: true, 257: false} {
+		_, err := hook.Save(t.Context(), actor, "http://127.0.0.1:1/", strings.Repeat("ą", length))
+		if valid && err != nil || !valid && !errors.Is(err, announce.ErrInvalidSecret) {
+			t.Errorf("a secret of %d characters: %v", length, err)
+		}
+	}
+}
+
 func TestWriteNotesOnlyChangesOfAFolderThatMayChange(t *testing.T) {
 	f := newAnnounceFixture(t)
 	nextcloud := f.addNextcloudListener(t, "/Cloud")
