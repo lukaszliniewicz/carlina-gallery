@@ -143,6 +143,42 @@ func (records *Records) Change(ctx context.Context, actor Actor, topic string,
 	return err
 }
 
+// Follow replaces the record of a topic by what follows from the choice of an
+// administrator, who may have left since. It is no change of theirs, so it is not in the
+// log. Without a record, or if the callback returns nil, nothing changes. The rest is as
+// with Change.
+func (records *Records) Follow(ctx context.Context, topic string,
+	follow func(ctx context.Context, transaction pgx.Tx, current []byte) (any, error),
+) error {
+	_, err := database.Retry(ctx, func() (struct{}, error) {
+		return struct{}{}, pgx.BeginFunc(ctx, records.pool, func(transaction pgx.Tx) error {
+			var current []byte
+			err := transaction.QueryRow(ctx, `SELECT value FROM carlina.settings WHERE topic = $1 FOR UPDATE`, topic).Scan(&current)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("lock %s settings: %w", topic, err)
+			}
+			record, err := follow(ctx, transaction, current)
+			if err != nil || record == nil {
+				return err
+			}
+			value, err := json.Marshal(record)
+			if err != nil {
+				return fmt.Errorf("encode %s settings: %w", topic, err)
+			}
+			if _, err := transaction.Exec(ctx, `
+				UPDATE carlina.settings SET value = $2, version = version + 1, updated_at = statement_timestamp()
+				WHERE topic = $1`, topic, value); err != nil {
+				return fmt.Errorf("save %s settings: %w", topic, err)
+			}
+			return nil
+		})
+	})
+	return err
+}
+
 // logChange keeps the whole record before and after, which takes the change back. That
 // of the AI services stays out of it.
 func logChange(ctx context.Context, transaction pgx.Tx, actor Actor, topic string, before, after []byte) error {

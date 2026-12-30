@@ -13,9 +13,10 @@ import (
 type FaceSettings interface {
 	Enabled(context.Context) (bool, error)
 	Status(context.Context) (faces.Status, error)
+	Model(context.Context) (faces.Model, error)
 	// Unsearched is for everybody, about the photos that they see.
 	Unsearched(ctx context.Context, userID string) (photos int, err error)
-	SetEnabled(context.Context, settings.Actor, bool) error
+	Choose(context.Context, settings.Actor, faces.Choice) error
 	RetryFailed(context.Context, settings.Actor) error
 	DeleteAll(context.Context, settings.Actor) error
 	TopUp(context.Context) (complete bool, err error)
@@ -28,9 +29,15 @@ type FaceSettings interface {
 func registerFaceRoutes(mux *routes, dependencies Dependencies) {
 	const path = "/api/v1/admin/settings/faces"
 	answer := func(writer http.ResponseWriter, request *http.Request, err error) {
-		var status faces.Status
+		var state struct {
+			faces.Status
+			Model faces.Model `json:"model"`
+		}
 		if err == nil {
-			status, err = dependencies.FaceSettings.Status(request.Context())
+			state.Status, err = dependencies.FaceSettings.Status(request.Context())
+		}
+		if err == nil {
+			state.Model, err = dependencies.FaceSettings.Model(request.Context())
 		}
 		switch {
 		case errors.Is(err, settings.ErrForbidden):
@@ -39,7 +46,7 @@ func registerFaceRoutes(mux *routes, dependencies Dependencies) {
 			dependencies.Logger.Error("face settings", "request_id", requestID(request), "error", err)
 			writeError(writer, request, http.StatusServiceUnavailable, "faces_unavailable", "the settings for faces are unavailable")
 		default:
-			writeJSON(writer, http.StatusOK, status)
+			writeJSON(writer, http.StatusOK, state)
 		}
 	}
 	// change also gives the queue its first photos, which would otherwise wait for the
@@ -63,16 +70,22 @@ func registerFaceRoutes(mux *routes, dependencies Dependencies) {
 			return
 		}
 		var wanted struct {
-			Enabled *bool `json:"enabled"`
+			Enabled *bool   `json:"enabled"`
+			Model   *string `json:"model"`
+			// TermsAccepted has to come with buffalo_l, whose makers do not allow every use.
+			TermsAccepted bool `json:"terms_accepted"`
 		}
 		if !decodeIdentityJSON(writer, request, &wanted) {
 			return
 		}
-		if wanted.Enabled == nil {
-			writeError(writer, request, http.StatusBadRequest, "invalid_face_settings", "enabled must be true or false")
-			return
+		switch {
+		case wanted.Enabled == nil && wanted.Model == nil, wanted.Model != nil && *wanted.Model != faces.SFace && *wanted.Model != faces.BuffaloL:
+			writeError(writer, request, http.StatusBadRequest, "invalid_face_settings", "enabled must be true or false, or model sface or buffalo_l")
+		case wanted.Model != nil && *wanted.Model == faces.BuffaloL && !wanted.TermsAccepted:
+			writeError(writer, request, http.StatusBadRequest, "terms_not_accepted", "the terms of this model have to be accepted")
+		default:
+			change(writer, request, dependencies.FaceSettings.Choose(request.Context(), actor, faces.Choice{Enabled: wanted.Enabled, Model: wanted.Model}))
 		}
-		change(writer, request, dependencies.FaceSettings.SetEnabled(request.Context(), actor, *wanted.Enabled))
 	})
 	mux.HandleFunc("POST "+path+"/retry", func(writer http.ResponseWriter, request *http.Request) {
 		if actor, ok := settingsAdministrator(writer, request, dependencies); ok {

@@ -388,9 +388,23 @@ export const polishSettingsTexts: typeof settingsTexts = {
 
   faceSettings: {
     question: 'Czy galeria ma szukać twarzy?',
-    help: 'Galeria zbiera razem twarze tej samej osoby, a na stronie „Osoby” podajesz, kto to jest. Wszystko odbywa się na Twoim serwerze i żadne zdjęcie ani twarz go nie opuszcza.',
-    find: 'Szukaj twarzy na zdjęciach',
-    findHelp: 'Każdy, kto widzi zdjęcie, zobaczy wtedy także imiona osób, które na nim są.',
+    help: 'Galeria zbiera razem twarze tej samej osoby, a na stronie „Osoby” podajesz, kto to jest. Wszystko odbywa się na Twoim serwerze i żadne zdjęcie ani twarz go nie opuszcza. Każdy, kto widzi zdjęcie, zobaczy wtedy także imiona osób, które na nim są.',
+    choices: {
+      off: { title: 'Nie', help: 'Twarze znalezione wcześniej pozostaną, dopóki ich nie usuniesz.' },
+      sface: { title: 'Tak, z wbudowanym modelem', help: 'Działa od razu i do każdego użytku. Gdy zdjęcia tej samej osoby dzielą lata, często bierze ją za kilka różnych.' },
+      buffalo_l: { title: 'Tak, z mocniejszym modelem', help: 'W próbie na rodzinnych zdjęciach rozpoznał dwa razy więcej twarzy, a cztery razy więcej, gdy zdjęcia dzieliło co najmniej dziesięć lat. Trzeba go pobrać i ma własne warunki.' }
+    },
+    termsTitle: 'Mocniejszy model ma własne warunki.',
+    terms: 'Nazywa się buffalo_l. Jego twórcy z InsightFace pozwalają go używać „for non-commercial research purposes only”, czyli wyłącznie do niekomercyjnych celów badawczych, dlatego nie ma go w samej galerii. Czy pasuje to do tego, co tu robisz, oceniasz Ty.',
+    readTerms: 'Przeczytaj warunki',
+    size: (megabytes) => `Galeria pobierze go z GitHuba jeden raz, ${number(megabytes)} MB. W każdej chwili możesz wrócić do wbudowanego modelu.`,
+    accept: 'Akceptuję, pobierz',
+    meanwhile: 'Dopóki nie będzie gotowy, pracuje wbudowany.',
+    learning: {
+      buffalo_l: (count) => `Mocniejszy model ma jeszcze do obejrzenia twarze na zdjęciach: ${number(count)}. Do tego czasu pracuje wbudowany. Nadane imiona pozostaną.`,
+      sface: (count) => `Wbudowany model ma jeszcze do obejrzenia twarze na zdjęciach: ${number(count)}. Do tego czasu pracuje mocniejszy. Nadane imiona pozostaną.`
+    },
+    almost: 'Nowy model obejrzał już wszystkie twarze i za kilka minut przejmie pracę.',
     waiting: (count) => `Do przeszukania pozostało jeszcze: ${photos(count)}. W tym czasie można normalnie korzystać z galerii.`,
     ready: 'Wszystkie zdjęcia zostały przeszukane.',
     faces: (count) => `Znaleziono: ${faces(count)}.`,

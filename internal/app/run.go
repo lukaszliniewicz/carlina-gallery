@@ -98,6 +98,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var previewSettings api.PreviewSettings
 	var previewSamples api.PreviewSamples
 	var faceSettings api.FaceSettings
+	var faceService *faces.Service
 	var identityService identity.Service
 	var firstAdministratorService api.FirstAdministratorService
 	var administrationService identity.AdministrationService
@@ -185,7 +186,8 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		previewRepository := previews.New(pool, jobRepository)
 		previewSettings = previewRepository
 		previewSamples = media.NewSampleMaker(converter)
-		faceSettings = faces.New(pool, jobRepository, previewRepository)
+		faceService = faces.NewService(faces.New(pool, jobRepository, previewRepository), cfg.ModelDirectory)
+		faceSettings = faceService
 		catalogRepository, repositoryErr := catalog.New(pool)
 		if repositoryErr != nil {
 			return fmt.Errorf("prepare catalog repository: %w", repositoryErr)
@@ -321,6 +323,9 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			runAIProviderChecks(ctx, aiSettings, cfg.EmbeddingProbeInterval, logger)
 		})()
 		defer inBackground(func(ctx context.Context) { aiSettings.RunOwnModel(ctx, logger) })()
+	}
+	if faceService != nil {
+		defer inBackground(func(ctx context.Context) { faceService.Run(ctx, logger) })()
 	}
 	if repairPhotoList != nil {
 		defer inBackground(func(ctx context.Context) {

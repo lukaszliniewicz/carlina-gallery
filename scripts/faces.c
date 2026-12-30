@@ -2,7 +2,7 @@
  * photo and knows nothing about the gallery.
  *
  *   carlina-faces find MODEL SCORE
- *   carlina-faces describe MODEL
+ *   carlina-faces describe sface|arcface MODEL
  *
  * The input has any number of pictures: width and height as 32-bit integers, then
  * red, green and blue of every pixel. The answer to each is one line of JSON. The
@@ -17,10 +17,10 @@
  * eyes, the tip of the nose and the corners of the mouth, those on the left of
  * the picture first.
  *
- * With "describe" and the model SFace, every picture shows one face, and has the
- * size and the position of eyes and mouth that the model knows. The answer is a
- * list of 128 numbers, which point in nearly the same direction for two pictures
- * of the same person. */
+ * With "describe" and SFace or a model of ArcFace, every picture shows one face, and
+ * has the size and the position of eyes and mouth that the model knows. The answer is
+ * a list of 128 or 512 numbers, which point in nearly the same direction for two
+ * pictures of the same person. */
 #define _POSIX_C_SOURCE 200809L
 
 #include "onnx.h"
@@ -33,9 +33,6 @@
 #define STEPS 3
 #define KINDS 4
 #define OUTPUTS (KINDS * STEPS)
-/* How many numbers SFace has for a face. */
-#define DESCRIPTION 128
-
 /* For squares of 8, 16 and 32 pixels: is it a face, is it an object, the box, and
  * the five points. */
 static const char *const outputs[OUTPUTS] = {
@@ -45,6 +42,17 @@ static const char *const outputs[OUTPUTS] = {
 	"kps_8", "kps_16", "kps_32",
 };
 static const size_t numbers[KINDS] = {1, 1, 4, 10};
+
+/* The models that describe a face: what their input and their answer are called, and how
+ * many numbers that has. A colour is made less by middle and then divided by range. */
+static const struct describer {
+	const char *name, *input, *output;
+	size_t numbers;
+	float middle, range;
+} describers[] = {
+	{"sface", "data", "fc1", 128, 0, 1},
+	{"arcface", "input.1", "683", 512, 127.5F, 127.5F},
+};
 
 static void *
 allocate(size_t count, size_t size)
@@ -172,16 +180,17 @@ find_faces(struct model model, float minimum)
 }
 
 static int
-describe_face(struct model model)
+describe_face(struct model model, const struct describer *describer)
 {
-	static const char *const names[] = {"fc1"};
 	struct picture picture;
 	OrtValue *found = NULL;
 
 	if (!read_picture(&picture, 1, 0))
 		return 0;
-	show_picture(model, &picture, "data", names, 1, &found);
-	print_numbers(numbers_in(found, DESCRIPTION), DESCRIPTION);
+	for (size_t index = 0; index < 3 * picture.width * picture.height; index++)
+		picture.values[index] = (picture.values[index] - describer->middle) / describer->range;
+	show_picture(model, &picture, describer->input, &describer->output, 1, &found);
+	print_numbers(numbers_in(found, describer->numbers), describer->numbers);
 	api->ReleaseValue(found);
 	free(picture.values);
 	return 1;
@@ -191,20 +200,25 @@ int
 main(int argc, char **argv)
 {
 	struct model model;
+	const struct describer *describer = NULL;
 	int find = argc == 4 && strcmp(argv[1], "find") == 0;
 	float minimum = 0;
 	char *end;
 
-	if (!find && !(argc == 3 && strcmp(argv[1], "describe") == 0))
-		fail("usage: carlina-faces find MODEL SCORE, or carlina-faces describe MODEL");
+	if (argc == 4 && strcmp(argv[1], "describe") == 0)
+		for (size_t index = 0; index < sizeof(describers) / sizeof(*describers); index++)
+			if (strcmp(argv[2], describers[index].name) == 0)
+				describer = &describers[index];
+	if (!find && describer == NULL)
+		fail("usage: carlina-faces find MODEL SCORE, or carlina-faces describe sface|arcface MODEL");
 	if (find) {
 		minimum = strtof(argv[3], &end);
 		if (*end != '\0' || !(minimum > 0 && minimum <= 1))
 			fail("the score must be a number up to 1");
 	}
 
-	model = load_model(argv[2], 1, 0);
-	while (find ? find_faces(model, minimum) : describe_face(model))
+	model = load_model(argv[find ? 2 : 3], 1, 0);
+	while (find ? find_faces(model, minimum) : describe_face(model, describer))
 		;
 	return EXIT_SUCCESS;
 }

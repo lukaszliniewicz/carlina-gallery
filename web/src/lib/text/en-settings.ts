@@ -391,9 +391,23 @@ export const settingsTexts = {
 
   faceSettings: {
     question: 'Should the gallery look for faces?',
-    help: 'It puts the faces of one person together, and on the page “People” you say who they are. This happens on your own server, and no photo or face leaves it.',
-    find: 'Find faces in the photos',
-    findHelp: 'Everybody who sees a photo then also sees the names of the people in it.',
+    help: 'It puts the faces of one person together, and on the page “People” you say who they are. This happens on your own server, and no photo or face leaves it. Everybody who sees a photo then also sees the names of the people in it.',
+    choices: {
+      off: { title: 'No', help: 'Faces that it has found before stay until you delete them.' },
+      sface: { title: 'Yes, with the built-in model', help: 'It is there at once, for every use. When years lie between the photos of a person, it often takes them for several people.' },
+      buffalo_l: { title: 'Yes, with a stronger model', help: 'In a test with family photos, it recognised twice as many faces, and four times as many when ten years or more lay between the photos. It has to be downloaded and has terms of its own.' }
+    },
+    termsTitle: 'The stronger model has terms of its own.',
+    terms: 'It is called buffalo_l. Its makers at InsightFace allow it “for non-commercial research purposes only”, so the gallery does not bring it along. Whether that fits what you do here is for you to decide.',
+    readTerms: 'Read the terms',
+    size: (megabytes: number) => `The gallery gets it from GitHub once, ${number(megabytes)} MB. You can go back to the built-in model at any time.`,
+    accept: 'Accept and download',
+    meanwhile: 'Until it is ready, the built-in one is at work.',
+    learning: {
+      buffalo_l: (count: number) => `The stronger model still has to look at the faces in ${count === 1 ? 'one photo' : `${number(count)} photos`}. Until then, the built-in one is at work. The names that you have given stay.`,
+      sface: (count: number) => `The built-in model still has to look at the faces in ${count === 1 ? 'one photo' : `${number(count)} photos`}. Until then, the stronger one is at work. The names that you have given stay.`
+    },
+    almost: 'The new model has looked at all faces and takes over in a few minutes.',
     waiting: (count: number) => `${many('One photo is', 'photos are')(count)} still to be searched. You can go on using the gallery meanwhile.`,
     ready: 'All photos have been searched.',
     faces: (count: number) => `${many('One face', 'faces')(count)} found.`,

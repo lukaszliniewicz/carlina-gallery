@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/modelfiles"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
@@ -57,9 +58,9 @@ func openOwnGallery(t *testing.T) *ownGallery {
 	hash := sha256.Sum256(g.contents)
 	g.model = searchmodel.New(filepath.Join(t.TempDir(), "models"), 1)
 	g.model.Address, g.model.Client = server.URL+"/", server.Client()
-	g.model.Files.Files = []searchmodel.File{{Name: "model", Bytes: 8000, SHA256: hex.EncodeToString(hash[:])}}
+	g.model.Files.Files = []modelfiles.File{{Name: "model", Bytes: 8000, SHA256: hex.EncodeToString(hash[:])}}
 	g.model.Try = func(context.Context) error { return nil }
-	g.server.own = g.model
+	g.server.own, g.server.fetching = g.model, modelfiles.NewFetching(g.model.Files)
 	g.photos = testsupport.NewGallery(t, g.pool, "photos")
 	g.photos.AddPhoto(t, testsupport.Original{Name: "sea.jpg", ObjectKey: "originals/sea.jpg", Bytes: 8, Width: 60, Height: 40})
 	g.library = g.photos.LibraryID
@@ -235,7 +236,7 @@ func TestAClickThatCannotWorkChangesNothing(t *testing.T) {
 		}
 	}
 	g.model.Try = func(context.Context) error { return errors.New("illegal instruction") }
-	if err := g.server.StartOwnModel(g.ctx, g.admin, nil); !errors.Is(err, searchmodel.NotPossible) {
+	if err := g.server.StartOwnModel(g.ctx, g.admin, nil); !errors.Is(err, modelfiles.NotPossible) {
 		t.Errorf("on a computer that cannot run it: %v", err)
 	}
 	if enabled, _, _ := g.searched(t); enabled || version() != before || len(g.providers(t)) != 0 {

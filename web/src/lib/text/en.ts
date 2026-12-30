@@ -87,7 +87,7 @@ export const en = {
     faces: {
       title: 'Find people',
       help: 'The gallery can put the photos of one person together, and you say who it is. All of this happens on your own server.',
-      go: 'Look at this setting'
+      go: 'Choose how'
     },
     family: {
       title: 'Let others in',

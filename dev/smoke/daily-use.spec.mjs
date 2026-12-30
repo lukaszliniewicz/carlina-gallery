@@ -729,13 +729,13 @@ test('have photos described by a model of my own', async ({ page }, testInfo) =>
 
 // The faces come with "make dev-seed PHOTOS=1000".
 test('find people, give somebody a name, and take it back', async ({ page }, testInfo) => {
-  const search = page.getByRole('checkbox', { name: /^Find faces in the photos/ });
   const find = async (wanted) => {
     await page.goto('/settings/faces');
-    await expect(search).toBeEnabled();
-    if ((await search.isChecked()) !== wanted) await search.click();
-    await expect(search).toBeEnabled();
-    await expect(search).toBeChecked({ checked: wanted });
+    const choice = page.getByRole('radio', { name: wanted ? /^Yes, with the built-in model/ : /^No/ });
+    await expect(choice).toBeEnabled();
+    if (!(await choice.isChecked())) await choice.click();
+    await expect(choice).toBeEnabled();
+    await expect(choice).toBeChecked();
   };
   const one = page.getByRole('link', { name: /^Person 1 / }).first();
   await find(true);

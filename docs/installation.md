@@ -271,7 +271,7 @@ While photos come in, the gallery reads one for each processor at the same time,
 half of the memory goes. If that slows other programs down, an administrator can choose in
 the settings for importing that it works in the background. It then takes a quarter of the
 processors, and what somebody looks at still comes first. The search for faces, if you
-switch it on, needs about 400 MB more than that half.
+switch it on, needs about 400 MB more than that half, and 650 MB with the stronger model.
 
 You can also set limits for its container in `compose.override.yaml`:
 

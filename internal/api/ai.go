@@ -9,10 +9,10 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/computer"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/modelfiles"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
@@ -92,7 +92,7 @@ func registerAISettingsRoutes(mux *routes, dependencies Dependencies) {
 		}
 		changeAISettings(writer, request, dependencies, &input, http.StatusOK, func(actor settings.Actor) (any, error) {
 			err := dependencies.AISettings.StartOwnModel(request.Context(), actor, input.LibraryIDs)
-			impossible := errors.Is(err, searchmodel.NotPossible)
+			impossible := errors.Is(err, modelfiles.NotPossible)
 			if err != nil && !impossible {
 				return nil, err
 			}
@@ -100,7 +100,7 @@ func registerAISettingsRoutes(mux *routes, dependencies Dependencies) {
 			if impossible && readErr == nil {
 				dependencies.Logger.Warn("the program for the search model does not work here", "request_id", requestID(request),
 					"error", observability.Cause(err), "cause", media.Cause(err))
-				found.Problem = searchmodel.NotPossible
+				found.Problem = modelfiles.NotPossible
 			}
 			return found, readErr
 		})

@@ -16,8 +16,8 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/modelfiles"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
 
@@ -101,7 +101,7 @@ func TestAnAdministratorFetchesTheModelOfTheGallery(t *testing.T) {
 		{http.MethodPost, `{"library_ids":["a","b"]}`, nil, http.StatusOK, `"state":"fetching"`, "start a b, own"},
 		{http.MethodPost, `{"library_ids":[]}`, nil, http.StatusOK, `"problem":""`, "start , own"},
 		{http.MethodPost, `{"library_ids":["a"]}`, aisettings.ErrInvalidLibrary, http.StatusBadRequest, `"code":"invalid_library"`, "start a"},
-		{http.MethodPost, `{"library_ids":["a"]}`, fmt.Errorf("%w: no such program", searchmodel.NotPossible), http.StatusOK, `"problem":"not_possible"`, "start a, own"},
+		{http.MethodPost, `{"library_ids":["a"]}`, fmt.Errorf("%w: no such program", modelfiles.NotPossible), http.StatusOK, `"problem":"not_possible"`, "start a, own"},
 		{http.MethodDelete, "", nil, http.StatusOK, `"state":"fetching"`, "stop, own"},
 	} {
 		service.calls, service.startErr = nil, step.err

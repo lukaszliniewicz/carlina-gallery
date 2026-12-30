@@ -18,7 +18,8 @@ There is no release, and an update can require a new, empty database.
 - Upload, rename and move photos and folders, and use a trash, in the folders where you allow
   that. In Nextcloud, shares and favourites stay with the files.
 - Let the gallery find faces and sort them into people whom you name. It is off until you
-  switch it on, and the photos stay on your machine.
+  switch it on, and the photos stay on your machine. If its makers' terms suit you, you can
+  choose a stronger model that is much better at recognising people over many years.
 - Search by what a photo shows, with a model that also runs on your own machine.
 - Let an AI model of your choice write captions and tags, either at home or from a provider.
   No photo goes to a provider before you have allowed it.

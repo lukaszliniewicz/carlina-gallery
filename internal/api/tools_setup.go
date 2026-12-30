@@ -19,10 +19,10 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/mapsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/modelfiles"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloudsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
-	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
 )
 
 const (
@@ -109,10 +109,10 @@ type backlog struct {
 
 // shownOwnModel is the model for search by meaning that this computer can run itself.
 type shownOwnModel struct {
-	State     string              `json:"state"`
-	MB        int64               `json:"mb"`
-	FetchedMB int64               `json:"fetched_mb"`
-	Problem   searchmodel.Problem `json:"problem,omitempty"`
+	State     string             `json:"state"`
+	MB        int64              `json:"mb"`
+	FetchedMB int64              `json:"fetched_mb"`
+	Problem   modelfiles.Problem `json:"problem,omitempty"`
 	// Hours is for all photos, once the model is there.
 	Hours float64 `json:"hours"`
 }
@@ -443,7 +443,7 @@ func (found setup) adviseOnModels(say func(string, ...any), page func(string) st
 	if own.State == "fetching" {
 		say("The model for search by meaning is on its way: %d of %d MB.", own.FetchedMB, own.MB)
 	}
-	if own.Problem != "" && own.Problem != searchmodel.NoConnection {
+	if own.Problem != "" && own.Problem != modelfiles.NoConnection {
 		say("It does not go on, see problem in own_search_model. When that is put right, change_settings with own_search_model tries again.")
 	}
 	switch {
@@ -478,7 +478,7 @@ type settingsInput struct {
 	PreviewFormat    media.PreviewFormat  `json:"preview_format,omitempty" jsonschema:"jpeg, or jxl, which takes less space. Who cannot read JPEG XL gets a JPEG that is made at that moment"`
 	PreviewQuality   media.PreviewQuality `json:"preview_quality,omitempty" jsonschema:"compact, balanced or fine"`
 	LargeInAdvance   *bool                `json:"large_previews_in_advance,omitempty" jsonschema:"or else a large one is made when somebody opens the photo"`
-	Faces            *bool                `json:"faces,omitempty" jsonschema:"search photos for faces"`
+	Faces            *bool                `json:"faces,omitempty" jsonschema:"search photos for faces. Somebody can choose a stronger model for it in the settings, after reading its terms"`
 	MapStyle         *string              `json:"map_style,omitempty" jsonschema:"address of a MapLibre style, such as https://tiles.openfreemap.org/styles/liberty, or empty for no map. Its server learns which areas people look at"`
 	Nextcloud        *string              `json:"nextcloud,omitempty" jsonschema:"its address as in a browser, or empty for none"`
 	OwnNetwork       *bool                `json:"own_network,omitempty" jsonschema:"whether that Nextcloud is in the home network"`
@@ -617,7 +617,7 @@ func (visit *visit) startOwnModel() error {
 	if err := visit.ask(http.MethodPost, "/api/v1/admin/settings/ai/search/own", map[string]any{"library_ids": libraries}, &model); err != nil {
 		return err
 	}
-	if model.Problem == searchmodel.NotPossible {
+	if model.Problem == modelfiles.NotPossible {
 		return errors.New("the program for the model does not run on this computer")
 	}
 	return nil

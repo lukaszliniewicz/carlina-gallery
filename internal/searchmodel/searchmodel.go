@@ -10,12 +10,15 @@ package searchmodel
 
 import (
 	"context"
+	"embed"
 	"encoding/binary"
+	"os"
 	"path/filepath"
 	"strconv"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/modelfiles"
 )
 
 const (
@@ -30,7 +33,26 @@ const (
 	// waits for one more second.
 	picturesIdle = time.Minute
 	textsIdle    = 10 * time.Minute
+
+	// publishedAt is a release that has the files, LICENSE and NOTICE, and nothing else.
+	// scripts/make_search_model.py makes them. Another model needs a release of its own,
+	// because every gallery with this version looks for these files here.
+	publishedAt = "https://github.com/lukaszliniewicz/carlina-gallery/releases/download/search-model-1/"
+
+	picturesFile = "siglip2-pictures.onnx"
+	textsFile    = "siglip2-texts.onnx"
+
+	// Revision stands for the two files.
+	Revision = "sha256:cd94ee06366fcf086ad514dfdc152ee85eac7a4bca7d776a6e4432c3722b3723+303a2ccf656ee570cbc6c81fdfc649f57c44e2771985dbbbfb156e5788a7a319"
 )
+
+var published = []modelfiles.File{
+	{Name: picturesFile, Bytes: 97_907_536, SHA256: "cd94ee06366fcf086ad514dfdc152ee85eac7a4bca7d776a6e4432c3722b3723"},
+	{Name: textsFile, Bytes: 286_208_674, SHA256: "303a2ccf656ee570cbc6c81fdfc649f57c44e2771985dbbbfb156e5788a7a319"},
+}
+
+//go:embed tiny/*.onnx
+var tinyModels embed.FS
 
 // Pictures is the half of the model that looks at pictures.
 type Pictures struct{ program *media.ModelProgram }
@@ -92,13 +114,39 @@ func (texts Texts) Close() { texts.program.Close() }
 // Model is the model as the server has it: its files, and the half that reads texts. The
 // other half is with the photos that come in, because it needs so much memory.
 type Model struct {
-	*Files
+	*modelfiles.Files
 	Texts
+	// Try finds out whether the program works on this computer. It is a field for tests.
+	Try func(context.Context) error
 }
 
 // New starts nothing yet.
 func New(directory string, threads int) *Model {
-	return &Model{Files: NewFiles(directory), Texts: NewTexts(Program, filepath.Join(directory, textsFile), threads)}
+	return &Model{
+		Files: modelfiles.New(directory, publishedAt, published...),
+		Texts: NewTexts(Program, filepath.Join(directory, textsFile), threads),
+		Try:   tryTinyModel,
+	}
+}
+
+func tryTinyModel(ctx context.Context) error {
+	model, err := tinyModels.ReadFile("tiny/pictures.onnx")
+	if err != nil {
+		return err
+	}
+	folder, err := os.MkdirTemp("", "search-model-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(folder) //nolint:errcheck
+	file := filepath.Join(folder, "tiny.onnx")
+	if err := os.WriteFile(file, model, 0o600); err != nil {
+		return err
+	}
+	pictures := NewPictures(Program, file, 1)
+	defer pictures.Close()
+	_, err = ask(ctx, pictures.program, make([]byte, 3*pictureSide*pictureSide))
+	return err
 }
 
 // PicturesIn returns the half that looks at pictures, for as long as the caller has
