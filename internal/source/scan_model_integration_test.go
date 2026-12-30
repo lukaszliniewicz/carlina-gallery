@@ -701,17 +701,18 @@ func (tree *inventedTree) settle() {
 			byPath[photo.Path] = photo
 		}
 	}
+	lost := map[string]bool{}
+	for name, file := range tree.files {
+		lost[name] = tree.hasLostItsPhoto(file, photos)
+	}
 	for _, name := range slices.Sorted(maps.Keys(tree.files)) {
 		file := tree.files[name]
 		photo, exists := byPath[name]
 		delete(byPath, name)
-		if want := photoTime.Add(time.Duration(file.age) * time.Minute); !exists || photo.Bytes != int64(len(jpegHeader+file.content)) || !photo.ModifiedAt.Equal(want) {
-			tree.t.Fatalf("the photo of %s is %+v (found: %t), want %d bytes of %s", name, photo, exists, len(jpegHeader+file.content), want)
+		if !exists || photo.Bytes != int64(len(jpegHeader+file.content)) || !photo.isOf(file) {
+			tree.t.Fatalf("the photo of %s is %+v (found: %t), want %d bytes of the minute %d", name, photo, exists, len(jpegHeader+file.content), file.age)
 		}
-		// A file that comes back from the trash can find its photo with another one, which
-		// somebody has saved where it was before.
-		takenOver := !file.seen && photos[file.photo].Active
-		if file.photo != "" && file.photo != photo.ID && !file.hidden && !takenOver {
+		if file.photo != "" && file.photo != photo.ID && !file.hidden && !lost[name] {
 			tree.t.Fatalf("%s is another photo now: %s, not %s", name, photo.ID, file.photo)
 		}
 		file.photo = photo.ID
@@ -735,10 +736,38 @@ func (tree *inventedTree) settle() {
 	}
 	tree.known, tree.hadBadAnswer = maps.Clone(tree.folders), false
 	for _, file := range tree.deleted {
-		if photos[file.photo].Active {
+		if photo := photos[file.photo]; photo.Active || !photo.isOf(file) {
 			file.photo = "" // another file with its name has taken it over
 		}
 	}
+}
+
+// isOf says whether a photo shows a file as it is. No two files have the same time.
+func (photo databasePhoto) isOf(file *inventedFile) bool {
+	return photo.ModifiedAt.Equal(photoTime.Add(time.Duration(file.age) * time.Minute))
+}
+
+// hasLostItsPhoto is true for a file that comes back from the trash and finds its photo with
+// another one, which somebody has saved where it was before. That one is gone again, or had
+// no photo of its own, or has lost it in the same way. Two files that only exchange their
+// photos are wrong.
+func (tree *inventedTree) hasLostItsPhoto(file *inventedFile, photos map[string]databasePhoto) bool {
+	for asked := map[*inventedFile]bool{}; !asked[file]; {
+		asked[file] = true
+		photo := photos[file.photo]
+		other := tree.files[photo.Path]
+		if !file.seen && !photo.Active {
+			return !photo.isOf(file)
+		}
+		if file.seen || other == nil || other == file {
+			return false
+		}
+		if other.photo == "" || other.photo == file.photo || other.hidden {
+			return true
+		}
+		file = other
+	}
+	return false
 }
 
 // killer ends a scan before or after one of its transactions.
