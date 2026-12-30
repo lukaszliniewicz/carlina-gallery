@@ -66,6 +66,13 @@ func CountNow(t *testing.T, coordinator *Coordinator) {
 	}
 }
 
+// NumbersDoNotLast makes every disk one that gives its files other numbers after a restart.
+func NumbersDoNotLast(t *testing.T) {
+	before := diskKind
+	diskKind = func(int) uint32 { return unix.CIFS_SUPER_MAGIC }
+	t.Cleanup(func() { diskKind = before })
+}
+
 // WatchAtMost lowers the number of folders that the system lets anybody watch.
 func WatchAtMost(t *testing.T, folders int) {
 	before := addWatch

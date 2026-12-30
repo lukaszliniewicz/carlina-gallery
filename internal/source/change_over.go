@@ -1,6 +1,7 @@
 package source
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -512,7 +513,8 @@ func (coordinator *Coordinator) ChangeOver(ctx context.Context, session identity
 					ELSE 'local-v2-' || encode(sha256(convert_to('changed-over-folder', 'UTF8') || decode('00', 'hex') || convert_to(folder.folder_id::text, 'UTF8')), 'hex') END,
 				etag = '', listed_etag = NULL, tried_at = NULL, absent_since = NULL,
 				external_storage = FALSE, in_trash = FALSE, skipped = '[]'
-			FROM mapped WHERE folder.folder_id = mapped.folder_id`, bindingID, oldRoot, canonical, folderIdentity); err != nil {
+			FROM mapped WHERE folder.folder_id = mapped.folder_id`, bindingID, oldRoot, canonical,
+			cmp.Or(folderIdentity, localPathIdentity(canonical))); err != nil {
 			return fmt.Errorf("rewrite the folders of a source: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `

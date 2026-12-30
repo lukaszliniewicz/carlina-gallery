@@ -209,7 +209,7 @@ func (folder *localFolder) inode(stat unix.Statx_t) string {
 }
 
 // diskKind is the number of a file system, or zero if the disk does not say.
-func diskKind(fd int) uint32 {
+var diskKind = func(fd int) uint32 {
 	var disk unix.Statfs_t
 	if err := unix.Fstatfs(fd, &disk); err != nil {
 		return 0

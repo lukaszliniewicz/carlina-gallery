@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -571,5 +572,41 @@ func TestChangeOverOldScanWritesNothing(t *testing.T) {
 	}
 	if count := number(t, g.gallery, `SELECT count(*) FROM carlina.source_objects WHERE source_binding_id = $1::uuid AND identity_kind = 'local_statx' AND source_grant_id IS NULL`, g.nextcloud); count != 1 {
 		t.Fatal("the old scan wrote over the changed source")
+	}
+}
+
+// Such files are known by their path from the beginning, and so is a folder on a drive that
+// gives everything other numbers after a restart.
+func TestChangeOverOfFilesThatAreKnownByTheirPath(t *testing.T) {
+	for name, prepare := range map[string]func(*testing.T, *gallery){
+		"a drive whose numbers do not last": func(t *testing.T, _ *gallery) { source.NumbersDoNotLast(t) },
+		"a file with two names": func(t *testing.T, g *gallery) {
+			if err := os.Link(filepath.Join(g.folder, "a.jpg"), filepath.Join(t.TempDir(), "other.jpg")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGallery(t)
+			readyForChangeOver(t, g)
+			for index, file := range []string{"a", "b"} {
+				g.save(t, "cloud:"+file+".jpg", file, index)
+				putLocal(t, g, file+".jpg", file, index, 100*time.Millisecond) // Nextcloud knows only the second.
+			}
+			g.work(t)
+			prepare(t, g)
+			before := assetByFile(t, g)
+			mustChangeOver(t, g)
+			g.work(t)
+			if after := assetByFile(t, g); !maps.Equal(after, before) {
+				t.Errorf("photos = %v, want %v", after, before)
+			}
+			if count := number(t, g, `SELECT count(*) FROM carlina.source_materializations`); count != 2 {
+				t.Errorf("the two files were read %d times", count)
+			}
+			g.save(t, "a.jpg", "another", 5)
+			g.work(t)
+			g.wantPhotos(t, map[string]string{"a.jpg": "another", "b.jpg": "b"})
+		})
 	}
 }
