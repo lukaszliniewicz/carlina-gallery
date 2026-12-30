@@ -225,21 +225,23 @@ func (teller *Teller) tell(ctx context.Context, listenerID string) (problem erro
 		}
 	}()
 
-	var folder NextcloudFolder
+	to := listener{ID: listenerID}
 	err = connection.QueryRow(ctx, `
-		SELECT COALESCE(listener.connector_account_id::text, ''), COALESCE(listener.nextcloud_path, ''), COALESCE(source.local_root_path, '')
+		SELECT COALESCE(listener.connector_account_id::text, ''), COALESCE(listener.nextcloud_path, ''), COALESCE(source.local_root_path, ''),
+			COALESCE(setting.value->>'address', ''), listener.secret_nonce, listener.secret_ciphertext
 		FROM carlina.change_listeners AS listener
+		LEFT JOIN carlina.settings AS setting ON listener.source_binding_id IS NULL AND setting.topic = $2
 		LEFT JOIN carlina.source_bindings AS source USING (source_binding_id)
 		LEFT JOIN carlina.connector_accounts AS account USING (connector_account_id)
 		LEFT JOIN carlina.users AS person ON person.user_id = account.user_id
-		WHERE listener.listener_id = $1::uuid
+		WHERE listener.listener_id = $1::uuid AND listener.next_try_at <= clock_timestamp()
 		  AND (listener.connector_account_id IS NULL OR account.state = 'active')
 		  AND person.state IS DISTINCT FROM 'disabled'
 		  AND (listener.source_binding_id IS NULL OR (source.source_binding_id IS NOT NULL
 			AND source.kind = 'local_readonly' AND source.state = 'active' AND source.may_change))`,
-		listenerID).Scan(&folder.AccountID, &folder.Path, &folder.LocalPath)
+		listenerID, topic).Scan(&to.Folder.AccountID, &to.Folder.Path, &to.Folder.LocalPath, &to.Address, &to.Nonce, &to.Ciphertext)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil // Somebody has ended it.
+		return nil, false, nil // Somebody has ended it, or another process has just tried in vain.
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("read whom to tell: %w", err)
@@ -248,14 +250,14 @@ func (teller *Teller) tell(ctx context.Context, listenerID string) (problem erro
 	if err != nil || len(unheard) == 0 {
 		return nil, false, err
 	}
-	if folder.AccountID == "" {
-		problem = teller.hook.send(ctx, unheard)
+	if to.Folder.AccountID == "" {
+		problem = teller.hook.send(ctx, to, unheard)
 	} else {
 		changes := make([]Change, 0, len(unheard))
 		for _, change := range unheard {
 			changes = append(changes, change.Change)
 		}
-		problem = teller.nextcloud.LookAtChanges(ctx, folder, changes)
+		problem = teller.nextcloud.LookAtChanges(ctx, to.Folder, changes)
 	}
 	if ctx.Err() != nil {
 		return nil, false, nil
@@ -263,10 +265,19 @@ func (teller *Teller) tell(ctx context.Context, listenerID string) (problem erro
 	if _, known := errors.AsType[*Problem](problem); problem != nil && !known {
 		return nil, false, problem
 	}
-	if err := record(ctx, connection, listenerID, problem, unheard); err != nil {
+	if err := record(ctx, connection, to, problem, unheard); err != nil {
 		return nil, false, err
 	}
 	return problem, true, nil
+}
+
+// listener is somebody whom the gallery tells, with the folder in Nextcloud, or the address
+// and its secret, that were chosen when it began.
+type listener struct {
+	ID                string
+	Folder            NextcloudFolder
+	Address           string
+	Nonce, Ciphertext []byte
 }
 
 type unheardChange struct {
@@ -292,32 +303,39 @@ func readUnheard(ctx context.Context, connection *pgxpool.Conn, listenerID strin
 }
 
 // record writes down how it went. Changes that were not told stay for the next time. It
-// locks who hears of them before the changes, like whoever ends it.
-func record(ctx context.Context, connection *pgxpool.Conn, listenerID string, problem error, told []unheardChange) error {
+// locks who hears of them before the changes, like whoever ends it. If somebody has chosen
+// another folder or address meanwhile, that one has not heard of anything yet, and how it
+// went says nothing about it.
+func record(ctx context.Context, database interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, to listener, problem error, told []unheardChange) error {
+	const theSame = `listener_id = $1::uuid AND connector_account_id IS NOT DISTINCT FROM NULLIF($2, '')::uuid
+		AND nextcloud_path IS NOT DISTINCT FROM NULLIF($3, '') AND secret_nonce IS NOT DISTINCT FROM $4`
 	var reason *string
 	if refused, failed := errors.AsType[*Problem](problem); failed {
 		reason = &refused.Reason
 	}
-	if err := pgx.BeginFunc(ctx, connection, func(tx pgx.Tx) error {
+	if err := pgx.BeginFunc(ctx, database, func(tx pgx.Tx) error {
 		if reason != nil && *reason != OldNamesStay {
 			_, err := tx.Exec(ctx, `
 				UPDATE carlina.change_listeners
-				SET problem = $2, failures = failures + 1,
-					next_try_at = clock_timestamp() + LEAST($4::interval, $3::interval * power(2, LEAST(failures, 20)))
-				WHERE listener_id = $1::uuid`, listenerID, reason, firstPause, longestPause)
+				SET problem = $5, failures = failures + 1,
+					next_try_at = clock_timestamp() + LEAST($7::interval, $6::interval * power(2, LEAST(failures, 20)))
+				WHERE `+theSame, to.ID, to.Folder.AccountID, to.Folder.Path, to.Nonce, reason, firstPause, longestPause)
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
+		command, err := tx.Exec(ctx, `
 			UPDATE carlina.change_listeners
-			SET worked_at = clock_timestamp(), problem = $2, failures = 0, next_try_at = clock_timestamp()
-			WHERE listener_id = $1::uuid`, listenerID, reason); err != nil {
+			SET worked_at = clock_timestamp(), problem = $5, failures = 0, next_try_at = clock_timestamp()
+			WHERE `+theSame, to.ID, to.Folder.AccountID, to.Folder.Path, to.Nonce, reason)
+		if err != nil || command.RowsAffected() == 0 {
 			return err
 		}
 		ids := make([]int64, 0, len(told))
 		for _, change := range told {
 			ids = append(ids, change.ID)
 		}
-		_, err := tx.Exec(ctx, `DELETE FROM carlina.unheard_changes WHERE change_id = ANY($1)`, ids)
+		_, err = tx.Exec(ctx, `DELETE FROM carlina.unheard_changes WHERE change_id = ANY($1)`, ids)
 		return err
 	}); err != nil {
 		return fmt.Errorf("record whether others have heard: %w", err)
