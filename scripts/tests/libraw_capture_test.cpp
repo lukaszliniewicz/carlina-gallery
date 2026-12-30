@@ -25,7 +25,7 @@ void check(bool condition, const char *case_name) {
   }
 }
 
-void invoke_callback(Capture &capture, int tag, int type, int declared_length,
+void invoke_callback(Captures &capture, int tag, int type, int declared_length,
                      std::initializer_list<unsigned char> payload) {
   if (payload.size() == 0) {
     exif_callback(&capture, tag, type, declared_length, 0, nullptr, 0);
@@ -37,7 +37,7 @@ void invoke_callback(Capture &capture, int tag, int type, int declared_length,
   exif_callback(&capture, tag, type, declared_length, 0, &stream, 0);
 }
 
-void invoke_text(Capture &capture, int tag, const char *value) {
+void invoke_text(Captures &capture, int tag, const char *value) {
   const auto *begin = reinterpret_cast<const unsigned char *>(value);
   std::vector<unsigned char> bytes(begin, begin + std::strlen(value));
   LibRaw_buffer_datastream stream(bytes.data(), bytes.size());
@@ -118,18 +118,18 @@ void test_zero_argument_json_contract() {
 }
 
 void test_exact_tag_selection() {
-  Capture capture;
+  Captures capture;
   invoke_text(capture, 0x9003, "2024:05:06 07:08:09");
   invoke_text(capture, 0x9011, "+01:00");
   invoke_text(capture, 0x9291, "123");
-  check(std::strcmp(capture.datetime_original.state(), "present") == 0 &&
-            capture.datetime_original.value == "2024:05:06 07:08:09",
+  check(std::strcmp(capture.camera.datetime_original.state(), "present") == 0 &&
+            capture.camera.datetime_original.value == "2024:05:06 07:08:09",
         "select unnamespaced DateTimeOriginal");
-  check(std::strcmp(capture.offset_original.state(), "present") == 0 &&
-            capture.offset_original.value == "+01:00",
+  check(std::strcmp(capture.camera.offset_original.state(), "present") == 0 &&
+            capture.camera.offset_original.value == "+01:00",
         "select unnamespaced OffsetTimeOriginal");
-  check(std::strcmp(capture.subsecond_original.state(), "present") == 0 &&
-            capture.subsecond_original.value == "123",
+  check(std::strcmp(capture.camera.subsecond_original.state(), "present") == 0 &&
+            capture.camera.subsecond_original.value == "123",
         "select unnamespaced SubSecTimeOriginal");
 
   // TIFF/GPS ids and synthetic high-bit context sentinels must not alias the
@@ -143,9 +143,9 @@ void test_exact_tag_selection() {
       0x9012,          // OffsetTimeDigitized
       0x9290,          // SubSecTime
       0x9292,          // SubSecTimeDigitized
-      0x00109003,      // First TIFF IFD: tag | ((ifd + 1) << 20)
-      0x00109011,
-      0x00109291,
+      0x00209003,      // Second TIFF IFD: tag | ((ifd + 1) << 20)
+      0x00209011,
+      0x00209291,
       0x00039003,      // Panasonic RAW: tag | 0x30000
       0x00039011,
       0x00039291,
@@ -158,86 +158,100 @@ void test_exact_tag_selection() {
       0x00019003,      // Additional synthetic high-bit sentinel
       0x00029003};
 
-  Capture ignored;
+  Captures ignored;
   for (const int tag : ignored_tags) {
     invoke_text(ignored, tag, "ignored");
   }
-  check(std::strcmp(ignored.datetime_original.state(), "absent") == 0 &&
-            std::strcmp(ignored.offset_original.state(), "absent") == 0 &&
-            std::strcmp(ignored.subsecond_original.state(), "absent") == 0,
+  check(std::strcmp(ignored.camera.datetime_original.state(), "absent") == 0 &&
+            std::strcmp(ignored.camera.offset_original.state(), "absent") == 0 &&
+            std::strcmp(ignored.camera.subsecond_original.state(), "absent") == 0,
         "ignore TIFF, GPS, digitized, and namespaced tags");
+  check(ignored.first.empty(), "ignore other TIFF directories");
+}
+
+// The first directory only counts where the camera has none of its own.
+void test_first_directory() {
+  Captures captures;
+  invoke_text(captures, 0x00109003, "2024:05:06 07:08:09");
+  invoke_text(captures, 0x00109011, "+01:00");
+  invoke_text(captures, 0x00109291, "123");
+  check(captures.camera.empty(), "keep the first TIFF directory apart");
+  check(captures.first.datetime_original.value == "2024:05:06 07:08:09" &&
+            captures.first.offset_original.value == "+01:00" &&
+            captures.first.subsecond_original.value == "123",
+        "read the first TIFF directory");
 }
 
 void test_invalid_values() {
-  Capture zero_length;
+  Captures zero_length;
   invoke_callback(zero_length, 0x9003, 2, 0, {});
-  check(std::strcmp(zero_length.datetime_original.state(), "invalid") == 0,
+  check(std::strcmp(zero_length.camera.datetime_original.state(), "invalid") == 0,
         "reject zero length");
 
-  Capture oversized_length;
+  Captures oversized_length;
   invoke_callback(oversized_length, 0x9003, 2, 65, {});
-  check(std::strcmp(oversized_length.datetime_original.state(), "invalid") ==
+  check(std::strcmp(oversized_length.camera.datetime_original.state(), "invalid") ==
             0,
         "reject oversized length");
 
-  Capture wrong_type;
+  Captures wrong_type;
   invoke_callback(wrong_type, 0x9003, 1, 1, {'x'});
-  check(std::strcmp(wrong_type.datetime_original.state(), "invalid") == 0,
+  check(std::strcmp(wrong_type.camera.datetime_original.state(), "invalid") == 0,
         "reject non-ascii EXIF type");
 
-  Capture non_ascii;
+  Captures non_ascii;
   invoke_callback(non_ascii, 0x9003, 2, 2, {'x', 0x80});
-  check(std::strcmp(non_ascii.datetime_original.state(), "invalid") == 0,
+  check(std::strcmp(non_ascii.camera.datetime_original.state(), "invalid") == 0,
         "reject non-ASCII bytes");
 
-  Capture delete_control;
+  Captures delete_control;
   invoke_callback(delete_control, 0x9003, 2, 2, {'x', 0x7f});
-  check(std::strcmp(delete_control.datetime_original.state(), "invalid") ==
+  check(std::strcmp(delete_control.camera.datetime_original.state(), "invalid") ==
             0,
         "reject non-printable ASCII");
 
-  Capture embedded_nul;
+  Captures embedded_nul;
   invoke_callback(embedded_nul, 0x9003, 2, 3, {'x', 0, 'y'});
-  check(std::strcmp(embedded_nul.datetime_original.state(), "invalid") == 0,
+  check(std::strcmp(embedded_nul.camera.datetime_original.state(), "invalid") == 0,
         "reject embedded NUL");
 
-  Capture truncated;
+  Captures truncated;
   invoke_callback(truncated, 0x9003, 2, 3, {'x', 'y'});
-  check(std::strcmp(truncated.datetime_original.state(), "invalid") == 0,
+  check(std::strcmp(truncated.camera.datetime_original.state(), "invalid") == 0,
         "reject truncated datastream read");
 
-  Capture trailing_nuls;
+  Captures trailing_nuls;
   invoke_callback(trailing_nuls, 0x9003, 2, 3, {'x', 0, 0});
-  check(std::strcmp(trailing_nuls.datetime_original.state(), "present") == 0 &&
-            trailing_nuls.datetime_original.value == "x",
+  check(std::strcmp(trailing_nuls.camera.datetime_original.state(), "present") == 0 &&
+            trailing_nuls.camera.datetime_original.value == "x",
         "trim trailing NUL bytes");
 }
 
 void test_duplicate_values_and_json() {
-  Capture identical;
+  Captures identical;
   invoke_text(identical, 0x9003, "same");
   invoke_callback(identical, 0x9003, 2, 6, {'s', 'a', 'm', 'e', 0, 0});
-  check(std::strcmp(identical.datetime_original.state(), "present") == 0 &&
-            identical.datetime_original.value == "same",
+  check(std::strcmp(identical.camera.datetime_original.state(), "present") == 0 &&
+            identical.camera.datetime_original.value == "same",
         "allow identical duplicates after NUL trimming");
 
-  Capture conflicting;
+  Captures conflicting;
   invoke_text(conflicting, 0x9003, "first");
   invoke_text(conflicting, 0x9003, "second");
-  check(std::strcmp(conflicting.datetime_original.state(), "ambiguous") == 0,
+  check(std::strcmp(conflicting.camera.datetime_original.state(), "ambiguous") == 0,
         "mark conflicting duplicates ambiguous");
-  check(serialize_field("datetime_original", conflicting.datetime_original)
+  check(serialize_field("datetime_original", conflicting.camera.datetime_original)
             .find("\"value\"") == std::string::npos,
         "omit ambiguous value");
 
-  Capture invalid_duplicate;
+  Captures invalid_duplicate;
   invoke_text(invalid_duplicate, 0x9003, "valid");
   invoke_callback(invalid_duplicate, 0x9003, 2, 3, {'x', 0, 'y'});
-  check(std::strcmp(invalid_duplicate.datetime_original.state(), "invalid") ==
+  check(std::strcmp(invalid_duplicate.camera.datetime_original.state(), "invalid") ==
             0,
         "invalid duplicate cannot leave a present value");
   check(serialize_field("datetime_original",
-                        invalid_duplicate.datetime_original)
+                        invalid_duplicate.camera.datetime_original)
             .find("\"value\"") == std::string::npos,
         "omit invalid value");
 
@@ -298,6 +312,7 @@ void test_maximum_byte_bounds_and_file_preflight() {
 int main() {
   test_zero_argument_json_contract();
   test_exact_tag_selection();
+  test_first_directory();
   test_invalid_values();
   test_duplicate_values_and_json();
   test_maximum_byte_bounds_and_file_preflight();

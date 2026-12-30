@@ -16,7 +16,8 @@ type lookedAt struct {
 	importQueue
 	importer
 	inputStore
-	looks atomic.Int32
+	looks, cleared atomic.Int32
+	search         time.Duration // how long it takes to look for more photos
 }
 
 func (queue *lookedAt) ClaimChoice(context.Context, string, jobs.Choice, string) (jobs.Job, bool, error) {
@@ -24,9 +25,34 @@ func (queue *lookedAt) ClaimChoice(context.Context, string, jobs.Choice, string)
 	return jobs.Job{}, false, nil
 }
 
-func (*lookedAt) TopUpImports(context.Context) (bool, error) { return false, nil }
+func (queue *lookedAt) TopUpImports(context.Context) (bool, error) {
+	time.Sleep(queue.search)
+	return false, nil
+}
 
-func (*lookedAt) Reclaim(context.Context) (int, error) { return 0, nil }
+func (queue *lookedAt) Reclaim(context.Context) (int, error) {
+	queue.cleared.Add(1)
+	return 0, nil
+}
+
+func TestALongSearchForPhotosDoesNotDelayTheClearing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		queue := &lookedAt{search: 10 * time.Second}
+		worker, err := NewImports(queue, queue, queue, SourceOptions{WorkerID: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		if err := worker.Run(ctx, 5*time.Second, nil, false, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if cleared := queue.cleared.Load(); cleared < 9 {
+			t.Errorf("cleared %d times in a minute, want once every five seconds after the search", cleared)
+		}
+	})
+}
 
 func TestAnUrgentJobEndsThePauseOfTheImports(t *testing.T) {
 	t.Parallel()

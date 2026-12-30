@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -236,6 +237,31 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 			t.Errorf("sizes = %v, %v", got, err)
 		}
 	})
+
+	// A dark photo stays dark, and is lightened only by as much as all others or as
+	// the file asks for.
+	for stops, want := range map[int32]uint8{0: 58, 2: 117} {
+		t.Run(fmt.Sprintf("light of a RAW photo, %d stops", stops), func(t *testing.T) {
+			fields := append(testmedia.WithPicture(nil, true), testmedia.EXIFField{Tag: 0xc62a, Value: testmedia.SignedFractions{{stops, 1}}})
+			pixels := slices.IndexFunc(fields, func(field testmedia.EXIFField) bool { return field.Tag == 0x0111 })
+			fields[pixels].Value = uint32(len(testmedia.EXIF("II*\x00", fields, nil, nil)))
+			contents := append(testmedia.EXIF("II*\x00", fields, nil, nil), bytes.Repeat([]byte{0, 8}, 64*48)...)
+			err := renderer.RenderPreviews(t.Context(), previewSource(contents, 64, 48, imageformat.FormatDNG),
+				[]PreviewSize{PreviewSmall}, balancedJPEG, func(file PreviewFile) error {
+					picture, err := jpeg.Decode(file.Reader)
+					if err != nil {
+						return err
+					}
+					if got := color.GrayModel.Convert(picture.At(32, 24)).(color.Gray).Y; max(got, want)-min(got, want) > 6 {
+						t.Errorf("light = %d, want about %d", got, want)
+					}
+					return nil
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 
 	t.Run("incomplete file", func(t *testing.T) {
 		contents := previewJPEG(t, colours)

@@ -57,6 +57,18 @@ describe('page with photos', () => {
     expect(screen.queryByRole('toolbar')).toBeNull();
   });
 
+  it.each([
+    { knows: 'what photos show', suggestions: [{ kind: 'meaning', label: 'old car', condition: { meaning: 'old car' } }], href: '/?is=raw&meaning=old+car' },
+    { knows: 'only words', suggestions: [], href: undefined },
+    { knows: 'what photos show, for two of them', more: '&words=boat', suggestions: [{ kind: 'meaning', label: 'old car', condition: { meaning: 'old car' } }], href: undefined }
+  ])('leads on from words that are nowhere, in a gallery that knows $knows', async ({ suggestions, href, more = '' }) => {
+    fakeServer({ 'GET /api/v1/photos/months': nothing, 'GET /api/v1/photos/suggestions': { suggestions } });
+    const within = `?is=raw&words=old+car${more}`;
+    render(Photos, { question: questionIn(within), within, search: true });
+    expect(await screen.findByText(href ? /^The gallery has looked for “old car” in names/ : 'Take one of the labels away to see more.')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Photos that show “old car”' })?.getAttribute('href')).toBe(href);
+  });
+
   it('says what search by meaning does not know yet', async () => {
     const photos = monthOfPhotos('2024-07', 3);
     fakeServer({ 'GET /api/v1/photos': { photos, next: null, unprepared: 1204 }, 'POST /api/v1/previews/requests': { photos: [] } });

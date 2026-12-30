@@ -41,7 +41,9 @@ func ValidateHeader(format Format, header []byte) error {
 		valid = len(header) >= 4 && (bytes.Equal(header[:4], []byte{'I', 'I', 'R', 'O'}) ||
 			bytes.Equal(header[:4], []byte{'M', 'M', 'O', 'R'}))
 	case FormatRW2:
-		valid = len(header) >= 4 && bytes.Equal(header[:4], []byte{'I', 'I', 'U', 0})
+		valid = hasPanasonicHeader(header)
+	case FormatRAW:
+		valid = hasClassicTIFFHeader(header) || hasPanasonicHeader(header)
 	}
 	if !valid {
 		return fmt.Errorf("bytes do not match declared image format %d", format)
@@ -58,6 +60,10 @@ func hasTIFFHeader(header []byte) bool {
 func hasClassicTIFFHeader(header []byte) bool {
 	return len(header) >= 4 &&
 		(bytes.Equal(header[:4], []byte{'I', 'I', 42, 0}) || bytes.Equal(header[:4], []byte{'M', 'M', 0, 42}))
+}
+
+func hasPanasonicHeader(header []byte) bool {
+	return len(header) >= 4 && bytes.Equal(header[:4], []byte{'I', 'I', 'U', 0})
 }
 
 func hasISOBMFFBrand(header []byte, accepted ...string) bool {

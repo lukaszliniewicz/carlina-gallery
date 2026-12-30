@@ -48,8 +48,12 @@ func TestWhatTheChoicesMeanForAGallery(t *testing.T) {
 		t.Errorf("choices without photos: %+v, %+v", jpeg, large)
 	}
 
-	// The next ones are found, but have not been read.
+	// The next ones are found, but have not been read. The first of them is here already.
 	f.AddFolderPhoto(t, f.original())
+	unread := f.photo(t)
+	f.exec(t, `UPDATE carlina.asset_revisions SET state = 'pending_metadata' WHERE revision_id = $1`, unread.RevisionID)
+	f.exec(t, `UPDATE carlina.jobs SET state = 'queued', finished_at = NULL
+		WHERE job_id = (SELECT inspection_job_id FROM carlina.asset_revisions WHERE revision_id = $1)`, unread.RevisionID)
 	f.exec(t, `UPDATE carlina.source_bindings SET waiting = 99`)
 	f.SetTrashed(t, f.photo(t).AssetID, true)
 	read(4)
@@ -62,6 +66,8 @@ func TestWhatTheChoicesMeanForAGallery(t *testing.T) {
 	about("the space that three sizes still need", large.MoreBytes, 100*872e3)
 	about("the time for two sizes", jpeg.Seconds, 100*newSeconds/gain(4, false))
 	about("the time for three sizes as JPEG XL", large.Seconds, 100*(newSeconds+largeSeconds+jxlSeconds+jxlLargeSeconds)/gain(4, false))
+
+	f.SetTrashed(t, unread.AssetID, true)
 
 	// Then most are there. They take half of what the table says, and twice the time.
 	f.exec(t, `UPDATE carlina.source_bindings SET waiting = 0`)

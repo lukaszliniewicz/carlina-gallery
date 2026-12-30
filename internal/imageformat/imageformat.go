@@ -31,6 +31,7 @@ const (
 	FormatRAF
 	FormatORF
 	FormatRW2
+	FormatRAW
 	FormatTIFF
 )
 
@@ -62,6 +63,8 @@ var descriptors = [...]Descriptor{
 	FormatRAF:  {Format: FormatRAF, MIME: "image/x-carlina-raf", Suffix: ".raf", Raw: true, ResponseMIME: "application/octet-stream"},
 	FormatORF:  {Format: FormatORF, MIME: "image/x-carlina-orf", Suffix: ".orf", Raw: true, ResponseMIME: "application/octet-stream"},
 	FormatRW2:  {Format: FormatRW2, MIME: "image/x-carlina-rw2", Suffix: ".rw2", Raw: true, ResponseMIME: "application/octet-stream"},
+	// Several makers have used this ending, so the file itself has to say what it is.
+	FormatRAW: {Format: FormatRAW, MIME: "image/x-carlina-raw", Suffix: ".raw", Raw: true, ResponseMIME: "application/octet-stream"},
 }
 
 var formatsBySuffix = map[string]Format{
@@ -83,6 +86,7 @@ var formatsBySuffix = map[string]Format{
 	".raf":  FormatRAF,
 	".orf":  FormatORF,
 	".rw2":  FormatRW2,
+	".raw":  FormatRAW,
 }
 
 var formatsByMIME = map[string]Format{
@@ -122,6 +126,9 @@ var formatsByMIME = map[string]Format{
 	"image/x-carlina-rw2":    FormatRW2,
 	"image/x-panasonic-rw2":  FormatRW2,
 	"image/x-panasonic-raw2": FormatRW2,
+	"image/x-carlina-raw":    FormatRAW,
+	"image/x-panasonic-raw":  FormatRAW, // What Linux calls every file with this ending.
+	"image/x-panasonic-rw":   FormatRAW,
 }
 
 // Describe returns the descriptor for a supported Format.

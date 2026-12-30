@@ -1,0 +1,31 @@
+Give all RAW photos the same light.
+
+LibRaw would brighten each photo until one pixel in a hundred is white, which
+turns an evening into a day. This lightens all of them alike, by about as much as
+cameras do for their own JPEGs, and keeps the detail in what is bright. A DNG
+says how much more its camera needs, of which LibRaw gives up to eight times.
+
+--- a/libvips/foreign/dcrawload.c
++++ b/libvips/foreign/dcrawload.c
+@@ -40,6 +40,7 @@
+ #endif /*HAVE_CONFIG_H*/
+ #include <glib/gi18n-lib.h>
+ 
++#include <math.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ 
+@@ -391,6 +392,13 @@
+ 	 */
+ 	if (vips_foreign_load_dcraw_open(raw))
+ 		return -1;
++
++	float stops = raw->raw_processor->color.dng_levels.baseline_exposure;
++	libraw_output_params_t *params = &raw->raw_processor->params;
++	params->no_auto_bright = 1;
++	params->exp_correc = 1;
++	params->exp_shift = 2.2F * (stops > -5 && stops < 5 ? exp2f(stops) : 1);
++	params->exp_preser = 1;
+ 
+ 	result = libraw_unpack(raw->raw_processor);
+ 	if (result != LIBRAW_SUCCESS) {

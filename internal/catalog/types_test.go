@@ -89,6 +89,8 @@ func TestValidateMediaHeader(t *testing.T) {
 		{imageformat.FormatORF, []byte{'I', 'I', 'R', 'O'}},
 		{imageformat.FormatORF, []byte{'M', 'M', 'O', 'R'}},
 		{imageformat.FormatRW2, []byte{'I', 'I', 'U', 0}},
+		{imageformat.FormatRAW, []byte{'I', 'I', 'U', 0}},
+		{imageformat.FormatRAW, []byte{'M', 'M', 0, 42}},
 	}
 	for _, test := range tests {
 		if err := validateMediaHeader(test.format, test.header); err != nil {
@@ -105,6 +107,7 @@ func TestValidateMediaHeader(t *testing.T) {
 		{imageformat.FormatRAF, []byte("not-fujifilm")},
 		{imageformat.FormatORF, []byte{'I', 'I', 42, 0}},
 		{imageformat.FormatRW2, []byte{'I', 'I', 42, 0}},
+		{imageformat.FormatRAW, []byte("any other data")},
 	} {
 		if err := validateMediaHeader(test.format, test.header); err != nil {
 			continue

@@ -172,9 +172,16 @@ func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFac
 	return found, nil
 }
 
+// countPhotos counts those that are there and those that are coming in. A photo whose
+// details are still being read is among both. The jobs that read them are few, while
+// asking every photo would take long.
 func countPhotos(ctx context.Context, transaction pgx.Tx) (photos int, err error) {
 	err = transaction.QueryRow(ctx, `
 		SELECT (SELECT count(*) FROM carlina.assets WHERE state = 'active' AND current_revision_id IS NOT NULL)
+			- (SELECT count(*) FROM carlina.jobs AS job
+				JOIN carlina.asset_revisions AS revision ON revision.inspection_job_id = job.job_id
+				JOIN carlina.assets AS asset ON asset.asset_id = revision.asset_id AND asset.current_revision_id = revision.revision_id
+				WHERE job.state IN ('queued', 'waiting', 'running') AND revision.state = 'pending_metadata' AND asset.state = 'active')
 			+ (SELECT COALESCE(sum(waiting), 0) FROM carlina.source_bindings WHERE state = 'active')`).Scan(&photos)
 	return photos, err
 }

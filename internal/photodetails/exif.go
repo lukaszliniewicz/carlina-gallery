@@ -185,9 +185,13 @@ func (tags *tiff) offset(field tiffField) uint32 {
 
 func (tags *tiff) fields() exifFields {
 	main := tags.directory(tags.start)
+	settings := main // The RAW files of some phones have everything in one directory.
+	if main[tagEXIF].count > 0 {
+		settings = tags.directory(tags.offset(main[tagEXIF]))
+	}
 	return joinEXIF(
 		tags.mainFields(main),
-		tags.cameraFields(tags.directory(tags.offset(main[tagEXIF]))),
+		tags.cameraFields(settings),
 		tags.placeFields(tags.directory(tags.offset(main[tagGPS]))))
 }
 

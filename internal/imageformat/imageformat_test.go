@@ -18,6 +18,7 @@ func TestRawDescriptorsAndCaseInsensitiveSuffixes(t *testing.T) {
 		{name: "Camera.RAF", want: FormatRAF, mime: "image/x-carlina-raf"},
 		{name: "Camera.OrF", want: FormatORF, mime: "image/x-carlina-orf"},
 		{name: "Camera.rW2", want: FormatRW2, mime: "image/x-carlina-rw2"},
+		{name: "Camera.raw", want: FormatRAW, mime: "image/x-carlina-raw"},
 	} {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
@@ -76,6 +77,8 @@ func TestResolveCanonicalizesAliasesAndRejectsMismatches(t *testing.T) {
 		{name: "jpeg alias", filename: "photo.JPEG", media: "IMAGE/JPG", want: "image/jpeg"},
 		{name: "tiff alias", filename: "scan.TIFF", media: "application/tiff", want: "image/tiff"},
 		{name: "raw provider alias", filename: "photo.NEF", media: "image/x-nikon-nef", want: "image/x-carlina-nef"},
+		{name: "raw as Linux names it", filename: "photo.raw", media: "image/x-panasonic-rw", want: "image/x-carlina-raw"},
+		{name: "raw as Linux names it, with a different ending", filename: "photo.rw2", media: "image/x-panasonic-rw", wantErr: true},
 		{name: "raw typed extensionless", filename: "camera", media: "image/x-canon-cr3", want: "image/x-carlina-cr3"},
 		{name: "browser typed extensionless", filename: "photo", media: "image/jpeg", want: "image/jpeg"},
 		{name: "generic suffix", filename: "photo.RAF", media: "application/octet-stream", want: "image/x-carlina-raf"},

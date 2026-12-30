@@ -75,6 +75,8 @@ func TestDetailsWithLibvips(t *testing.T) {
 		{"HEIC", converted(".heic"), imageformat.FormatHEIC, ""},
 		{"TIFF", testmedia.EXIF("II*\x00", testmedia.WithPicture(edited, false), camera, place), imageformat.FormatTIFF, "The lake"},
 		{"DNG", testmedia.EXIF("II*\x00", testmedia.WithPicture(edited, true), camera, place), imageformat.FormatDNG, "The lake"},
+		// As some phones write it.
+		{"DNG with one directory", testmedia.EXIF("II*\x00", append(testmedia.WithPicture(edited, true), camera...), nil, place), imageformat.FormatDNG, "The lake"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			digest := sha256.Sum256(test.contents)
