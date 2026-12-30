@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
 import { library, session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos } from '../../test/photos';
@@ -105,6 +105,33 @@ describe('an order that changes', () => {
     resolve({ photos: 300, finished: 0, samples: [] });
     expect(await screen.findByRole('checkbox', { name: /^Try it/ })).toBeTruthy();
     await waitFor(() => expect(start.disabled).toBe(false));
+  });
+
+  it('counts what is chosen now when the number has changed', async () => {
+    let refuse = (_: unknown) => {};
+    server.on('POST /api/v1/queue', ({ body }: RecordedRequest) => ('expected' in (body as object)
+      ? new Promise((resolve) => (refuse = resolve)) : { photos: (body as Order).details.includes('text') ? 7 : 5, finished: 0, samples: [] }));
+    const { user } = open();
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'Start' });
+    await waitFor(() => expect(start.disabled).toBe(false));
+    await user.click(start);
+    await user.click(screen.getByRole('checkbox', { name: 'Text in the photo' }));
+    expect(await screen.findByRole('heading', { name: 'Describe 7 photos' })).toBeTruthy();
+    refuse(status(409, { error: { code: 'other_number', message: 'there are other photos now' } }));
+    expect((await screen.findByRole('alert')).textContent).toContain('The number of photos has changed');
+    await waitFor(() => expect(start.disabled).toBe(false));
+  });
+
+  it('counts again by itself if the server did not answer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    server.on('POST /api/v1/queue', status(503));
+    open();
+    expect((await screen.findByRole('alert')).textContent).toContain('tries again by itself');
+    server.on('POST /api/v1/queue', { photos: 5, finished: 0, samples: [] });
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(await screen.findByRole('heading', { name: 'Describe 5 photos' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('leaves the page alone when somebody has closed the dialog meanwhile', async () => {
