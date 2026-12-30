@@ -10,6 +10,8 @@ COPY docker/init-database.sql /docker-entrypoint-initdb.d/10-gallery.sql
 # a volume. The base image wants a password for connections over a network, and
 # there are none.
 ENV POSTGRES_HOST_AUTH_METHOD=trust
+LABEL org.opencontainers.image.source=https://github.com/lukaszliniewicz/carlina-gallery \
+    org.opencontainers.image.description="The database of Carlina Gallery"
 CMD ["postgres", "-c", "listen_addresses="]
 
 # While the database is being created, a temporary server already answers. The

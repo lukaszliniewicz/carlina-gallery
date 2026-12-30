@@ -1,7 +1,9 @@
 name: Release
 
 # A tag such as v1.2.3 publishes the images of that version, for ordinary computers and for
-# ARM, such as a Raspberry Pi. A pull request that changes how they are built only tries it.
+# ARM, such as a Raspberry Pi. It also prepares the release with the archive that people
+# download, as a draft: somebody writes what is new and publishes it.
+# A pull request that changes how the images are built only tries that.
 on:
   push:
     tags: ["v*"]
@@ -79,12 +81,15 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
+      contents: write
       packages: write
     env:
       TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
-      - run: |
+      - name: Publish the images
+        run: |
           version=${GITHUB_REF_NAME#v}
           echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           for image in "$IMAGE" "$IMAGE-database"; do
@@ -93,3 +98,12 @@ jobs:
             if [[ $version != *-* ]]; then names+=(--tag "$image:${version%.*}" --tag "$image:latest"); fi
             docker buildx imagetools create "${names[@]}" "$image:$version-amd64" "$image:$version-arm64"
           done
+
+      - name: Prepare the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/release-archive.sh carlina-gallery.tar.gz
+          options=(--draft --verify-tag --title "Carlina Gallery ${GITHUB_REF_NAME#v}")
+          if [[ $GITHUB_REF_NAME == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${options[@]}" --notes "" carlina-gallery.tar.gz

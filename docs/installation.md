@@ -1,19 +1,20 @@
 # Installing Carlina Gallery
 
 You need a Linux server or PC with Docker Engine 25 or newer and Compose, and about
-5 GB of free space besides the photos. I test on amd64.
+5 GB of free space besides the photos. It runs on ordinary computers (amd64) and on 64-bit
+ARM, such as a Raspberry Pi. I test it on the former.
 
 ## Start it
 
 ```sh
-git clone https://github.com/lukaszliniewicz/carlina-gallery.git
+curl -L https://github.com/lukaszliniewicz/carlina-gallery/releases/latest/download/carlina-gallery.tar.gz | tar xz
 cd carlina-gallery
-docker compose up --build --detach
+docker compose up --detach
 ```
 
-The first start builds the image and takes several minutes. Then open
-<http://localhost:8088>, or the same port on a server in your home, and create your
-account.
+This makes the folder `carlina-gallery` with the file for Compose and the scripts for
+backups, and downloads the programs. After a few minutes, open <http://localhost:8088>, or
+the same port on a server in your home, and create your account.
 
 Do this right away: whoever opens a new gallery first becomes its administrator. An
 hour after the start that is no longer possible. `docker compose restart gallery` then
@@ -289,7 +290,9 @@ takes at any time, and it reads fewer photos at the same time to suit that. The 
 
 ## Let an assistant set it up
 
-An assistant such as Claude Code, Codex or opencode can do most of this with you.
+An assistant such as Claude Code, Codex or [OpenCode](https://opencode.ai) can do most of this
+with you. OpenCode is free and has free models for which you need no account. Some of them
+learn from what you write, so keep passwords and private things out of it.
 
 **Before the first account** it needs a terminal on the server. Give it this page. It can
 install and start the gallery, write your photo folders into `compose.override.yaml`, and
@@ -343,13 +346,27 @@ unless its configuration has `client_max_body_size 0;`.
 
 ## Update
 
-```sh
-git pull
-docker compose up --build --detach
-```
+1. Make a [backup](#back-up-and-restore), because an older version cannot read the database
+   of a newer one.
+2. Look under [Releases](https://github.com/lukaszliniewicz/carlina-gallery/releases) what is
+   new. If it says there that `compose.yaml` or the scripts have changed, run the first line of
+   [Start it](#start-it) again, in the folder above that of the gallery. Your `.env` and
+   `compose.override.yaml` stay as they are.
+3. In the folder of the gallery, get the new version and start it:
 
-The database is brought up to date at the start. Until the first release, an update
-can also require a new, empty database; the pull request that causes it says so.
+   ```sh
+   docker compose pull
+   docker compose up --detach
+   ```
+
+The database is brought up to date at the start.
+
+To choose the version yourself, write it into `.env`. With `0.9` you get only corrections of
+that version, and with `0.9.0` nothing changes until you change the number:
+
+```sh
+GALLERY_VERSION=0.9
+```
 
 ## Back up and restore
 
@@ -366,8 +383,8 @@ It does not contain your own photo folders, `.env` or `compose.override.yaml`. I
 always shows the latest state: if you want to go back further, let a backup program
 such as restic or Borg keep versions of the folder.
 
-To restore, on the same machine or a new one, put `.env` and `compose.override.yaml`
-back and run this in place of `docker compose up`:
+To restore, on the same machine or a new one, download the gallery as at the start, put
+`.env` and `compose.override.yaml` back, and run this in place of `docker compose up`:
 
 ```sh
 scripts/restore.sh /mnt/backup/gallery

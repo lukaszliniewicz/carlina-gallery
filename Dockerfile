@@ -213,5 +213,8 @@ ENV CARLINA_ENVIRONMENT=production \
     CARLINA_BROWSER_UPLOAD_SPOOL_DIRECTORY=/data/uploads \
     CARLINA_PHOTO_DIRECTORY=/photos
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --start-interval=2s CMD ["galleryd", "health"]
+LABEL org.opencontainers.image.source=https://github.com/lukaszliniewicz/carlina-gallery \
+    org.opencontainers.image.description="A photo manager for your own server" \
+    org.opencontainers.image.licenses=MIT
 ENTRYPOINT ["galleryd"]
 CMD ["start"]

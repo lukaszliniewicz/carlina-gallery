@@ -16,6 +16,11 @@ jobs:
   image:
     name: Build the image
     runs-on: ubuntu-24.04
+    env:
+      # The name in compose.yaml, also in a copy of this repository, and a version that is
+      # only here. So Compose takes the images that were built just now.
+      IMAGE: ghcr.io/lukaszliniewicz/carlina-gallery
+      GALLERY_VERSION: test
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -28,7 +33,7 @@ jobs:
         with:
           context: .
           load: true
-          tags: carlina-gallery
+          tags: ${{ env.IMAGE }}:test
           build-args: |
             REVISION=${{ github.sha }}
           cache-from: type=gha
@@ -36,10 +41,10 @@ jobs:
 
       - name: Look inside
         run: |
-          docker image ls carlina-gallery
-          docker run --rm carlina-gallery --version
-          docker run --rm --entrypoint sh carlina-gallery -c 'vips --vips-config; vips -l foreign | grep -iE "load|save" | cut -c1-90; carlina-libraw-capabilities; ls -l /usr/share/color/icc'
-          docker run --rm --entrypoint sh carlina-gallery -c 'cd /usr/local/share/licences && find . -type f | sort; grep "^## " /usr/local/share/carlina-gallery/web/licences.md'
+          docker image ls "$IMAGE"
+          docker run --rm "$IMAGE:test" --version
+          docker run --rm --entrypoint sh "$IMAGE:test" -c 'vips --vips-config; vips -l foreign | grep -iE "load|save" | cut -c1-90; carlina-libraw-capabilities; ls -l /usr/share/color/icc'
+          docker run --rm --entrypoint sh "$IMAGE:test" -c 'cd /usr/local/share/licences && find . -type f | sort; grep "^## " /usr/local/share/carlina-gallery/web/licences.md'
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -47,12 +52,17 @@ jobs:
           go-version-file: .go-version
 
       - name: Read and render photos inside the image
-        run: scripts/test-image.sh carlina-gallery
+        run: scripts/test-image.sh "$IMAGE:test"
 
+      # From the archive that people download.
       - name: Install the gallery
         run: |
-          docker compose build database
-          docker compose up --detach --no-build --wait --wait-timeout 180
+          docker build --file docker/database.Dockerfile --tag "$IMAGE-database:test" .
+          scripts/release-archive.sh "$RUNNER_TEMP/carlina-gallery.tar.gz"
+          cd "$RUNNER_TEMP"
+          tar xzf carlina-gallery.tar.gz
+          cd carlina-gallery
+          docker compose up --detach --wait --wait-timeout 180
 
       - name: Set up Node
         uses: actions/setup-node@v7
@@ -72,24 +82,24 @@ jobs:
       - name: Replace the containers and use it again
         run: |
           docker compose down
-          docker compose up --detach --no-build --wait --wait-timeout 180
+          docker compose up --detach --wait --wait-timeout 180
           cd dev
           npx playwright test --config playwright.installation.config.mjs --grep "new containers"
 
       - name: Back up, lose everything and restore
         run: |
-          scripts/backup.sh "$RUNNER_TEMP/backup"
+          "$RUNNER_TEMP/carlina-gallery/scripts/backup.sh" "$RUNNER_TEMP/backup"
           # A copy that fails leaves everything that the former one needs.
           leftover="$RUNNER_TEMP/backup/data/previews/gone.jpg"
           touch "$leftover"
           docker compose stop database
           if scripts/backup.sh "$RUNNER_TEMP/backup"; then echo "copied a database that was off"; exit 1; fi
           test -e "$leftover"
-          docker compose up --detach --no-build --wait --wait-timeout 180
+          docker compose up --detach --wait --wait-timeout 180
           scripts/backup.sh "$RUNNER_TEMP/backup"
           test ! -e "$leftover"
           docker compose down --volumes
-          docker compose up --detach --no-build --wait --wait-timeout 180
+          docker compose up --detach --wait --wait-timeout 180
           if scripts/backup.sh "$RUNNER_TEMP/backup"; then echo "a new gallery replaced the backup"; exit 1; fi
           scripts/restore.sh "$RUNNER_TEMP/backup"
           (cd dev && npx playwright test --config playwright.installation.config.mjs --grep "new containers")
@@ -109,7 +119,7 @@ jobs:
           EOF
           docker compose run --rm --no-deps --user 0:0 --cap-add CHOWN --cap-add DAC_READ_SEARCH \
             --entrypoint chown gallery --recursive "$(id -u):$(id -g)" /data
-          docker compose up --detach --no-build --wait --wait-timeout 180
+          docker compose up --detach --wait --wait-timeout 180
           docker compose exec -T gallery ls /photos/Pictures/photo.jpg
           (cd dev && npx playwright test --config playwright.installation.config.mjs --grep "new containers")
 
@@ -140,7 +150,7 @@ jobs:
             sed 's/photos.example.com/photos.localhost/; s/^}/    tls internal\n    bind 127.0.0.1\n}/' | tee "$RUNNER_TEMP/Caddyfile"
           grep --quiet reverse_proxy "$RUNNER_TEMP/Caddyfile"
           printf '%s\n' "GALLERY_ADDRESS=$GALLERY_URL" GALLERY_PORT=127.0.0.1:8088 > .env
-          docker compose up --detach --no-build --wait --wait-timeout 180
+          docker compose up --detach --wait --wait-timeout 180
           docker run --detach --name proxy --network host --volume "$RUNNER_TEMP/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2
           curl --silent --insecure --retry 20 --retry-all-errors --retry-delay 1 --output /dev/null "$GALLERY_URL"
           cd dev
