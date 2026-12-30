@@ -42,6 +42,11 @@ func lock(ctx context.Context, transaction pgx.Tx, libraryID string) error {
 // wake makes sure that a job sees who is waiting in a library. If there is one, this
 // holds it until the end of the transaction, so that it cannot end just before.
 func wake(ctx context.Context, transaction pgx.Tx, libraryID string) error {
+	return wakeIf(ctx, transaction, libraryID, "TRUE")
+}
+
+// wakeIf leaves a job alone for which the condition is not true once it is locked.
+func wakeIf(ctx context.Context, transaction pgx.Tx, libraryID, condition string) error {
 	if _, err := transaction.Exec(ctx, `
 		INSERT INTO carlina.jobs AS job (queue, kind, idempotency_key, priority, payload)
 		VALUES ('media', $2, 'people:' || $1, $3, jsonb_build_object('library_id', $1::text))
@@ -52,7 +57,8 @@ func wake(ctx context.Context, transaction pgx.Tx, libraryID string) error {
 			last_error_code = CASE WHEN job.finished_at IS NULL THEN job.last_error_code END,
 			last_error_message = CASE WHEN job.finished_at IS NULL THEN job.last_error_message END,
 			cancel_requested_at = CASE WHEN job.finished_at IS NULL THEN job.cancel_requested_at END,
-			finished_at = NULL, updated_at = statement_timestamp()`, libraryID, JobKind, jobPriority); err != nil {
+			finished_at = NULL, updated_at = statement_timestamp()
+		WHERE `+condition, libraryID, JobKind, jobPriority); err != nil {
 		return fmt.Errorf("ask for the sorting of faces: %w", err)
 	}
 	return nil
@@ -119,19 +125,20 @@ func compare(ctx context.Context, transaction pgx.Tx, model, libraryID string, f
 // Resume calls the job again for whoever has been waiting since it has failed for good.
 // It leaves ten minutes for whatever was wrong to pass.
 func Resume(ctx context.Context, transaction pgx.Tx) error {
+	const rested = `finished_at <= statement_timestamp() - interval '10 minutes'`
 	rows, _ := transaction.Query(ctx, `
 		SELECT library_id::text FROM carlina.libraries AS library
 		WHERE EXISTS (SELECT FROM carlina.people AS person WHERE person.library_id = library.library_id AND waiting_since IS NOT NULL)
 		  AND NOT EXISTS (
-			SELECT FROM carlina.jobs WHERE idempotency_key = 'people:' || library_id
-			  AND (finished_at IS NULL OR finished_at > statement_timestamp() - interval '10 minutes'))
+			SELECT FROM carlina.jobs WHERE idempotency_key = 'people:' || library_id AND (`+rested+`) IS NOT TRUE)
 		ORDER BY library_id`)
 	libraries, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return fmt.Errorf("look for faces that are waiting: %w", err)
 	}
 	for _, library := range libraries {
-		if err := wake(ctx, transaction, library); err != nil {
+		// Somebody else may have called it meanwhile, and it has failed once more.
+		if err := wakeIf(ctx, transaction, library, "job."+rested); err != nil {
 			return err
 		}
 	}

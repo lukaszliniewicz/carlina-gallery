@@ -39,6 +39,9 @@ const (
 	mediaClaimInterval = 100 * time.Millisecond
 	// mediaPaceInterval is how long another pace takes to apply.
 	mediaPaceInterval = 2 * time.Second
+	// mediaRecoveryInterval is the pause between two looks for new photos whose worker
+	// is gone.
+	mediaRecoveryInterval = time.Minute
 )
 
 type mediaInspector interface {
@@ -97,6 +100,8 @@ type MediaWorker struct {
 	waitedMemory     *semaphore.Weighted
 	// waiting is how many photos wait for sharedMemory.
 	waiting atomic.Int32
+	// recoverEvery is mediaRecoveryInterval except in tests.
+	recoverEvery time.Duration
 	// genericFailure is injectable only for focused worker tests. Production
 	// instances leave it nil and use the durable jobs repository below.
 	genericFailure func(context.Context, jobs.Lease, jobs.Failure) (jobs.Job, error)
@@ -165,7 +170,7 @@ func NewMedia(
 		catalog: catalogRepository, jobs: jobRepository, stores: storeMap,
 		inspector: inspector, deepZoomRenderer: options.DeepZoomRenderer,
 		sharedMemory: semaphore.NewWeighted(options.Memory.Shared), waitedMemory: semaphore.NewWeighted(options.Memory.Waited),
-		options: options,
+		recoverEvery: mediaRecoveryInterval, options: options,
 	}
 	return worker, nil
 }
@@ -191,9 +196,19 @@ func (worker *MediaWorker) RunOnce(ctx context.Context, maximumJobs int) (MediaS
 	if maximumJobs < 1 || maximumJobs > 10_000 {
 		return MediaSummary{}, fmt.Errorf("media maximum jobs must be between 1 and 10000")
 	}
-	recoveryLimit := min(maximumJobs, 1000)
-	if _, err := worker.catalog.ReapExpiredInspections(ctx, recoveryLimit); err != nil {
-		return MediaSummary{}, fmt.Errorf("reap expired media inspections: %w", err)
+	recovered := time.Time{}
+	recoverInspections := func() error {
+		if time.Since(recovered) < worker.recoverEvery {
+			return nil
+		}
+		recovered = time.Now()
+		if _, err := worker.catalog.ReapExpiredInspections(ctx, min(maximumJobs, 1000)); err != nil {
+			return fmt.Errorf("reap expired media inspections: %w", err)
+		}
+		return nil
+	}
+	if err := recoverInspections(); err != nil {
+		return MediaSummary{}, err
 	}
 	places, asked := 1, time.Time{}
 	return runMediaJobs(ctx, maximumJobs, func() int {
@@ -204,7 +219,13 @@ func (worker *MediaWorker) RunOnce(ctx context.Context, maximumJobs int) (MediaS
 			}
 		}
 		return places
-	}, worker.claim, worker.process)
+	}, func(ctx context.Context, waited bool) (jobs.Job, bool, error) {
+		// So many jobs can take hours.
+		if err := recoverInspections(); err != nil {
+			return jobs.Job{}, false, err
+		}
+		return worker.claim(ctx, waited)
+	}, worker.process)
 }
 
 // claim takes the most urgent job, or only one that somebody waits for. New photos

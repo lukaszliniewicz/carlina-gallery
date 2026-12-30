@@ -56,6 +56,11 @@ func (stub *stubFaces) TopUp(context.Context) (bool, error) {
 	return false, stub.topUp
 }
 
+func (stub *stubFaces) Lost(_ context.Context, faceID string) error {
+	stub.calls = append(stub.calls, "lost "+faceID)
+	return stub.err
+}
+
 func faceHandler(role string, stub *stubFaces, log io.Writer) http.Handler {
 	return New(Dependencies{Identity: authenticatedStub(role), FaceSettings: stub, Logger: slog.New(slog.NewTextHandler(log, nil))})
 }

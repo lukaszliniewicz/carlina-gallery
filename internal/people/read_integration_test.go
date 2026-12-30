@@ -284,6 +284,21 @@ func TestStepsOfAProgram(t *testing.T) {
 		t.Errorf("there is\n%s\nwant\n%s", now, before)
 	}
 
+	// Somebody who loses all faces is gone, and the log still says who it was.
+	eva := g.somebody(t, "", "Eva", photos[1])
+	before = g.everything(t)
+	face := g.text(t, `SELECT face_id::text FROM carlina.person_faces WHERE person_id = $1::uuid`, eva)
+	emptied, err := g.Check(t.Context(), actor, eva, Faces{AreNot: []string{face}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entry(emptied); got != "person changed Eva f 1" || g.text(t, `SELECT count(*)::text FROM carlina.people WHERE person_id = $1::uuid`, eva) != "0" {
+		t.Errorf("the entry about somebody without a face is %q", got)
+	}
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), emptied); err != nil {
+		t.Fatal(err)
+	}
+
 	testsupport.Exec(t, g.pool, `UPDATE carlina.sessions SET revoked_at = clock_timestamp(), revocation_reason = 'disconnected' WHERE session_id = $1::uuid`, program.SessionID)
 	if _, err := g.Change(t.Context(), actor, group, Change{Name: &name}); !errors.Is(err, changelog.ErrEnded) || g.everything(t) != before {
 		t.Errorf("a program whose key has ended gets %v", err)

@@ -112,7 +112,7 @@ func findPhotos(visit *visit, input findInput) ([]mcp.Content, error) {
 
 type lookUpInput struct {
 	Kind   string `json:"kind" jsonschema:"tag, album, folder, place, person, group (the largest groups of faces without a name, and questions whether two are the same person), uploader or camera"`
-	Text   string `json:"text,omitempty" jsonschema:"part of the name, for the best ones. Without it: up to 200 albums, top folders, places or people, all groups, and the most frequent ones of the others"`
+	Text   string `json:"text,omitempty" jsonschema:"part of the name, for the best ones. Without it: up to 200 albums, top folders, places or people, the 60 largest groups, and the most frequent ones of the others"`
 	Folder string `json:"folder,omitempty" jsonschema:"ID of a folder, for the folders in it"`
 	Person string `json:"person,omitempty" jsonschema:"ID of a person or group, for their most typical and their least certain faces. view_photos shows them"`
 }

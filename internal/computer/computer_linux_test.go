@@ -3,6 +3,7 @@ package computer
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -43,8 +44,24 @@ func TestAContainerHasLessMemory(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if limit, used, limited := containerMemory(directory); limit != test.limit || used != test.used || limited != test.limited {
+		if limit, used, limited := containerMemory(directory, newContainer); limit != test.limit || used != test.used || limited != test.limited {
 			t.Errorf("%s: %d of %d are used, %t", name, used, limit, limited)
+		}
+		older := strings.NewReplacer("memory.max", "memory.limit_in_bytes", "memory.current", "memory.usage_in_bytes")
+		for file, text := range test.files {
+			if err := os.Remove(filepath.Join(directory, file)); err != nil {
+				t.Fatal(err)
+			}
+			text = strings.NewReplacer("max", "9223372036854771712", "inactive_file 500", "inactive_file 1\ntotal_inactive_file 500").Replace(text)
+			if err := os.WriteFile(filepath.Join(directory, older.Replace(file)), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if name == "no limit" {
+			test.limit, test.used, test.limited = 9223372036854771712, 5, true
+		}
+		if limit, used, limited := containerMemory(directory, oldContainer); limit != test.limit || used != test.used || limited != test.limited {
+			t.Errorf("%s, in an older container: %d of %d are used, %t", name, used, limit, limited)
 		}
 	}
 }

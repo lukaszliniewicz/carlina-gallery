@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/people"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
 // People knows whose the faces in photos are.
@@ -80,6 +82,11 @@ func registerPeopleRoutes(mux *routes, dependencies Dependencies) {
 			return
 		}
 		delivery, err := dependencies.Gallery.OpenPreviewFile(request.Context(), file)
+		if errors.Is(err, storage.ErrObjectNotFound) {
+			if failed := dependencies.FaceSettings.Lost(request.Context(), file.ID); failed != nil {
+				err = failed
+			}
+		}
 		sendPreview(writer, request, dependencies, file.ID, delivery, err)
 	})
 

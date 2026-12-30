@@ -214,6 +214,43 @@ func request(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
 	return nil
 }
 
+// Lost asks for the cut-out of a face again whose file is gone. A mark is made like a new
+// one. Any other face loses its vectors, because the job that makes them again needs the
+// cut-out for that. Nothing happens while the search is off.
+func (repository *Repository) Lost(ctx context.Context, faceID string) error {
+	err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		chosen, err := lockSettings(ctx, transaction)
+		if err != nil || !chosen.Enabled {
+			return err
+		}
+		var assetID, revisionID string
+		var byHand bool
+		err = transaction.QueryRow(ctx, `
+			SELECT asset.asset_id::text, face.revision_id::text, face.by_hand
+			FROM carlina.faces AS face JOIN carlina.assets AS asset ON asset.current_revision_id = face.revision_id
+			WHERE face.face_id = $1::uuid`, faceID).Scan(&assetID, &revisionID, &byHand)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if byHand {
+			return people.QueueMark(ctx, transaction, assetID, faceID, revisionID)
+		}
+		// The job is locked before the vectors, as in PublishVectors.
+		if err := request(ctx, transaction, []string{assetID}); err != nil {
+			return err
+		}
+		_, err = transaction.Exec(ctx, `DELETE FROM carlina.face_vectors WHERE face_id = $1::uuid`, faceID)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("ask for a lost cut-out: %w", err)
+	}
+	return nil
+}
+
 // Forget removes the faces of photos that are about to be purged. The caller holds
 // the locks on the photos.
 func Forget(ctx context.Context, transaction pgx.Tx, assetIDs []string) error {
