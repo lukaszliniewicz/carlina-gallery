@@ -5,7 +5,6 @@ package people
 import (
 	"context"
 	"math"
-	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -280,13 +279,17 @@ func TestFacesOfOnePersonBecomeAGroup(t *testing.T) {
 // Small faces are too much alike, and uncertain finds are often no faces.
 func TestPoorFacesMakeNoGroups(t *testing.T) {
 	g := newGallery(t)
-	g.arrive(t, seen{name: "a1", pixels: 60}, seen{name: "a2", pixels: 60}, seen{name: "a3", pixels: 60}, seen{name: "a4", score: 0.7})
-	g.expect(t, "a1 | a2 | a3")
+	g.arrive(t, seen{name: "a1", pixels: 60}, seen{name: "a2", pixels: 60}, seen{name: "a3", pixels: 60}, seen{name: "a4", score: 0.7},
+		seen{name: "side1", score: 0.8}, seen{name: "side2", score: 0.8}, seen{name: "side3", score: 0.8})
+	g.expect(t, "a1 | a2 | a3 | side1 | side2 | side3")
 	g.arrive(t, seen{name: "b1"}, seen{name: "b2"}, seen{name: "b3"})
-	g.expect(t, "a1 | a2 | a3 | b1 b2 b3")
+	g.expect(t, "a1 | a2 | a3 | b1 b2 b3 | side1 | side2 | side3")
 	// They join others, but not if they are really tiny.
-	g.arrive(t, seen{name: "a5", pixels: 60}, seen{name: "a6", pixels: 40})
-	g.expect(t, "a1 | a2 | a3 | a5 b1 b2 b3 | a6")
+	g.arrive(t, seen{name: "a5", pixels: 60}, seen{name: "a6", pixels: 40}, seen{name: "side4", score: 0.8})
+	g.expect(t, "a1 | a2 | a3 | a5 b1 b2 b3 side4 | a6 | side1 | side2 | side3")
+	if exemplars := g.text(t, `SELECT count(*)::text FROM carlina.exemplars`); exemplars != "3" {
+		t.Errorf("%s faces stand for the group, want the three clear ones", exemplars)
+	}
 }
 
 func TestTwoFacesInAPhotoAreNotTheSamePerson(t *testing.T) {
@@ -303,27 +306,205 @@ func TestTwoFacesInAPhotoAreNotTheSamePerson(t *testing.T) {
 	g.check(t)
 }
 
-// Between 0 and 90 degrees there is a face every five degrees, each very much like
-// the next one. The two ends have nothing in common.
-func TestAChainOfFacesDoesNotJoinTwoPeople(t *testing.T) {
-	for _, seed := range []uint64{1, 2, 3, 4} {
-		g := newGallery(t)
-		var chain []seen
-		for degrees := 0; degrees <= 90; degrees += 5 {
-			chain = append(chain, seen{name: string(rune('a' + degrees/5)), degrees: float64(degrees)})
+// Such a face goes to one of them, and the two stay apart.
+func TestAFaceBetweenTwoPeopleDoesNotJoinThem(t *testing.T) {
+	g := newGallery(t)
+	g.arrive(t, seen{name: "a1"}, seen{name: "a2", degrees: 5}, seen{name: "a3", degrees: 10},
+		seen{name: "b1", degrees: 80}, seen{name: "b2", degrees: 85}, seen{name: "b3", degrees: 90}, seen{name: "between", degrees: 42})
+	g.expect(t, "a1 a2 a3 between | b1 b2 b3")
+}
+
+// apart adds two groups of one person that have too little in common, and bridge two faces
+// that are like both.
+func (g *gallery) apart(t *testing.T) (one, other string) {
+	t.Helper()
+	g.arrive(t, seen{name: "a1"}, seen{name: "a2", degrees: 5}, seen{name: "a3", degrees: 10},
+		seen{name: "b1", degrees: 75}, seen{name: "b2", degrees: 80}, seen{name: "b3", degrees: 85})
+	g.expect(t, "a1 a2 a3 | b1 b2 b3")
+	return g.of(t, "a1"), g.of(t, "b1")
+}
+
+func (g *gallery) bridge(t *testing.T) {
+	t.Helper()
+	g.arrive(t, seen{name: "c1", degrees: 40}, seen{name: "c2", degrees: 45})
+}
+
+func TestTwoGroupsOfOnePersonBecomeOne(t *testing.T) {
+	g := newGallery(t)
+	one, other := g.apart(t)
+	g.arrive(t, seen{name: "c1", degrees: 40})
+	g.expect(t, "a1 a2 a3 c1 | b1 b2 b3")
+	if questions := g.questions(t); questions != "1" {
+		t.Fatalf("%s questions about two groups that may be one person", questions)
+	}
+	g.arrive(t, seen{name: "c2", degrees: 45})
+	g.expect(t, "a1 a2 a3 b1 b2 b3 c1 c2")
+	if questions := g.questions(t); questions != "0" {
+		t.Errorf("%s questions are left", questions)
+	}
+	if exemplars := g.text(t, `SELECT count(*)::text FROM carlina.exemplars WHERE person_id = $1::uuid`, one); exemplars != "8" {
+		t.Errorf("%s faces stand for the group, want all eight", exemplars)
+	}
+	// Somebody may have the page of the other group open.
+	if group, err := g.Person(t.Context(), g.UserID, other); err != nil || group.ID != one {
+		t.Errorf("the number of the other group leads to %q, %v", group.ID, err)
+	}
+
+	// This was no decision of somebody, so all of them can go to a person with a name.
+	g.arrive(t, seen{name: "d1", looks: 1}, seen{name: "d2", looks: 1, degrees: 5}, seen{name: "d3", looks: 1, degrees: 10})
+	anna := g.name(t, "Anna", "d1", "d2", "d3")
+	g.in(t, func(tx pgx.Tx) error {
+		sorter := sorter{Tx: tx, limits: ofModel[media.SFace], model: media.SFace, library: g.LibraryID}
+		return sorter.unite(t.Context(), one, anna)
+	})
+	g.expect(t, "Anna: a1 a2 a3 b1 b2 b3 c1 c2 d1* d2* d3*")
+	for _, gone := range []string{one, other} {
+		if group, err := g.Person(t.Context(), g.UserID, gone); err != nil || group.ID != anna {
+			t.Errorf("%s leads to %q, %v", gone, group.ID, err)
 		}
-		if seed > 1 {
-			rand.New(rand.NewPCG(seed, 0)).Shuffle(len(chain), func(one, other int) { chain[one], chain[other] = chain[other], chain[one] }) //nolint:gosec // the same each time
+	}
+}
+
+func TestAGroupBecomesPartOfSomebodyWithAName(t *testing.T) {
+	g := newGallery(t)
+	_, other := g.apart(t)
+	g.name(t, "Anna", "b1", "b2", "b3")
+	g.sort(t)
+	g.bridge(t)
+	// The group is larger, but Anna has the name.
+	g.expect(t, "Anna: a1 a2 a3 b1* b2* b3* c1 c2")
+	if g.of(t, "a1") != other {
+		t.Error("Anna has got another number")
+	}
+}
+
+// Somebody else with a name can be further from the face that brings two people together, and
+// still be as much like the group.
+func TestAGroupBetweenTwoPeopleWithNamesIsAQuestion(t *testing.T) {
+	g := newGallery(t)
+	in := func(change func(sorter) error) {
+		t.Helper()
+		g.in(t, func(tx pgx.Tx) error {
+			return change(sorter{Tx: tx, limits: ofModel[media.SFace], model: media.SFace, library: g.LibraryID})
+		})
+	}
+	people := map[string]string{}
+	for name, face := range map[string]seen{"a": {}, "b": {degrees: 50}, "c": {looks: 1}, "d": {degrees: -50}} {
+		for index, number := range []string{"1", "2", "3"} {
+			g.photo(t, seen{name: name + number, looks: face.looks, degrees: face.degrees + 3*float64(index)})
 		}
-		g.arrive(t, chain...)
-		groups := g.groups(t)
-		for _, group := range strings.Split(groups, " | ") {
-			faces := strings.Fields(group)
-			if first, last := faces[0][0], faces[len(faces)-1][0]; int(last-first)*5 > 80 {
-				t.Errorf("seed %d: a group from %d to %d degrees: %s", seed, int(first-'a')*5, int(last-'a')*5, groups)
+		people[name] = g.of(t, name+"1")
+		for _, single := range []string{g.of(t, name+"2"), g.of(t, name+"3")} {
+			in(func(sorter sorter) error { return sorter.join(t.Context(), single, people[name], 1) })
+		}
+	}
+	group, anna, cora, ben := people["a"], g.name(t, "Anna", "b1", "b2", "b3"), g.name(t, "Cora", "c1", "c2", "c3"), g.name(t, "Ben", "d1", "d2", "d3")
+	in(func(sorter sorter) error {
+		return chooseExemplars(t.Context(), sorter, media.SFace, []string{group, anna, cora, ben})
+	})
+	compare := func(closest ...candidate) {
+		t.Helper()
+		in(func(sorter sorter) error { return sorter.compare(t.Context(), closest, nil) })
+	}
+	closest := []candidate{{ID: group, Faces: 3}, {ID: anna, Named: true}, {ID: cora, Named: true}, {ID: ben, Named: true}}
+	compare(closest...)
+	g.expect(t, "Anna: b1* b2* b3* | Ben: d1* d2* d3* | Cora: c1* c2* c3* | a1 a2 a3")
+	if questions := g.questions(t); questions != "1" {
+		t.Errorf("%s questions, want one", questions)
+	}
+	compare(closest[:3]...)
+	g.expect(t, "Anna: a1 a2 a3 b1* b2* b3* | Ben: d1* d2* d3* | Cora: c1* c2* c3*")
+}
+
+// When a group has lost all faces but one, that one can go to somebody. A page with the
+// number of a group that was joined with it before still leads there.
+func TestANumberFromBeforeOutlastsAGroupOfOneFace(t *testing.T) {
+	g := newGallery(t)
+	one, other := g.apart(t)
+	g.bridge(t)
+	g.arrive(t, seen{name: "d1", looks: 1}, seen{name: "d2", looks: 1, degrees: 5}, seen{name: "d3", looks: 1, degrees: 10})
+	anna := g.name(t, "Anna", "d1", "d2", "d3")
+	g.in(t, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `DELETE FROM carlina.person_faces WHERE person_id = $1::uuid AND face_id <> $2::uuid`, one, g.ids["a1"]); err != nil {
+			return err
+		}
+		sorter := sorter{Tx: tx, limits: ofModel[media.SFace], model: media.SFace, library: g.LibraryID}
+		return sorter.join(t.Context(), one, anna, 0.6)
+	})
+	if person, err := g.Person(t.Context(), g.UserID, other); err != nil || person.ID != anna {
+		t.Errorf("the number of the other group leads to %q, %v", person.ID, err)
+	}
+}
+
+func TestTheGalleryJoinsNobodyAgainstADecision(t *testing.T) {
+	const apart = "a1 a2 a3 c1 c2 | b1 b2 b3"
+	for name, test := range map[string]struct {
+		decide    func(t *testing.T, g *gallery, one, other string) error
+		want      string
+		questions string
+	}{
+		"both have a name": {func(t *testing.T, g *gallery, one, other string) error {
+			g.name(t, "Anna", "a1")
+			g.name(t, "Ben", "b1")
+			return nil
+		}, "Anna: a1* a2 a3 c1 c2 | Ben: b1* b2 b3", "0"},
+		"somebody has said that they are different": {func(t *testing.T, g *gallery, one, other string) error {
+			_, err := g.Answer(t.Context(), g.by(t, g.UserID), g.ask(t, one, other), false)
+			return err
+		}, apart, "0"},
+		"both have a confirmed face": {func(t *testing.T, g *gallery, one, other string) error {
+			if _, err := g.Check(t.Context(), g.by(t, g.UserID), one, Faces{Are: g.faces("a1")}, nil); err != nil {
+				return err
 			}
-		}
-		g.check(t)
+			_, err := g.Check(t.Context(), g.by(t, g.UserID), other, Faces{Are: g.faces("b1")}, nil)
+			return err
+		}, "a1* a2 a3 c1 c2 | b1* b2 b3", "1"},
+		"one of them is hidden": {func(t *testing.T, g *gallery, one, other string) error {
+			hidden := true
+			_, err := g.Change(t.Context(), g.by(t, g.UserID), other, Change{Hidden: &hidden})
+			return err
+		}, apart, "0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGallery(t)
+			one, other := g.apart(t)
+			if err := test.decide(t, g, one, other); err != nil {
+				t.Fatal(err)
+			}
+			g.sort(t)
+			g.bridge(t)
+			g.expect(t, test.want)
+			if questions := g.questions(t); questions != test.questions {
+				t.Errorf("%s questions, want %s", questions, test.questions)
+			}
+		})
+	}
+}
+
+// Somebody joins two people, and takes it back after the gallery has added a group.
+func TestAStepIsTakenBackAfterTheGalleryHasJoinedGroups(t *testing.T) {
+	g := newGallery(t)
+	g.apart(t)
+	g.arrive(t, seen{name: "d1", looks: 1}, seen{name: "d2", looks: 1, degrees: 5}, seen{name: "d3", looks: 1, degrees: 10})
+	g.arrive(t, seen{name: "c1", degrees: 40}, seen{name: "c2", degrees: 45})
+	g.expect(t, "a1 a2 a3 b1 b2 b3 c1 c2 | d1 d2 d3")
+	joined := func() string {
+		return g.text(t, `SELECT COALESCE(string_agg(concat_ws(' ', gone_id, person_id, by_gallery), E'\n' ORDER BY gone_id), '') FROM carlina.people_joined`)
+	}
+	before := joined()
+	undo, err := g.Join(t.Context(), g.by(t, g.UserID), g.of(t, "a1"), g.of(t, "d1"), Faces{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.sort(t)
+	g.expect(t, "a1 a2 a3 b1 b2 b3 c1 c2 d1 d2 d3")
+	if err := g.Undo(t.Context(), g.by(t, g.UserID), undo); err != nil {
+		t.Fatal(err)
+	}
+	g.sort(t)
+	g.expect(t, "a1 a2 a3 b1 b2 b3 c1 c2 | d1 d2 d3")
+	if after := joined(); after != before {
+		t.Errorf("joined groups are\n%s\nwant\n%s", after, before)
 	}
 }
 
@@ -331,7 +512,7 @@ func TestAChainOfFacesDoesNotJoinTwoPeople(t *testing.T) {
 func TestFacesThatCameTooEarlyFollow(t *testing.T) {
 	g := newGallery(t)
 	// The first one is like the third and the fourth, but not like the second.
-	g.arrive(t, seen{name: "a1", degrees: 0}, seen{name: "a2", degrees: 60}, seen{name: "a3", degrees: 53}, seen{name: "a4", degrees: 48})
+	g.arrive(t, seen{name: "a1", degrees: 0}, seen{name: "a2", degrees: 64}, seen{name: "a3", degrees: 56}, seen{name: "a4", degrees: 50})
 	g.expect(t, "a1 | a2 a3 a4")
 	g.arrive(t, seen{name: "a5", degrees: 30})
 	g.expect(t, "a1 a2 a3 a4 a5")

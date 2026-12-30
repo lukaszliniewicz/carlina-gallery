@@ -109,8 +109,9 @@ type pair struct {
 
 // joined is the ID of somebody who is part of another person now.
 type joined struct {
-	Gone   string `json:"gone"`
-	Person string `json:"person"`
+	Gone      string `json:"gone"`
+	Person    string `json:"person"`
+	ByGallery bool   `json:"by_gallery,omitempty"`
 }
 
 // step runs a change and returns the ID under which it can be taken back. That of a
@@ -286,7 +287,7 @@ func (step *step) said(ctx context.Context) (known said, err error) {
 	if known.Pairs, err = pgx.CollectRows(rows, pgx.RowToStructByPos[pair]); err != nil {
 		return known, err
 	}
-	rows, _ = step.Query(ctx, `SELECT gone_id::text, person_id::text FROM carlina.people_joined WHERE person_id = ANY($1::uuid[])`, step.people())
+	rows, _ = step.Query(ctx, `SELECT gone_id::text, person_id::text, by_gallery FROM carlina.people_joined WHERE person_id = ANY($1::uuid[])`, step.people())
 	known.Joined, err = pgx.CollectRows(rows, pgx.RowToStructByPos[joined])
 	return known, err
 }
@@ -545,8 +546,8 @@ func (step *step) undo(ctx context.Context) error {
 			JOIN carlina.people AS one ON one.person_id = was.one JOIN carlina.people AS other ON other.person_id = was.other
 			ON CONFLICT (one, other) DO NOTHING`, []any{step.before.Said.Pairs}},
 		{`DELETE FROM carlina.people_joined WHERE gone_id IN (SELECT gone FROM jsonb_to_recordset($1::jsonb) AS added (gone uuid))`, []any{step.before.Added.Joined}},
-		{`INSERT INTO carlina.people_joined (gone_id, person_id)
-			SELECT was.gone, person.person_id FROM jsonb_to_recordset($1::jsonb) AS was (gone uuid, person uuid)
+		{`INSERT INTO carlina.people_joined (gone_id, person_id, by_gallery)
+			SELECT was.gone, person.person_id, COALESCE(was.by_gallery, FALSE) FROM jsonb_to_recordset($1::jsonb) AS was (gone uuid, person uuid, by_gallery boolean)
 			JOIN carlina.people AS person ON person.person_id = was.person`, []any{step.before.Said.Joined}},
 	} {
 		if _, err := step.Exec(ctx, change.sql, change.arguments...); err != nil {
