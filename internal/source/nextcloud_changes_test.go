@@ -171,15 +171,16 @@ func TestLookAtChangesReportsAnOldNameThatStays(t *testing.T) {
 	wantReason(t, err, announce.OldNamesStay)
 }
 
-func TestLookAtChangesIgnoresANameThatIsAlsoANewName(t *testing.T) {
-	dav := &lookDAV{lists: map[string][]nextcloud.DAVEntry{
-		"/Cloud": listed("/Cloud", "/Cloud/b.jpg"),
-	}}
-	coordinator := lookCoordinator(dav)
-	if err := coordinator.LookAtChanges(t.Context(), announce.NextcloudFolder{AccountID: lookAccount, Path: "/Cloud", LocalPath: "/"},
-		[]announce.Change{{From: "/a.jpg", To: "/b.jpg"}, {From: "/b.jpg", To: ""}}); err != nil {
-		t.Fatalf("LookAtChanges() = %v, want no error", err)
+// Two files can change places, and a new one can be gone again. Only the end counts.
+func TestLookAtChangesKnowsWhichNamesShouldBeThereAtTheEnd(t *testing.T) {
+	look := func(changes ...announce.Change) error {
+		dav := &lookDAV{lists: map[string][]nextcloud.DAVEntry{"/Cloud": listed("/Cloud", "/Cloud/b.jpg")}}
+		return lookCoordinator(dav).LookAtChanges(t.Context(), announce.NextcloudFolder{AccountID: lookAccount, Path: "/Cloud", LocalPath: "/"}, changes)
 	}
+	if err := look(announce.Change{From: "/b.jpg", To: "/c.jpg"}, announce.Change{From: "/a.jpg", To: "/b.jpg"}); err != nil {
+		t.Errorf("another file has the name now: %v, want no error", err)
+	}
+	wantReason(t, look(announce.Change{From: "/a.jpg", To: "/b.jpg"}, announce.Change{From: "/b.jpg", To: ""}), announce.OldNamesStay)
 }
 
 func TestLookAtChangesMapsTheChosenFolder(t *testing.T) {
