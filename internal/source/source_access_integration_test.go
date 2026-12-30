@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
@@ -399,4 +400,66 @@ func TestNewPhotosFollowTheRules(t *testing.T) {
 	g.move(t, "leave/a.jpg", "keep/a.jpg")
 	g.work(t)
 	g.wantPhotos(t, map[string]string{"keep/a.jpg": "a", "keep/d.jpg": "d"})
+}
+
+// Whoever adds a folder of this server takes the others of the library one after the other,
+// in the same order as somebody who moves files. Otherwise both can wait for each other.
+func TestAddingAFolderTakesTheOthersInOrder(t *testing.T) {
+	g := newGallery(t)
+	if err := g.sources.RevokeBinding(t.Context(), g.session, g.server, "test"); err != nil {
+		t.Fatal(err)
+	}
+	add := func(folder string) (string, error) {
+		added, err := g.sources.CreateLocalBinding(t.Context(), g.session,
+			source.CreateLocalBindingInput{LibraryID: g.library, RootID: "photos", RootPath: folder}, "test")
+		return added.Binding.ID, err
+	}
+	var ids []string
+	for _, folder := range []string{"/one", "/two", "/three"} {
+		if err := os.Mkdir(g.folder+folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if folder == "/three" {
+			break
+		}
+		id, err := add(folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	first, second := ids[0], ids[1]
+	// Without an order, the rows come as they are on the disk, so the first one goes last there.
+	for number(t, g, `
+		SELECT count(*) FROM carlina.source_bindings AS one, carlina.source_bindings AS two
+		WHERE one.source_binding_id = $1::uuid AND two.source_binding_id = $2::uuid AND one.ctid < two.ctid`, first, second) != 0 {
+		g.exec(t, `UPDATE carlina.source_bindings SET updated_at = clock_timestamp() WHERE source_binding_id = $1::uuid`, first)
+	}
+	mover, err := g.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mover.Rollback(t.Context()) //nolint:errcheck
+	lock := `SELECT FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR UPDATE NOWAIT`
+	if _, err := mover.Exec(t.Context(), lock, first); err != nil {
+		t.Fatal(err)
+	}
+	added := make(chan error, 1)
+	go func() { _, err := add("/three"); added <- err }()
+	for tries := 0; number(t, g, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == 0; tries++ {
+		if tries == 500 {
+			t.Fatal("nobody waits")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := mover.Exec(t.Context(), lock, second); err != nil {
+		t.Errorf("whoever waits for the first folder has the second one already: %v", err)
+	}
+	if err := mover.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-added; err != nil {
+		t.Error(err)
+	}
 }

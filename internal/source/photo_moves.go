@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sys/unix"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
@@ -62,8 +63,11 @@ func (coordinator *Coordinator) FolderOf(ctx context.Context, session identity.S
 	var folderID string
 	err := coordinator.repository.pool.QueryRow(ctx, `
 		SELECT file.folder_id::text FROM carlina.source_assets AS shown JOIN carlina.source_objects AS file USING (source_object_id)
-		JOIN carlina.source_bindings AS source ON source.source_binding_id = file.source_binding_id
-		WHERE shown.asset_id = $1::uuid AND file.folder_id IS NOT NULL AND source.may_change`, photoID).Scan(&folderID)
+		JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = file.source_binding_id
+		JOIN `+access.SourceOwnerSQL+`
+		JOIN carlina.library_memberships AS member ON member.library_id = source_binding.library_id AND member.user_id = $2::uuid AND member.state = 'active'
+		WHERE shown.asset_id = $1::uuid AND file.folder_id IS NOT NULL AND source_binding.may_change AND `+access.PermittedSourceSQL,
+		photoID, session.User.ID).Scan(&folderID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ReceivingFolder{}, ErrNotFound
 	}
@@ -476,9 +480,12 @@ func (coordinator *Coordinator) beginPhotos(ctx context.Context, plan *photoPlan
 		photos, places := slices.Clone(plan.Photos), []string{}
 		for _, group := range plan.groups {
 			photos = append(photos, group.photos...)
-			if group.reason == "" && !group.there {
-				for _, part := range group.move.Parts {
-					places = append(places, part.From, part.To)
+			if group.reason != "" {
+				continue
+			}
+			for _, part := range group.move.Parts {
+				if places = append(places, part.From); !group.there {
+					places = append(places, part.To)
 				}
 			}
 		}
@@ -530,11 +537,17 @@ func (group *photoGroup) check(plan *photoPlan, refused map[string]string, known
 			return reason, nil
 		}
 	}
-	if group.reason != "" || group.there {
+	if group.reason != "" {
 		return group.reason, nil
 	}
 	for _, part := range group.move.Parts {
 		file, isKnown := known[part.From]
+		if group.there {
+			if file != plan.known[part.From] || busy[part.From] {
+				return PhotoBusy, nil // It has just left.
+			}
+			continue
+		}
 		if left, was := plan.LeftAs[file.Photo]; was && left != leftAs(file.Folder, part.From) {
 			return PhotoChangedSince, nil
 		}

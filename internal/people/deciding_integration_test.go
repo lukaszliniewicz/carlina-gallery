@@ -258,6 +258,10 @@ func TestAnIDLeadsToWhereItsFacesAre(t *testing.T) {
 		do("", g.Undo(t.Context(), g.by(t, g.UserID), undo))
 	}
 
+	var wrong photolist.InputError
+	if _, err := g.Join(t.Context(), g.by(t, g.UserID), one, strings.ToUpper(one), Faces{}); !errors.As(err, &wrong) {
+		t.Errorf("join somebody with themselves: %v", err)
+	}
 	first := do(g.Join(t.Context(), g.by(t, g.UserID), one, other, Faces{}))
 	leads("after a join", g.UserID, other, other, third)
 	second := do(g.Join(t.Context(), g.by(t, g.UserID), other, third, Faces{}))

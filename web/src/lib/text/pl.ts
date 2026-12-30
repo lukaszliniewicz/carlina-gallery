@@ -621,6 +621,7 @@ export const pl: Text = {
       busy: 'Pliki w tym folderze są właśnie przenoszone. Spróbuj ponownie, gdy to się skończy.',
       too_many_photos: 'Jest w nim zbyt wiele zdjęć. Przenieś do kosza po kolei foldery, które w nim są.',
       other_drive: 'Galeria przenosi pliki tylko w obrębie jednego wybranego folderu.',
+      in_trash: 'W ostatniej chwili coś się w tym folderze zmieniło, a nie dało się go przywrócić na miejsce. Dlatego jest teraz w koszu. Możesz to cofnąć w części „Co się zmieniło”.',
       changed_since: 'Od tamtej pory coś się zmieniło, więc nie można tego cofnąć.',
       not_allowed: 'Mogą to zrobić tylko właściciele i zarządzający biblioteką, a w Nextcloud tylko osoba, do której należy konto.',
       folder_refused: 'Nextcloud na to nie pozwolił. Albo nie możesz tam zmieniać tego folderu, albo nie przyjmuje on takiej nazwy.',

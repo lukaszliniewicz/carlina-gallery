@@ -20,6 +20,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
@@ -531,6 +532,22 @@ func TestUndoneWhenOtherThingsHaveChanged(t *testing.T) {
 	})
 }
 
+func TestAFileInThePlaceOfAFolder(t *testing.T) {
+	inEveryFolder(t, map[string]string{"2024/Italy/a.jpg": "a", "Trips/c.jpg": "c"}, func(t *testing.T, g *changing) {
+		moved := g.made(g.changeFolder(g.at("2024/Italy"), "", g.at("Trips")))
+		if _, err := g.trashFolder(g.at("2024"), 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		g.write("2024", "a file")
+		g.wantReason("take back a move from a place where a file is", g.undo(moved.Change), "changed_since")
+		if folders := number(t, g.gallery, `SELECT count(*) FROM carlina.source_folders WHERE source_binding_id = $1::uuid AND path = $2`,
+			g.source, g.path("2024")); folders != 0 {
+			t.Error("the gallery takes the file for a folder")
+		}
+		g.wantFiles(map[string]string{"2024": "a file", "Trips/Italy/a.jpg": "a", "Trips/c.jpg": "c"})
+	})
+}
+
 // Two people begin at the same moment, and one has to wait for the other. Whoever comes
 // second knows what the first one has done.
 func TestAFolderMovesWhileSomebodyWaits(t *testing.T) {
@@ -702,8 +719,90 @@ func TestAFolderMoveThatTakesTooLong(t *testing.T) {
 	})
 }
 
+// Somebody dies while a folder moves. A scan of the folder beside it cannot open that one,
+// and leaves the move to a scan that can.
+func TestAMoveInTheFolderBeside(t *testing.T) {
+	g := newChanging(t)
+	g.fill(map[string]string{"one/in/a.jpg": "a", "two/b.jpg": "b"})
+	if err := g.sources.RevokeBinding(t.Context(), g.session, g.server, "test"); err != nil {
+		t.Fatal(err)
+	}
+	one := g.gallery.inAnotherLibrary(t, "One", "/one")
+	g.gallery.inAnotherLibrary(t, "Two", "/two")
+	if _, err := g.sources.SetMayChange(t.Context(), g.session, one, true, "test"); err != nil {
+		t.Fatal(err)
+	}
+	g.source = one
+	g.work(t)
+	photos, folder := g.filesOf(one), g.at("one/in")
+	stopped := func(name string) {
+		t.Helper()
+		ctx, stop := context.WithCancel(t.Context())
+		g.before("UPDATE carlina.file_moves SET done_at", stop)
+		if _, err := g.sources.ChangeFolder(ctx, g.session, folder, name, "", "test"); err == nil {
+			t.Fatal("it did not stop")
+		}
+		g.overdue()
+	}
+
+	stopped("out")
+	g.scan(t)
+	g.wantOpenMoves("after a scan of both", 0)
+	g.samePhotos("moved", photos, map[string]string{"one/in/a.jpg": "one/out/a.jpg"})
+
+	stopped("in")
+	if err := g.sources.RevokeBinding(t.Context(), g.session, one, "test"); err != nil {
+		t.Fatal(err)
+	}
+	g.scan(t)
+	g.wantOpenMoves("after a scan of the folder beside", 1)
+	g.gallery.inAnotherLibrary(t, "All", "/")
+	g.scan(t)
+	g.wantOpenMoves("after a scan of the folder around it", 0)
+}
+
 func TestAFolderMovesDuringAScan(t *testing.T) {
 	moveDuringAScan(t, inOneFolder, folderSteps, func(g *changing) string { return g.at("in") }, placesIn)
+}
+
+// A folder is just getting another name when a scan lists what is there, so it is in neither
+// place. Another folder that is gone had the new name before.
+func TestAFolderTakesTheNameOfOneThatIsGone(t *testing.T) {
+	g := newChanging(t)
+	g.fill(map[string]string{"in/a.jpg": "a", "old/b.jpg": "b", "c.jpg": "c"})
+	g.work(t)
+	photos, folder := g.filesOf(g.source), g.at("in")
+	if err := os.RemoveAll(filepath.Join(g.folder, "old")); err != nil {
+		t.Fatal(err)
+	}
+	away := filepath.Join(t.TempDir(), "in")
+	place := filepath.Join(g.folder, "in")
+	reached := false
+	g.moment.source = g.source
+	g.before("FROM carlina.source_folders WHERE parent_id = $1::uuid AND NOT in_trash", func() {
+		if err := os.Rename(place, away); err != nil {
+			t.Error(err)
+		}
+		// After this statement, the scan looks at the disk. Then it begins to write.
+		g.duringScan(g.source, 2, func() {
+			if err := os.Rename(away, place); err != nil {
+				t.Error(err)
+			}
+			g.made(g.changeFolder(folder, "old", ""))
+			g.duringScan(g.source, 1, func() {
+				reached = true
+				if there := number(t, g.gallery, `
+					SELECT count(*) FROM carlina.source_folders WHERE folder_id = $1::uuid AND path = '/old' AND absent_since IS NULL`, folder); there != 1 {
+					t.Error("the scan misses the folder that has moved")
+				}
+			})
+		})
+	})
+	g.scan(t)
+	if !reached {
+		t.Fatal("the scan did not come that far")
+	}
+	g.samePhotos("after the scan", photos, map[string]string{"in/a.jpg": "old/a.jpg", "c.jpg": "c.jpg"})
 }
 
 // moveDuringAScan moves something while a scan is at any moment. The move is over before
@@ -835,4 +934,32 @@ func TestWhoSeesWhichFolders(t *testing.T) {
 	want("somebody who looks", viewer, photolist.FolderRights{}, false, "in")
 	g.exec(t, `UPDATE carlina.source_bindings SET may_change = FALSE`)
 	want("the owner of a folder that may only be read", owner, photolist.FolderRights{}, false, "in")
+}
+
+// A photo that cannot be fetched is tried again after its folder has moved, and then given
+// up as before.
+func TestAPhotoFailsAgainInItsNewFolder(t *testing.T) {
+	g := newChanging(t)
+	g.source = g.nextcloud
+	g.fill(map[string]string{"in/bad.jpg": "bad", "in/good.jpg": "good"})
+	tries := 0
+	g.cloud.Fault = func(request, path string) error {
+		if request == "open" && strings.HasSuffix(path, "/bad.jpg") {
+			tries++
+			return nextcloud.ErrDAVForbidden
+		}
+		return nil
+	}
+	g.work(t)
+	g.wantFailures(t, map[string]string{"bad.jpg": "not_permitted"})
+	g.made(g.changeFolder(g.at("in"), "out", ""))
+	g.scan(t)
+	for range 3 {
+		g.later(t)
+		g.fetch(t)
+	}
+	g.wantFailures(t, map[string]string{"bad.jpg": "not_permitted"})
+	if tries != 2 {
+		t.Errorf("the gallery has asked for the photo %d times, want 2", tries)
+	}
 }

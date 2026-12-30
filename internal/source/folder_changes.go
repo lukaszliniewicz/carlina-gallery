@@ -42,7 +42,10 @@ const (
 	FolderBusy          = "busy"
 	FolderTooLarge      = "too_many_photos"
 	FolderOtherDrive    = "other_drive"
-	FolderNotConfirmed  = "not_confirmed"
+	// FolderInTrash is the only one after which the folder is not where it was: something
+	// in it has changed at the last moment, and it could not go back.
+	FolderInTrash      = "in_trash"
+	FolderNotConfirmed = "not_confirmed"
 )
 
 func refuse(reason string) error { return &FolderRefused{Reason: reason} }
@@ -570,18 +573,24 @@ func (scan *scan) shows(place string) (bool, error) {
 }
 
 // carryFolder moves a folder and records where it is. check can still say no when the
-// folder has arrived, and then it goes back. If it is where it was, the error says why.
+// folder has arrived, and then it goes back if it can. If it is where it was, the error
+// says why.
 func (coordinator *Coordinator) carryFolder(ctx context.Context, files changingSource, move *fileMove, check func() error) error {
 	problem := move.run(ctx, files)
-	if problem == nil && check != nil {
-		if problem = check(); problem != nil {
-			if err := move.goBack(ctx, files); err != nil {
-				return errors.Join(problem, err)
-			}
-		}
-	} else if problem != nil {
+	if problem != nil {
 		if err := move.settle(ctx, files, problem); err != nil {
 			return errors.Join(folderProblem(problem), err)
+		}
+	}
+	var refusal error
+	if check != nil && move.arrived() {
+		if refusal = check(); refusal != nil {
+			problem = refusal
+			// Nothing goes out to a Nextcloud that has not answered before. So the folder stays
+			// in the trash then.
+			if err := move.goBack(ctx, files); err != nil && (hasNoAnswer(err) || !isSilent(err)) {
+				return errors.Join(problem, err)
+			}
 		}
 	}
 	if err := coordinator.record(ctx, files, cannotChange(problem), move); err != nil {
@@ -589,6 +598,9 @@ func (coordinator *Coordinator) carryFolder(ctx context.Context, files changingS
 	}
 	if !move.arrived() {
 		return folderProblem(problem)
+	}
+	if refusal != nil {
+		return refuse(FolderInTrash)
 	}
 	return nil
 }
@@ -945,7 +957,9 @@ func (coordinator *Coordinator) folderAgain(ctx context.Context, session identit
 		next := joinLocalPath(folder.Path, name)
 		made, err := files.MakeFolder(ctx, next)
 		if errors.Is(err, sourcemutation.ErrTaken) {
-			made, err = files.At(ctx, next)
+			if made, err = files.At(ctx, next); err == nil && !made.IsCollection {
+				return storedFolder{}, changelog.ErrChangedSince
+			}
 		}
 		if err != nil {
 			return storedFolder{}, folderProblem(err)

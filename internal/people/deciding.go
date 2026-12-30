@@ -122,7 +122,7 @@ func (repository *Repository) Join(ctx context.Context, actor changelog.Actor, i
 	if !isID(other) {
 		return "", photolist.ErrNotFound
 	}
-	if id == other {
+	if sameID(id, other) {
 		return "", photolist.InputError("this is the same person already")
 	}
 	return repository.step(ctx, actor, ofPerson, id, func(ctx context.Context, step *step) error {
@@ -313,6 +313,12 @@ func tidy(name string) (string, error) {
 }
 
 func isID(text string) bool { return new(pgtype.UUID).Scan(text) == nil }
+
+// sameID compares two IDs as the database does, which takes capital letters too.
+func sameID(one, other string) bool {
+	var first, second pgtype.UUID
+	return first.Scan(one) == nil && second.Scan(other) == nil && first == second
+}
 
 // valid leaves out what cannot be an ID. There is nothing with such an ID either.
 func valid(ids []string) []string {

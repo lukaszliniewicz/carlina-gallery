@@ -34,7 +34,9 @@
     const turn = ++turns;
     try {
       const found = await outsiders(membership.library_id);
-      if (turn === turns) providers = found;
+      if (turn !== turns) return;
+      providers = found;
+      problem = '';
     } catch {
       if (turn === turns) problem = t.approvals.loadProblem;
     }

@@ -354,6 +354,20 @@ func TestAnotherFileTakesTheOldPlace(t *testing.T) {
 	}
 }
 
+// A photo is where it is to go when the gallery looks, and has left when it writes that
+// down. So the gallery looks again.
+func TestAPhotoLeavesTheFolderMeanwhile(t *testing.T) {
+	g := newChanging(t)
+	g.fill(map[string]string{"in/a.jpg": "a", "to/b.jpg": "b"})
+	g.work(t)
+	photo, in, target := g.photo("to/b.jpg"), g.at("in"), g.at("to")
+	g.before("same_files($1::uuid)) ORDER BY source_binding_id FOR UPDATE", func() {
+		g.filed(to(in), 1, 0, map[string]string{}, photo)
+	})
+	g.filed(to(target), 1, 0, map[string]string{}, photo)
+	g.wantFiles(map[string]string{"in/a.jpg": "a", "to/b.jpg": "b"})
+}
+
 func TestManyPhotosMove(t *testing.T) {
 	g := newChanging(t)
 	const pairs = 80
@@ -424,4 +438,29 @@ func TestAPhotoMovesDuringAScan(t *testing.T) {
 		func(place string) map[string]string {
 			return map[string]string{"to/c.jpg": "to/c.jpg", "in/a.jpg": place}
 		})
+}
+
+func TestTheLogForgetsTheNamesOfARemovedFolder(t *testing.T) {
+	g := newChanging(t)
+	g.fill(map[string]string{"in/a.jpg": "a", "to/b.jpg": "b"})
+	g.work(t)
+	target := g.at("to")
+	g.filed(to(target), 1, 0, map[string]string{}, g.photo("in/a.jpg"))
+	name := func() string {
+		t.Helper()
+		log, err := changelist.New(g.pool).Files(t.Context(), changelog.Actor{UserID: g.session.User.ID}, "")
+		if err != nil || len(log.Changes) != 1 {
+			t.Fatalf("the log has %+v, %v", log, err)
+		}
+		return log.Changes[0].Names[target]
+	}
+	if name() != "to" {
+		t.Errorf("the folder has the name %q", name())
+	}
+	if err := g.sources.RevokeBinding(t.Context(), g.session, g.server, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if name() != "" {
+		t.Errorf("a folder that is not in the library any more has the name %q", name())
+	}
 }

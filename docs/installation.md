@@ -97,7 +97,8 @@ one of them has as a whole keeps its name and place.
 
 A photo that moves or gets another name takes along what belongs to it: a RAW file its
 JPEG or HEIC with the same name and the other way round, the `.xmp` and `.aae` files of
-other programs, and the film of a Live Photo. If one of them cannot go, all of them stay.
+other programs, and the film of a Live Photo. If one of them cannot go, the others go back.
+Only one whose old name is taken by then stays in the new place.
 
 Deleted photos go into the hidden folder `.carlina-trash` at the top of the folder that
 you have added. They keep their folders and names there, with a number if a name is taken.

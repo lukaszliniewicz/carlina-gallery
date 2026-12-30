@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/phototags"
@@ -195,13 +196,14 @@ func addNames(ctx context.Context, transaction pgx.Tx, userID string, changes []
 		ids = append(ids, id)
 	}
 	rows, _ := transaction.Query(ctx, `
-		SELECT wanted.id, COALESCE(album.name, tag.name, NULLIF(regexp_replace(folder.path, '^.*/', ''), ''), source.root_reference)
+		SELECT wanted.id, COALESCE(album.name, tag.name, NULLIF(regexp_replace(folder.path, '^.*/', ''), ''), source_binding.root_reference)
 		FROM unnest($2::text[]) AS wanted (id)
 		LEFT JOIN carlina.albums AS album ON album.album_id = wanted.id::uuid
 		LEFT JOIN `+phototags.NamesSQL+` AS tag ON tag.tag_id = wanted.id::uuid
-		LEFT JOIN carlina.source_folders AS folder ON folder.folder_id = wanted.id::uuid
-		LEFT JOIN carlina.source_bindings AS source ON source.source_binding_id = folder.source_binding_id
-		JOIN carlina.library_memberships AS membership ON membership.library_id = COALESCE(album.library_id, tag.library_id, source.library_id)
+		LEFT JOIN (carlina.source_folders AS folder
+			JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = folder.source_binding_id
+			JOIN `+access.SourceOwnerSQL+`) ON folder.folder_id = wanted.id::uuid AND `+access.PermittedSourceSQL+`
+		JOIN carlina.library_memberships AS membership ON membership.library_id = COALESCE(album.library_id, tag.library_id, source_binding.library_id)
 		WHERE membership.user_id = $1::uuid AND membership.state = 'active'
 		  AND CASE WHEN album.album_id IS NULL THEN membership.role <> 'viewer' ELSE `+photolist.VisibleAlbumSQL+` AND `+photolist.MayChangeAlbumSQL+` END`,
 		userID, ids)

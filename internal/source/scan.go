@@ -226,13 +226,13 @@ func (coordinator *Coordinator) scansDue(ctx context.Context, scanned []string) 
 	rows, err := coordinator.repository.pool.Query(ctx, `
 		SELECT source.source_binding_id::text FROM carlina.source_bindings AS source
 		CROSS JOIN LATERAL (
-			SELECT bool_or(move.until >= clock_timestamp()) AS moving
+			SELECT bool_or(move.until >= clock_timestamp()) AS moving, bool_or(move.until < clock_timestamp() AND `+settledHereSQL+`) AS stopped
 			FROM carlina.file_moves AS move
 			WHERE move.done_at IS NULL AND move.source_binding_id IN (SELECT carlina.same_files(source.source_binding_id))
 		) AS open
 		WHERE `+ownedSource+` AND open.moving IS NOT TRUE AND (source.next_scan_at <= clock_timestamp()
 			OR (source.unavailable_since IS NULL AND source.scan_finished_at < clock_timestamp() - $1::interval)
-			OR (source.unavailable_since IS NULL AND open.moving IS FALSE)
+			OR (source.unavailable_since IS NULL AND open.stopped)
 			OR (source.kind = 'local_readonly' AND source.source_binding_id <> ALL($2::uuid[]))
 			OR (source.unavailable_reason IN ('`+unavailablePassword+`', '`+unavailableOff+`') AND `+nextcloudsettings.ConnectedSourceSQL+`))
 		ORDER BY source.next_scan_at, source.source_binding_id`, limits.RescanInterval(), scanned)
