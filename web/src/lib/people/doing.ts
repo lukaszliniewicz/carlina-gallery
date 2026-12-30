@@ -16,8 +16,8 @@ export async function make(work: () => Promise<Done>, said: string, then: () => 
           message.say(error instanceof APIError && error.code === 'changed_since' ? t.people.changedSince : t.done.problem))
         .then(after)
     });
-  } catch {
-    message.say(t.done.problem);
+  } catch (error) {
+    message.say(error instanceof APIError && error.code === 'somebody_there' ? t.people.somebodyThere : t.done.problem);
     return false;
   }
   void after();

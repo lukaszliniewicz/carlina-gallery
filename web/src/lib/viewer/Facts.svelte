@@ -1,6 +1,7 @@
 <!-- What is known about a photo. The list already knows some of it, so that is there at once. -->
 <script lang="ts">
-  import { personOf, sort, type Group } from '../people/api';
+  import { personOf, sort, unmark, type Group } from '../people/api';
+  import CutOut from '../people/CutOut.svelte';
   import { make } from '../people/doing';
   import FacePicture from '../people/FacePicture.svelte';
   import Naming from '../people/Naming.svelte';
@@ -16,12 +17,14 @@
   import { message } from '../ui/message.svelte';
   import Seen from './Seen.svelte';
 
-  let { photo, changes, readonly, onask, onchange }: {
+  let { photo, changes, readonly, onask, onmark, onchange }: {
     photo: Photo;
     /** Another number means that something about the photo has changed. */
     changes: number;
     readonly: boolean;
     onask: (question: Question) => void;
+    /** Somebody is in the photo whom the gallery has not found. */
+    onmark: () => void;
     onchange: (change: Change) => Promise<void>;
   } = $props();
 
@@ -40,6 +43,7 @@
   let names = $state(0);
   let naming = $state.raw<Group>();
   const mayName = $derived(!readonly && session.mayChange(photo.library));
+  const mayMark = $derived(mayName && details && session.config?.people);
   /** Nobody is asked again about a stranger whom somebody has hidden. */
   const faces = $derived(details?.faces?.filter(({ person }) => person.name || !person.hidden) ?? []);
   const ask = (id: string) => personOf(id).then((group) => (naming = group), () => message.say(t.common.loadProblem));
@@ -135,17 +139,22 @@
         <dd><a href={alike('library', library.library_id)}>{library.library_name}</a></dd>
       </div>
     {/if}
-    {#if faces.length}
+    {#if faces.length || mayMark}
       <div>
         <dt><Icon name="people" /><span class="sr-only">{t.pages.people}</span></dt>
         <dd>
           <ul>
-            {#each faces as { face, person } (face.id)}
+            {#each faces as { face, area, by_hand: byHand, person } (face.id)}
               <li>
-                <span class="face"><FacePicture {face} /></span>
+                <span class="face">{#if face.picture}<FacePicture {face} />{:else}<CutOut {photo} {area} />{/if}</span>
                 {#if person.name}
                   <a href="/people/{person.id}">{person.name}</a>
-                  {#if mayName}
+                  {#if mayName && byHand}
+                    <button
+                      class="not" type="button" aria-label={t.people.unmark(person.name)} title={t.people.unmark(person.name)}
+                      onclick={() => make(() => unmark(face.id), t.people.unmarked(person.name), () => names++)}
+                    ><Icon name="close" /></button>
+                  {:else if mayName}
                     <button
                       class="not" type="button" aria-label={t.people.not(person.name)} title={t.people.not(person.name)}
                       onclick={() => make(() => sort(person.id, { are_not: [face.id] }), t.people.notIn(t.photos.count(1), person.name), () => names++)}
@@ -154,6 +163,7 @@
                 {:else if mayName}<button type="button" onclick={() => ask(person.id)}>{t.people.who}</button>{/if}
               </li>
             {/each}
+            {#if mayMark}<li><button type="button" onclick={onmark}>{t.people.mark}</button></li>{/if}
           </ul>
         </dd>
       </div>

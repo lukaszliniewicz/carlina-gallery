@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { monthOfPhotos } from '../../test/photos';
 import type { Photo } from './api';
-import { fit, keepInside, tiles, zoom } from './zoom';
+import { areaUnder, fit, frameOf, keepInside, keepUnder, tiles, zoom, zoomUnder } from './zoom';
 
 const photo = (width: number, height: number): Photo => ({ ...monthOfPhotos('2024-07', 1)[0], id: 'p', width, height });
 const room = { width: 1200, height: 800 };
@@ -29,6 +29,38 @@ describe('a photo in its room', () => {
     expect(zoom(fit(large, room), 100, { x: 0, y: 0 }, large, room).width).toBe(12000);
     expect(keepInside({ left: 300, top: -9000, width: 2400, height: 1600 }, room)).toMatchObject({ left: 0, top: -800 });
     expect(keepInside({ left: 300, top: 0, width: 600, height: 1600 }, room).left).toBe(300);
+  });
+});
+
+describe('a photo under the frame for a face', () => {
+  const large = photo(6000, 4000);
+  const middle = { x: 600, y: 400 };
+
+  it('says which part is in the frame, in shares of the photo', () => {
+    expect(frameOf(room)).toEqual({ left: 400, top: 200, width: 400, height: 400 });
+    const area = areaUnder(fit(large, room), room);
+    expect(area.x).toBeCloseTo(1 / 3);
+    expect(area.width).toBeCloseTo(1 / 3);
+    expect(area).toMatchObject({ y: 0.25, height: 0.5 });
+    const closer = areaUnder(zoomUnder(fit(large, room), 4, middle, room), room);
+    expect(closer.width).toBeCloseTo(1 / 12);
+    expect(closer.x + closer.width / 2).toBeCloseTo(0.5);
+  });
+
+  it('brings each corner of the photo to the middle, and leaves out what lies beside the photo', () => {
+    const corner = keepUnder({ left: 9000, top: 9000, width: 1200, height: 800 }, room);
+    expect(corner).toMatchObject({ left: 600, top: 400 });
+    const area = areaUnder(corner, room);
+    expect(area).toMatchObject({ x: 0, y: 0, height: 0.25 });
+    expect(area.width).toBeCloseTo(1 / 6);
+    expect(keepUnder({ left: -9000, top: -9000, width: 1200, height: 800 }, room)).toMatchObject({ left: -600, top: -400 });
+  });
+
+  it('takes a face that fills the photo, and one that is tiny', () => {
+    const smallest = zoomUnder(fit(large, room), 0.01, middle, room);
+    expect(areaUnder(smallest, room).height).toBeCloseTo(1);
+    const largest = zoomUnder(fit(photo(900, 600), room), 1000, middle, room);
+    expect(areaUnder(largest, room).height).toBeCloseTo(1 / 60);
   });
 });
 

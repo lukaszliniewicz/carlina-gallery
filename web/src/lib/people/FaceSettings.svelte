@@ -6,7 +6,7 @@
   import { t } from '../text';
 
   /** `searched`, `waiting` and `failed` count photos. */
-  type Status = { enabled: boolean; searched: number; waiting: number; failed: number; faces: number };
+  type Status = { enabled: boolean; searched: number; waiting: number; failed: number; faces: number; by_hand: number };
 
   let { auth }: { auth: AuthenticatedSession } = $props();
 
@@ -61,6 +61,7 @@
       {#if sure}
         <div class="question" role="group" aria-label={t.faceSettings.removeQuestion}>
           <p><strong>{t.faceSettings.removeQuestion}</strong> {t.faceSettings.removeHelp}</p>
+          {#if status?.by_hand}<p>{t.faceSettings.removeMarked(status.by_hand)}</p>{/if}
           <div class="actions">
             <button class="danger-action" type="button" onclick={remove}>{t.faceSettings.removeAnswer}</button>
             <button class="secondary-action" type="button" onclick={() => (sure = false)}>{t.common.cancel}</button>

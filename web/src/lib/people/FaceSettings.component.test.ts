@@ -7,7 +7,7 @@ import { session } from '../session.svelte';
 import FaceSettings from './FaceSettings.svelte';
 
 const path = '/api/v1/admin/settings/faces';
-const off = { enabled: false, searched: 0, waiting: 0, failed: 0, faces: 0 };
+const off = { enabled: false, searched: 0, waiting: 0, failed: 0, faces: 0, by_hand: 0 };
 
 async function show(current: Partial<typeof off>, routes: Record<string, unknown> = {}) {
   const server = fakeServer({ [`GET ${path}`]: { ...off, ...current }, 'GET /api/v1/config/public': { people: true }, ...routes });
@@ -48,11 +48,18 @@ describe('settings for faces', () => {
     const { server, user } = await show({ searched: 3, faces: 2100 }, { [`DELETE ${path}`]: off });
     expect(screen.getByText('2,100 faces from before are still stored.')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Delete everything about faces' }));
+    expect(screen.queryByText(/marked by hand/)).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(server.calls(`DELETE ${path}`)).toHaveLength(0);
     await user.click(screen.getByRole('button', { name: 'Delete everything about faces' }));
     await user.click(screen.getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(screen.queryByRole('button')).toBeNull());
     expect(server.calls(`DELETE ${path}`)).toHaveLength(1);
+  });
+
+  it('says before that which faces would never come back', async () => {
+    const { user } = await show({ searched: 3, faces: 2100, by_hand: 12 });
+    await user.click(screen.getByRole('button', { name: 'Delete everything about faces' }));
+    expect(screen.getByText('12 of the faces were marked by hand. The gallery will not find them again by itself.')).toBeTruthy();
   });
 });

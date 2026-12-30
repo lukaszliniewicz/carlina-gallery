@@ -788,6 +788,9 @@ export const pl: Text = {
     toPhotos: (name) => `Zobacz zdjęcia: ${name}`,
     not: (name) => `To nie ${name}`,
     useFace: 'Pokazuj tę twarz dla tej osoby',
+    mark: 'Zaznacz osobę',
+    markHelp: 'Dotknij lub kliknij twarz. Potem przesuń i powiększ zdjęcie, aż wypełni ramkę.',
+    unmark: (name) => `Usuń zaznaczenie: ${name}`,
 
     named: (name) => `Nadano imię: ${name}`,
     joined: (name) => `Wszystkie zdjęcia są teraz razem: ${name}`,
@@ -795,6 +798,9 @@ export const pl: Text = {
     hid: 'Nie widać już tutaj tej osoby.',
     notIn: (photos, name) => `To nie ${name}: ${photos}`,
     newCover: 'Ta twarz oznacza teraz tę osobę.',
+    marked: (name) => `Zaznaczono na tym zdjęciu: ${name}`,
+    unmarked: (name) => `Usunięto zaznaczenie: ${name}`,
+    somebodyThere: 'W tym miejscu galeria znalazła już kogoś, kto ma imię. Można to zmienić w szczegółach.',
     checked: (some, name) => `${name}: sprawdzono ${faces(some)}`,
     changedSince: 'Od tego czasu zmieniło się coś jeszcze, więc nie można tego cofnąć.'
   },

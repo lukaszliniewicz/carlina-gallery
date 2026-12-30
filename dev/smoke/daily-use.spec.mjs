@@ -772,6 +772,38 @@ test('find people, give somebody a name, and take it back', async ({ page }, tes
   await expect(viewer.getByRole('link', { name: 'Person 1', exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('who.png') });
 
+  // Nobody is in a pattern, so the gallery finds a face there only if somebody marks one.
+  const missed = `Ida on ${testInfo.project.name}`;
+  const marked = viewer.getByRole('link', { name: missed, exact: true });
+  const cutOut = viewer.getByRole('listitem').filter({ has: page.getByRole('link', { name: missed, exact: true }) }).locator('img[src*="/api/v1/faces/"]');
+  const showDetails = async () => {
+    await expect(viewer.getByRole('button', { name: 'Details', exact: true })).toBeVisible();
+    if (!(await viewer.getByRole('complementary').count())) await viewer.getByRole('button', { name: 'Details', exact: true }).click();
+  };
+  await page.goto(patterns);
+  await tiles(page).first().click();
+  await showDetails();
+  await viewer.getByRole('button', { name: 'Mark somebody', exact: true }).click();
+  const stage = await viewer.locator('.stage').boundingBox();
+  await page.mouse.click(stage.x + stage.width / 2, stage.y + stage.height / 2);
+  await page.screenshot({ path: testInfo.outputPath('mark.png') });
+  await viewer.getByRole('button', { name: 'Who is this?', exact: true }).click();
+  await dialog.getByLabel('Name', { exact: true }).fill(missed);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await says(page, `${missed} is marked in this photo.`);
+  await expect(marked).toBeVisible();
+  // The page cuts the face out of the photo until the gallery has done it.
+  await expect(async () => {
+    await page.reload();
+    await showDetails();
+    await expect(cutOut).toHaveCount(1, { timeout: 2000 });
+  }).toPass();
+  await picturesOf(cutOut);
+  await page.screenshot({ path: testInfo.outputPath('marked.png') });
+  await viewer.getByRole('button', { name: `Remove the mark for ${missed}`, exact: true }).click();
+  await says(page, `The mark for ${missed} is gone.`);
+  await expect(marked).toHaveCount(0);
+
   await find(false);
   await page.goto('/');
   await expect(tiles(page).first()).toBeVisible();
