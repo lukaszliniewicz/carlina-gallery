@@ -10,12 +10,13 @@
   let draft = $state<string>();
   let busy = $state(false);
 
-  const text = $derived(details.text?.text ?? '');
-  const landmarks = $derived(details.landmarks?.names ?? []);
+  // What somebody changes here counts at once, and until the details are read again.
+  let text = $derived(details.text?.text ?? '');
+  let landmarks = $derived(details.landmarks?.names ?? []);
   /** The parts can come from different models. The last one is named. */
   const by = $derived([details.description, details.text, details.landmarks]
     .flatMap((part) => (part?.model && part.at ? [{ model: part.model, at: part.at }] : []))
-    .sort((one, other) => other.at.localeCompare(one.at))[0]);
+    .sort((one, other) => Date.parse(other.at) - Date.parse(one.at))[0]);
   const day = new Intl.DateTimeFormat(locale, { dateStyle: 'long' });
 
   async function change(what: Change) {
@@ -29,8 +30,17 @@
     event.preventDefault();
     const given = draft;
     const written = given?.trim() ?? '';
-    if (written !== text && !(await change({ text: written }))) return;
+    if (written !== text) {
+      if (!(await change({ text: written }))) return;
+      text = written;
+    }
     if (draft === given) draft = undefined;
+  }
+
+  /** The gallery gets the whole list each time, so the next one must not have this name again. */
+  async function remove(name: string) {
+    const without = () => landmarks.filter((other) => other !== name);
+    if (await change({ landmarks: without() })) landmarks = without();
   }
 </script>
 
@@ -44,7 +54,7 @@
         <li>
           {name}
           {#if may}
-            <button type="button" disabled={busy} aria-label={t.seen.removeName(name)} onclick={() => change({ landmarks: landmarks.filter((other) => other !== name) })}>{t.seen.remove}</button>
+            <button type="button" disabled={busy} aria-label={t.seen.removeName(name)} onclick={() => remove(name)}>{t.seen.remove}</button>
           {/if}
         </li>
       {/each}

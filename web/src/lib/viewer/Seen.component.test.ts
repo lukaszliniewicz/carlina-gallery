@@ -39,6 +39,38 @@ describe('what a model has seen', () => {
     expect(onchange).toHaveBeenLastCalledWith({ text: 'HEL 42' });
   });
 
+  it('does not bring back what somebody has just removed or written', async () => {
+    const user = userEvent.setup();
+    const onchange = vi.fn(async () => true);
+    const page = render(Seen, { details: { ...details, landmarks: { names: ['Hel Lighthouse', 'Pier', 'Church'], ...by } }, may: true, onchange });
+    await user.click(screen.getByText('Description by AI'));
+    // The details are not read again between these.
+    await user.click(screen.getByRole('button', { name: 'Remove Hel Lighthouse' }));
+    await user.click(screen.getByRole('button', { name: 'Remove Pier' }));
+    expect(onchange).toHaveBeenLastCalledWith({ landmarks: ['Church'] });
+    await user.click(screen.getByRole('button', { name: 'Change the text in the photo' }));
+    await user.type(screen.getByLabelText('Text in the photo'), '0');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('HEL 240')).toBeTruthy();
+    // Somebody takes the last one back.
+    await page.rerender({ details: { ...details, landmarks: { names: ['Pier', 'Church'], ...by } } });
+    expect(screen.getByRole('button', { name: 'Remove Pier' })).toBeTruthy();
+    expect(screen.getByText('HEL 24')).toBeTruthy();
+  });
+
+  it('keeps what could not be removed', async () => {
+    const user = userEvent.setup();
+    render(Seen, { details, may: true, onchange: async () => false });
+    await user.click(screen.getByText('Description by AI'));
+    await user.click(screen.getByRole('button', { name: 'Remove Pier' }));
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Remove Pier' }).disabled).toBe(false);
+  });
+
+  it('names the model that was last, to a part of a second', () => {
+    render(Seen, { details: { ...details, description: { text: 'Two boats', model: 'Quick Model', at: '2026-12-21T10:00:00.5Z' } }, may: true, onchange: async () => true });
+    expect(screen.getByText('Quick Model, 21 December 2026')).toBeTruthy();
+  });
+
   it('can get a text again after somebody has emptied it', async () => {
     const user = userEvent.setup();
     const onchange = vi.fn(async () => true);
