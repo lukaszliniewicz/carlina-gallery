@@ -35,7 +35,7 @@ func (f *faceFixture) searchEmptyPhoto(t *testing.T) testsupport.Photo {
 
 func (f *faceFixture) mark(t *testing.T, photo testsupport.Photo, name string, area photolist.Area) (photolist.PhotoFace, string) {
 	t.Helper()
-	face, undo, err := people.New(f.pool).Mark(t.Context(), changelog.Actor{UserID: f.UserID, SessionID: testsupport.SignedIn(t, f.pool, f.UserID)}, photo.AssetID, people.MarkInput{Area: area, Name: &name})
+	face, undo, err := people.New(f.pool).Mark(t.Context(), changelog.Actor{UserID: f.UserID, SessionID: testsupport.SignedIn(t, f.pool, f.UserID)}, photo.AssetID, people.MarkInput{Area: area, Who: people.Who{Name: &name}})
 	if err != nil {
 		t.Fatal(err)
 	}

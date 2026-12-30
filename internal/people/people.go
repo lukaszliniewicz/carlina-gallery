@@ -244,6 +244,7 @@ type remembered struct {
 	TakenFrom     []string
 	ByHand        bool
 	SkipPoints    bool
+	Nowhere       bool   // Somebody without a face, so the box is empty.
 	Step          string // the last one that has changed this
 }
 
@@ -269,11 +270,11 @@ func Remember(ctx context.Context, transaction pgx.Tx, assetIDs []string) (Memor
 	}
 	rows, _ = transaction.Query(ctx, `
 		SELECT face.face_id::text, member.asset_id::text, face.revision_id::text,
-			face.x, face.y, face.width, face.height, revision.width, revision.height,
+			COALESCE(face.x, 0), COALESCE(face.y, 0), COALESCE(face.width, 0), COALESCE(face.height, 0), revision.width, revision.height,
 			member.person_id::text, member.confirmed, member.likeness,
 			person.cover_id IS NOT DISTINCT FROM member.face_id,
 			ARRAY(SELECT person_id::text FROM carlina.faces_taken_away AS taken WHERE taken.face_id = member.face_id),
-			face.by_hand, face.skip_points, COALESCE(member.step_id::text, '')
+			face.by_hand, face.skip_points, face.x IS NULL, COALESCE(member.step_id::text, '')
 		FROM carlina.person_faces AS member
 		JOIN carlina.people AS person USING (person_id)
 		JOIN carlina.faces AS face USING (face_id)
@@ -283,7 +284,7 @@ func Remember(ctx context.Context, transaction pgx.Tx, assetIDs []string) (Memor
 	memory.faces, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (face remembered, err error) {
 		err = row.Scan(&face.FaceID, &face.AssetID, &face.RevisionID,
 			&face.Box.X, &face.Box.Y, &face.Box.Width, &face.Box.Height, &face.Width, &face.Height,
-			&face.PersonID, &face.Confirmed, &face.Likeness, &face.Cover, &face.TakenFrom, &face.ByHand, &face.SkipPoints, &face.Step)
+			&face.PersonID, &face.Confirmed, &face.Likeness, &face.Cover, &face.TakenFrom, &face.ByHand, &face.SkipPoints, &face.Nowhere, &face.Step)
 		return face, err
 	})
 	if err != nil {
@@ -341,6 +342,12 @@ func (memory Memory) giveBack(ctx context.Context, transaction pgx.Tx, revisionI
 		return err
 	}
 	for _, old := range memory.faces {
+		if old.Nowhere {
+			if _, err := transaction.Exec(ctx, `UPDATE carlina.faces SET revision_id = $2::uuid WHERE face_id = $1::uuid`, old.FaceID, revisionID); err != nil {
+				return err
+			}
+			continue
+		}
 		sameSize := newWidth == old.Width && newHeight == old.Height
 		best := -1
 		var bestOverlap float64

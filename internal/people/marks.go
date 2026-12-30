@@ -18,11 +18,36 @@ import (
 
 const maximumMarks = 100
 
+// maximumAdded is in how many photos somebody can put a person at once.
+const maximumAdded = 1000
+
+// Who says who somebody is: a name, which can be new, or the ID of a person.
+type Who struct {
+	Name   *string `json:"name"`
+	Person *string `json:"person"`
+}
+
+func (who Who) checked() (Who, error) {
+	if (who.Name == nil) == (who.Person == nil) {
+		return who, photolist.InputError(`say either "name" or "person"`)
+	}
+	if who.Name == nil {
+		if !isID(*who.Person) {
+			return who, photolist.ErrNotFound
+		}
+		return who, nil
+	}
+	name, err := tidy(*who.Name)
+	if err == nil && name == "" {
+		err = photolist.InputError("the name cannot be empty")
+	}
+	return Who{Name: &name}, err
+}
+
 // MarkInput is a box that somebody has drawn around a face, and who it is.
 type MarkInput struct {
-	Area   photolist.Area `json:"area"`
-	Name   *string        `json:"name"`
-	Person *string        `json:"person"`
+	Area photolist.Area `json:"area"`
+	Who
 }
 
 type faceSettings struct {
@@ -130,20 +155,10 @@ func validateArea(area photolist.Area, width, height int) (photolist.Area, error
 func (repository *Repository) Mark(
 	ctx context.Context, actor changelog.Actor, photoID string, input MarkInput,
 ) (face photolist.PhotoFace, undo string, err error) {
-	if (input.Name == nil) == (input.Person == nil) {
-		return face, "", photolist.InputError(`say either "name" or "person"`)
+	if input.Who, err = input.checked(); err != nil {
+		return face, "", err
 	}
-	if input.Name != nil {
-		name, err := tidy(*input.Name)
-		if err != nil {
-			return face, "", err
-		}
-		if name == "" {
-			return face, "", photolist.InputError("the name cannot be empty")
-		}
-		input.Name = &name
-	}
-	if !isID(photoID) || input.Person != nil && !isID(*input.Person) {
+	if !isID(photoID) {
 		return face, "", photolist.ErrNotFound
 	}
 
@@ -159,7 +174,7 @@ func (repository *Repository) Mark(
 		if err != nil {
 			return err
 		}
-		who, isNew, err := step.marked(ctx, input)
+		who, isNew, err := step.marked(ctx, input.Who)
 		if err != nil {
 			return err
 		}
@@ -185,12 +200,9 @@ func (repository *Repository) Mark(
 			return err
 		}
 		if isNew {
-			if _, err := step.Exec(ctx, `
-				INSERT INTO carlina.people (person_id, library_id, name) VALUES ($1::uuid, $2::uuid, $3)`,
-				who, step.library, *input.Name); err != nil {
+			if err := step.addPerson(ctx, who, *input.Name); err != nil {
 				return err
 			}
-			step.before.AddedPeople = append(step.before.AddedPeople, who)
 		}
 		switch {
 		case there.id == "":
@@ -203,11 +215,175 @@ func (repository *Repository) Mark(
 		if err := step.giveTo(ctx, photoID, there, who); err != nil {
 			return err
 		}
-		step.waiting = append(append(step.waiting, people...), who)
+		step.about, step.waiting = who, append(append(step.waiting, people...), who)
 		face, err = loadPhotoFace(ctx, step, there.id, photoID)
 		return err
 	})
 	return face, undo, err
+}
+
+// Give says whose some faces are, whoever had them before. They are certain then.
+func (repository *Repository) Give(ctx context.Context, actor changelog.Actor, faceIDs []string, who Who) (undo string, err error) {
+	if who, err = who.checked(); err != nil {
+		return "", err
+	}
+	if len(faceIDs) == 0 || len(faceIDs) > maximumFaces {
+		return "", photolist.InputError(fmt.Sprintf("name between 1 and %d faces", maximumFaces))
+	}
+	return repository.step(ctx, actor, `
+		SELECT person.library_id::text FROM carlina.person_faces AS face JOIN carlina.people AS person USING (person_id)
+		WHERE face.face_id = $1::uuid`, faceIDs[0], func(ctx context.Context, step *step) error {
+		seen, err := step.seen(ctx, Faces{Are: faceIDs})
+		if err != nil {
+			return err
+		}
+		rows, _ := step.Query(ctx, `
+			SELECT face.face_id::text, face.asset_id::text, face.person_id::text, person.name
+			FROM carlina.person_faces AS face JOIN carlina.people AS person USING (person_id) WHERE face.face_id = ANY($1::uuid[]) ORDER BY face.face_id`, seen.Are)
+		given, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (face presentFace, err error) {
+			err = row.Scan(&face.id, &face.photo, &face.person, &face.name)
+			return face, err
+		})
+		if err != nil {
+			return err
+		}
+		// Those who may only look do not see groups.
+		given = slices.DeleteFunc(given, func(face presentFace) bool { return !step.mayChange && face.name == "" })
+		if len(given) == 0 {
+			return photolist.ErrNotFound
+		}
+		if !step.mayChange {
+			return ErrNotAllowed
+		}
+		to, isNew, err := step.marked(ctx, who)
+		if err != nil {
+			return err
+		}
+		people := each(given, func(face presentFace) string { return face.person })
+		if !isNew {
+			people = append(people, to)
+		}
+		if err := step.touch(ctx, people, each(given, func(face presentFace) string { return face.id })); err != nil {
+			return err
+		}
+		if isNew {
+			if err := step.addPerson(ctx, to, *who.Name); err != nil {
+				return err
+			}
+		}
+		for _, face := range given {
+			if err := step.giveTo(ctx, face.photo, face, to); err != nil {
+				return err
+			}
+		}
+		step.about, step.waiting = to, append(append(step.waiting, people...), to)
+		return nil
+	})
+}
+
+// AddTo says that somebody is in photos, without a place. Photos in which the person is
+// already stay as they are, and so do those that are gone.
+func (repository *Repository) AddTo(ctx context.Context, actor changelog.Actor, photoIDs []string, who Who) (undo string, err error) {
+	if who, err = who.checked(); err != nil {
+		return "", err
+	}
+	photoIDs = slices.Clone(valid(photoIDs))
+	slices.Sort(photoIDs)
+	photoIDs = slices.Compact(photoIDs)
+	if len(photoIDs) == 0 || len(photoIDs) > maximumAdded {
+		return "", photolist.InputError(fmt.Sprintf("name between 1 and %d photos", maximumAdded))
+	}
+	var locked []string
+	return repository.stepIn(ctx, actor, func(transaction pgx.Tx) (library string, err error) {
+		locked = nil // The step can begin again.
+		rows, _ := transaction.Query(ctx, `
+			SELECT asset.library_id::text, array_agg(asset.asset_id::text ORDER BY asset.asset_id)
+			FROM carlina.assets AS asset JOIN carlina.library_memberships AS membership USING (library_id)
+			WHERE asset.asset_id = ANY($1::uuid[]) AND membership.user_id = $2::uuid GROUP BY asset.library_id`, photoIDs, actor.UserID)
+		var inIt []string
+		found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (id string, err error) {
+			err = row.Scan(&id, &inIt)
+			return id, err
+		})
+		switch {
+		case err != nil:
+			return "", err
+		case len(found) == 0:
+			return "", photolist.ErrNotFound
+		case len(found) > 1:
+			return "", photolist.InputError("these photos are in several libraries")
+		}
+		library = found[0]
+		for _, photoID := range inIt {
+			_, err := lockPhoto(ctx, transaction, photoID)
+			if err == nil {
+				locked = append(locked, photoID)
+			} else if !errors.Is(err, photolist.ErrNotFound) {
+				return "", err
+			}
+		}
+		enabled, err := lockFaceSettings(ctx, transaction)
+		if err == nil && !enabled {
+			err = ErrFacesOff
+		}
+		return library, err
+	}, func(ctx context.Context, step *step) error {
+		rows, _ := step.Query(ctx, `
+			SELECT photo.asset_id::text FROM carlina.listed_photos AS photo JOIN carlina.assets AS asset USING (asset_id)
+			WHERE photo.asset_id = ANY($1::uuid[]) AND photo.trashed_at IS NULL AND photo.origin_id = ANY($2::uuid[]) AND asset.library_id = $3::uuid
+			ORDER BY photo.asset_id`, locked, step.origins, step.library)
+		visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		if len(visible) == 0 {
+			return photolist.ErrNotFound
+		}
+		if !step.mayChange {
+			return ErrNotAllowed
+		}
+		to, isNew, err := step.marked(ctx, who)
+		if err != nil {
+			return err
+		}
+		if isNew {
+			if err := step.addPerson(ctx, to, *who.Name); err != nil {
+				return err
+			}
+		} else if err := step.touch(ctx, []string{to}, nil); err != nil {
+			return err
+		}
+		rows, _ = step.Query(ctx, `
+			INSERT INTO carlina.faces (face_id, revision_id, by_hand)
+			SELECT gen_random_uuid(), asset.current_revision_id, TRUE FROM carlina.assets AS asset
+			WHERE asset.asset_id = ANY($1::uuid[]) AND NOT EXISTS (
+				SELECT FROM carlina.person_faces AS member WHERE member.asset_id = asset.asset_id AND member.person_id = $2::uuid)
+			RETURNING face_id::text, revision_id::text, (SELECT asset_id::text FROM carlina.asset_revisions AS revision WHERE revision.revision_id = faces.revision_id)`,
+			visible, to)
+		added, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (markedFace, error) {
+			mark := markedFace{Nowhere: true}
+			err := row.Scan(&mark.ID, &mark.Revision, &mark.Asset)
+			return mark, err
+		})
+		if err != nil {
+			return fmt.Errorf("add somebody to photos: %w", err)
+		}
+		step.before.AddedMarks = added
+		step.about, step.waiting = to, append(step.waiting, to)
+		_, err = step.Exec(ctx, `
+			INSERT INTO carlina.person_faces (face_id, person_id, asset_id, origin_id, confirmed, unseen, step_id)
+			SELECT added.id, $2::uuid, photo.asset_id, photo.origin_id, TRUE, TRUE, $3::uuid
+			FROM jsonb_to_recordset($1::jsonb) AS added (id uuid, asset uuid) JOIN carlina.listed_photos AS photo ON photo.asset_id = added.asset`, added, to, step.id)
+		return err
+	})
+}
+
+// addPerson adds somebody whom the step takes away again if it is taken back.
+func (step *step) addPerson(ctx context.Context, id, name string) error {
+	_, err := step.Exec(ctx, `
+		INSERT INTO carlina.people (person_id, library_id, name) VALUES ($1::uuid, $2::uuid, $3)`, id, step.library, name)
+	step.before.AddedPeople = append(step.before.AddedPeople, id)
+	return err
 }
 
 // mayMarkIn makes sure that the person sees a photo and may change people.
@@ -229,16 +405,16 @@ func (step *step) mayMarkIn(ctx context.Context, photoID string) error {
 
 // marked returns who has been marked. With a name that nobody has, it is the ID of
 // somebody new.
-func (step *step) marked(ctx context.Context, input MarkInput) (id string, isNew bool, err error) {
-	if input.Person != nil {
-		person, err := step.person(ctx, *input.Person)
+func (step *step) marked(ctx context.Context, who Who) (id string, isNew bool, err error) {
+	if who.Person != nil {
+		person, err := step.person(ctx, *who.Person)
 		return person.ID, false, err
 	}
 	err = step.QueryRow(ctx, `
 		SELECT person_id::text FROM carlina.people AS person
 		WHERE library_id = $1::uuid AND name <> '' AND lower(name) = lower($2)
 		  AND EXISTS (SELECT FROM carlina.person_faces AS face WHERE face.person_id = person.person_id AND face.origin_id = ANY($3::uuid[]))
-		ORDER BY hidden, person_id LIMIT 1`, step.library, *input.Name, step.origins).Scan(&id)
+		ORDER BY hidden, person_id LIMIT 1`, step.library, *who.Name, step.origins).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return id, true, step.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&id)
 	}
@@ -247,10 +423,10 @@ func (step *step) marked(ctx context.Context, input MarkInput) (id string, isNew
 
 // presentFace is a face that is in a photo already, and whose it is.
 type presentFace struct {
-	id, person, name string
-	overlap          float64
-	certain          bool
-	score            float64
+	id, photo, person, name string
+	overlap                 float64
+	certain                 bool
+	score                   float64
 }
 
 // faceAt returns the face that is in the place of a frame, or an empty one. If there
@@ -262,7 +438,7 @@ func (step *step) faceAt(ctx context.Context, revisionID string, frame media.Box
 		FROM carlina.faces AS face
 		LEFT JOIN carlina.person_faces AS member USING (face_id)
 		LEFT JOIN carlina.people AS person USING (person_id)
-		WHERE face.revision_id = $1::uuid ORDER BY face.face_id`, revisionID, media.CertainFace)
+		WHERE face.revision_id = $1::uuid AND face.x IS NOT NULL ORDER BY face.face_id`, revisionID, media.CertainFace)
 	var face presentFace
 	var box media.Box
 	_, err = pgx.ForEachRow(rows, []any{&face.id, &box.X, &box.Y, &box.Width, &box.Height, &face.certain, &face.score, &face.person, &face.name}, func() error {
@@ -356,14 +532,18 @@ func (repository *Repository) DeleteMark(ctx context.Context, actor changelog.Ac
 			return err
 		}
 		mark := markedFace{ID: faceID, Asset: photoID}
+		var x, y, width, height *float32
 		var byHand bool
 		var personID string
 		if err := step.QueryRow(ctx, `
 			SELECT face.by_hand, face.revision_id::text, face.x, face.y, face.width, face.height, face.skip_points, member.person_id::text
 			FROM carlina.faces AS face JOIN carlina.person_faces AS member USING (face_id)
 			WHERE face.face_id = $1::uuid AND member.asset_id = $2::uuid`, faceID, photoID).Scan(
-			&byHand, &mark.Revision, &mark.X, &mark.Y, &mark.Width, &mark.Height, &mark.SkipPoints, &personID); err != nil {
+			&byHand, &mark.Revision, &x, &y, &width, &height, &mark.SkipPoints, &personID); err != nil {
 			return missing(err)
+		}
+		if mark.Nowhere = x == nil; !mark.Nowhere {
+			mark.X, mark.Y, mark.Width, mark.Height = *x, *y, *width, *height
 		}
 		if !byHand {
 			return ErrFoundByGallery
@@ -380,15 +560,9 @@ func (repository *Repository) DeleteMark(ctx context.Context, actor changelog.Ac
 	})
 }
 
-func loadPhotoFace(ctx context.Context, step *step, faceID, assetID string) (face photolist.PhotoFace, err error) {
-	err = step.QueryRow(ctx, `
-		SELECT `+photolist.FaceSQL+`, face.x, face.y, face.width, face.height, person.person_id::text, person.name, person.hidden, face.by_hand
-		FROM carlina.person_faces AS member
-		JOIN carlina.faces AS face USING (face_id)
-		JOIN carlina.people AS person USING (person_id)
-		WHERE face.face_id = $1::uuid AND member.asset_id = $2::uuid`, faceID, assetID).Scan(
-		&face.Face.ID, &face.Face.Photo, &face.Face.Picture, &face.Area.X, &face.Area.Y, &face.Area.Width, &face.Area.Height,
-		&face.Person.ID, &face.Person.Name, &face.Person.Hidden, &face.ByHand)
+func loadPhotoFace(ctx context.Context, step *step, faceID, assetID string) (photolist.PhotoFace, error) {
+	rows, _ := step.Query(ctx, photolist.PhotoFaceSQL+` WHERE face.face_id = $1::uuid AND member.asset_id = $2::uuid`, faceID, assetID)
+	face, err := pgx.CollectExactlyOneRow(rows, photolist.ReadPhotoFace)
 	return face, missing(err)
 }
 
@@ -470,8 +644,9 @@ func restoreRemovedMarks(ctx context.Context, step *step) error {
 	}
 	_, err := step.Exec(ctx, `
 		INSERT INTO carlina.faces (face_id, revision_id, x, y, width, height, by_hand, skip_points)
-		SELECT mark.id, mark.revision, mark.x, mark.y, mark.width, mark.height, TRUE, COALESCE(mark.skip_points, FALSE)
-		FROM jsonb_to_recordset($1::jsonb) AS mark (id uuid, revision uuid, x real, y real, width real, height real, skip_points boolean)
+		SELECT mark.id, mark.revision, place.x, place.y, place.width, place.height, TRUE, COALESCE(mark.skip_points, FALSE)
+		FROM jsonb_to_recordset($1::jsonb) AS mark (id uuid, revision uuid, x real, y real, width real, height real, skip_points boolean, nowhere boolean)
+		LEFT JOIN LATERAL (SELECT mark.x, mark.y, mark.width, mark.height WHERE mark.nowhere IS NOT TRUE) AS place ON TRUE
 		WHERE NOT EXISTS (SELECT FROM carlina.faces WHERE face_id = mark.id)`, step.before.RemovedMarks)
 	if err != nil {
 		return fmt.Errorf("put a marked face back: %w", err)
@@ -495,6 +670,9 @@ func deleteAddedFaces(ctx context.Context, step *step) error {
 
 func requeueRestoredMarks(ctx context.Context, step *step) error {
 	for _, mark := range step.before.RemovedMarks {
+		if mark.Nowhere {
+			continue
+		}
 		if err := QueueMark(ctx, step, mark.Asset, mark.ID, mark.Revision); err != nil {
 			return err
 		}

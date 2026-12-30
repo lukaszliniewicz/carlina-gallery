@@ -216,6 +216,18 @@ describe('viewer', () => {
       expect(onclose).not.toHaveBeenCalled();
     });
 
+    it('adds somebody whose face cannot be seen', async () => {
+      server.on('POST /api/v1/people/photos', { undo: 'u' });
+      const { user } = await open(photo);
+      await showDetails(user);
+      await user.click(await named('Mark somebody'));
+      await user.click(await named('Their face cannot be seen'));
+      await user.click(await named('Anna'));
+      await waitFor(() => expect(server.calls('POST /api/v1/people/photos')[0]?.body).toEqual({ photos: [photo.id], person: 'anna' }));
+      await screen.findByRole('complementary', { hidden: true });
+      expect(document.querySelector('[role=status]')!.textContent).toContain('Anna added to 1 photo');
+    });
+
     it('goes back with Escape and with an arrow only once, and says when somebody is there already', async () => {
       server.on(address, status(409, { error: { code: 'somebody_there', message: '' } }));
       const { user, onclose } = await open(photo);

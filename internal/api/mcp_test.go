@@ -334,6 +334,15 @@ func TestToolsAndTheTableOfRightsAgree(t *testing.T) {
 				return decideAboutPeople(visit, peopleInput{Person: "1", Are: []string{"a"}})
 			},
 			func() ([]mcp.Content, error) {
+				return decideAboutPeople(visit, peopleInput{Person: "1", Take: []string{"a"}})
+			},
+			func() ([]mcp.Content, error) {
+				return decideAboutPeople(visit, peopleInput{Name: new("Anna"), In: []string{"p"}})
+			},
+			func() ([]mcp.Content, error) {
+				return decideAboutPeople(visit, peopleInput{Name: new("Anna"), In: []string{"p"}, At: &area{X: 0.1, Y: 0.1, Width: 0.2, Height: 0.2}})
+			},
+			func() ([]mcp.Content, error) {
 				return decideAboutPeople(visit, peopleInput{Person: "1", SameAs: []string{"2"}})
 			},
 			func() ([]mcp.Content, error) {
@@ -479,6 +488,14 @@ func TestWhatToolsAnswer(t *testing.T) {
 		"nobody":                          {"change_people", map[string]any{"name": "Anna"}, "say who it is about", true},
 		"two things":                      {"change_people", map[string]any{"person": "1", "name": "Anna", "not_in": []string{"p"}}, "one after the other", true},
 		"others who are the same":         {"change_people", map[string]any{"person": "1", "same_as": []string{"2", "3"}, "name": "Anna"}, `{"id":"step"}`, false},
+		"a face of somebody else":         {"change_people", map[string]any{"name": "Anna", "take": []string{"f"}}, `{"id":"step"}`, false},
+		"somebody seen from behind":       {"change_people", map[string]any{"person": "1", "in": []string{"p"}}, `{"id":"step"}`, false},
+		"a face that was not found":       {"change_people", map[string]any{"name": "Anna", "in": []string{"p"}, "at": map[string]any{"x": 0.1, "y": 0.1, "width": 0.2, "height": 0.2}}, `{"id":"step"}`, false},
+		"a place in two photos":           {"change_people", map[string]any{"name": "Anna", "in": []string{"p", "q"}, "at": map[string]any{"x": 0.1, "y": 0.1, "width": 0.2, "height": 0.2}}, "needs one photo", true},
+		"a place in no photo":             {"change_people", map[string]any{"person": "1", "at": map[string]any{"x": 0.1, "y": 0.1, "width": 0.2, "height": 0.2}}, "needs one photo", true},
+		"photos of nobody":                {"change_people", map[string]any{"in": []string{"p"}}, "say who it is", true},
+		"photos and a new name":           {"change_people", map[string]any{"person": "1", "name": "Anna", "in": []string{"p"}}, "say who it is", true},
+		"photos and faces":                {"change_people", map[string]any{"person": "1", "take": []string{"f"}, "in": []string{"p"}}, "one after the other", true},
 		"a question about nobody else":    {"change_people", map[string]any{"person": "1", "ask": "the same album"}, "needs", true},
 		"faces of those who are the same": {"change_people", map[string]any{"person": "1", "same_as": []string{"2"}, "are": []string{"a"}}, "one after the other", true},
 		"an answer without one":           {"change_people", map[string]any{"question": "d"}, "true or false", true},

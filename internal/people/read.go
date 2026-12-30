@@ -321,7 +321,7 @@ func (reader reader) show(ctx context.Context, people []Person, groups ...*Group
 			WHERE face_id = person.cover_id AND person_id = person.person_id AND origin_id = ANY($3::uuid[])
 			UNION ALL
 			(SELECT face_id, asset_id, likeness, FALSE FROM carlina.person_faces
-			WHERE person_id = person.person_id AND origin_id = ANY($3::uuid[]) ORDER BY likeness DESC, face_id LIMIT wanted.number)
+			WHERE person_id = person.person_id AND origin_id = ANY($3::uuid[]) AND NOT unseen ORDER BY likeness DESC, face_id LIMIT wanted.number)
 		) AS member
 		JOIN carlina.faces AS face USING (face_id)
 		ORDER BY wanted.place, member.chosen DESC, member.likeness DESC, member.face_id`, ids, numbers, reader.origins)

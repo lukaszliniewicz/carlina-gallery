@@ -79,9 +79,11 @@ var rights = map[string]right{
 	"DELETE /api/v1/albums/{albumID}":     by("change_album", identity.ScopeOrganise),
 	"POST /api/v1/albums/{albumID}/order": by("change_album", identity.ScopeOrganise),
 
-	"POST /api/v1/photos/{photoID}/faces":   {closed: otherwise},
+	"POST /api/v1/photos/{photoID}/faces":   by("change_people", identity.ScopeOrganise),
 	"PATCH /api/v1/people/{personID}":       by("change_people", identity.ScopeOrganise),
 	"POST /api/v1/people/{personID}/{what}": by("change_people", identity.ScopeOrganise),
+	"POST /api/v1/people/faces":             by("change_people", identity.ScopeOrganise),
+	"POST /api/v1/people/photos":            by("change_people", identity.ScopeOrganise),
 	"POST /api/v1/people/join":              by("change_people", identity.ScopeOrganise),
 	"POST /api/v1/people/doubts":            by("change_people", identity.ScopeOrganise),
 	"POST /api/v1/people/doubts/{doubtID}":  by("change_people", identity.ScopeOrganise),

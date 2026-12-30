@@ -815,6 +815,13 @@ export const pl: Text = {
     mark: 'Zaznacz osobę',
     markHelp: 'Dotknij lub kliknij twarz. Potem przesuń i powiększ zdjęcie, aż wypełni ramkę.',
     unmark: (name) => `Usuń zaznaczenie: ${name}`,
+    changeWho: (name) => `Zmień lub usuń: ${name}`,
+    noFace: 'Nie widać twarzy',
+    add: 'Dodaj osobę',
+    whoIsIn: (photos) => (photos === 1 ? 'Kto jest na tym zdjęciu?' : 'Kto jest na tych zdjęciach?'),
+    addHelp: 'Dla kogoś, kogo twarzy nie widać, na przykład od tyłu. Galeria nie uczy się z tego rozpoznawać tej osoby.',
+    tooManyPhotos: (most) => `Naraz można dodać osobę najwyżej do ${most}.`,
+    severalLibraries: 'Te zdjęcia są w kilku bibliotekach, a każda ma własne osoby. Zaznacz zdjęcia z jednej z nich.',
 
     named: (name) => `Nadano imię: ${name}`,
     joined: (name) => `Wszystkie zdjęcia są teraz razem: ${name}`,
@@ -824,6 +831,8 @@ export const pl: Text = {
     newCover: 'Ta twarz oznacza teraz tę osobę.',
     marked: (name) => `Zaznaczono na tym zdjęciu: ${name}`,
     unmarked: (name) => `Usunięto zaznaczenie: ${name}`,
+    given: (name) => `Zmieniono osobę: ${name}`,
+    added: (name, photos) => `Dodano osobę: ${name}, ${photos}`,
     somebodyThere: 'W tym miejscu galeria znalazła już kogoś, kto ma imię. Można to zmienić w szczegółach.',
     checked: (some, name) => `${name}: sprawdzono ${faces(some)}`,
     changedSince: 'Od tego czasu zmieniło się coś jeszcze, więc nie można tego cofnąć.'

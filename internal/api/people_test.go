@@ -61,6 +61,16 @@ func (stub *stubPeople) Unite(_ context.Context, _ changelog.Actor, union people
 	return "step", stub.err
 }
 
+func (stub *stubPeople) Give(_ context.Context, _ changelog.Actor, faceIDs []string, who people.Who) (string, error) {
+	stub.last = fmt.Sprintf("give %v %v %v", faceIDs, who.Name != nil, who.Person != nil)
+	return "step", stub.err
+}
+
+func (stub *stubPeople) AddTo(_ context.Context, _ changelog.Actor, photoIDs []string, who people.Who) (string, error) {
+	stub.last = fmt.Sprintf("add to %v %v %v", photoIDs, who.Name != nil, who.Person != nil)
+	return "step", stub.err
+}
+
 func (stub *stubPeople) Ask(_ context.Context, _ changelog.Actor, union people.Union, reason string) (string, error) {
 	stub.last = fmt.Sprintf("ask %v %q", union.People, reason)
 	return "step", stub.err
@@ -105,7 +115,7 @@ func (stub *stubPeople) Answer(_ context.Context, _ changelog.Actor, question st
 
 func (stub *stubPeople) Mark(_ context.Context, _ changelog.Actor, photoID string, input people.MarkInput) (photolist.PhotoFace, string, error) {
 	stub.last = fmt.Sprintf("mark %s %v %v %v", photoID, input.Area, input.Name != nil, input.Person != nil)
-	return photolist.PhotoFace{Face: photolist.Face{ID: "f", Photo: photoID}, Area: input.Area, Person: photolist.FacePerson{ID: "p", Name: "Anna"}, ByHand: true}, "step", stub.err
+	return photolist.PhotoFace{Face: photolist.Face{ID: "f", Photo: photoID}, Area: &input.Area, Person: photolist.FacePerson{ID: "p", Name: "Anna"}, ByHand: true}, "step", stub.err
 }
 
 func (stub *stubPeople) DeleteMark(_ context.Context, _ changelog.Actor, faceID string) (string, error) {
@@ -145,6 +155,8 @@ func TestTheAddressesOfPeople(t *testing.T) {
 		{"PATCH", "/1", `{"age":3}`, "", 400, "invalid_json"},
 		{"POST", "/1/join", `{"person":"2","are":["a"]}`, "join 1 2 [a] []", 200, undo},
 		{"POST", "/join", `{"people":["1","2"],"stays":"2","name":"Anna"}`, `unite [1 2] "2" "Anna"`, 200, undo},
+		{"POST", "/faces", `{"faces":["f"],"name":"Anna"}`, "give [f] true false", 200, undo},
+		{"POST", "/photos", `{"photos":["p","q"],"person":"1"}`, "add to [p q] false true", 200, undo},
 		{"POST", "/doubts", `{"people":["1","2"],"reason":"the same album"}`, `ask [1 2] "the same album"`, 200, undo},
 		{"POST", "/1/faces", `{"are_not":["b"],"not_in":["p"]}`, "check 1 [] [b] [p]", 200, undo},
 		{"POST", "/1/split", `{}`, "", 404, "not_found"},
@@ -201,7 +213,7 @@ func TestTheAddressesOfMarkedFaces(t *testing.T) {
 		!strings.Contains(response.Body.String(), `"undo":"step"`) || !strings.HasPrefix(stub.last, "mark p ") {
 		t.Errorf("marking: %d %q %s", response.Code, stub.last, response.Body)
 	}
-	for _, invalid := range []string{`{"name":"Anna"}`, `{"area":{"x":0.1,"y":0.1,"width":0.1,"height":0.1},"name":"Anna","person":"p"}`, `{"area":null}`} {
+	for _, invalid := range []string{`{"name":"Anna"}`, `{"area":null}`} {
 		before := stub.last
 		refused := serve(handler(stub), authenticatedRequest(http.MethodPost, "/api/v1/photos/p/faces", invalid, true))
 		if refused.Code != http.StatusBadRequest || stub.last != before {

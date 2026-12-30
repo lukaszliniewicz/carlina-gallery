@@ -130,7 +130,8 @@ export type Details = {
   tags: { id: string; name: string; from: 'person' | 'ai' }[];
   albums: { id: string; name: string }[];
   /** From left to right. Only those who may give names see faces without one. Somebody has marked those that are `by_hand`. */
-  faces?: { face: Face; area: Area; by_hand?: boolean; person: { id: string; name: string; hidden?: boolean } }[];
+  /** Without an area, somebody is in the photo whose face cannot be seen. */
+  faces?: { face: Face; area?: Area; by_hand?: boolean; person: { id: string; name: string; hidden?: boolean } }[];
   added_by?: string;
   may: { change: boolean; /** Date and place */ correct: boolean; trash: boolean; /** Another name or folder for the file */ files?: boolean; download: boolean; no_download?: 'place_withheld'; /** There are others that look like it. */ like?: boolean };
 };

@@ -15,6 +15,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 )
 
 var (
@@ -89,7 +90,8 @@ func (repository *Repository) Change(ctx context.Context, actor changelog.Actor,
 		var cover *string
 		if change.Cover != nil {
 			if err := step.QueryRow(ctx, `
-				SELECT face_id::text FROM carlina.person_faces WHERE person_id = $1::uuid AND asset_id = $2::uuid AND origin_id = ANY($3::uuid[])
+				SELECT face_id::text FROM carlina.person_faces
+				WHERE person_id = $1::uuid AND asset_id = $2::uuid AND origin_id = ANY($3::uuid[]) AND NOT unseen
 				ORDER BY likeness DESC, face_id LIMIT 1`, id, only(*change.Cover), step.origins).Scan(&cover); err != nil {
 				return missing(err)
 			}
@@ -353,9 +355,27 @@ func (step *step) sortOut(ctx context.Context, id string, faces Faces) error {
 }
 
 // leave makes a group of its own of each of the faces that are with a person, and
-// the job looks for somebody else.
+// the job looks for somebody else. Where there is no face to see, nobody is left.
 func (step *step) leave(ctx context.Context, id string, faces []string) error {
-	_, err := step.Exec(ctx, `
+	rows, _ := step.Query(ctx, `
+		SELECT face.face_id::text, face.revision_id::text, member.asset_id::text
+		FROM carlina.person_faces AS member JOIN carlina.faces AS face USING (face_id)
+		WHERE member.person_id = $1::uuid AND member.face_id = ANY($2::uuid[]) AND member.unseen`, id, faces)
+	unseen, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (markedFace, error) {
+		mark := markedFace{Nowhere: true}
+		err := row.Scan(&mark.ID, &mark.Revision, &mark.Asset)
+		return mark, err
+	})
+	if err != nil {
+		return err
+	}
+	if len(unseen) > 0 {
+		step.before.RemovedMarks = append(step.before.RemovedMarks, unseen...)
+		if err := previews.Faces.Remove(ctx, step, `face_id = ANY($1::uuid[])`, markedIDs(unseen)); err != nil {
+			return err
+		}
+	}
+	_, err = step.Exec(ctx, `
 		WITH leaving AS MATERIALIZED (
 			SELECT face_id, gen_random_uuid() AS person_id FROM carlina.person_faces WHERE person_id = $1::uuid AND face_id = ANY($2::uuid[])
 		), person AS (

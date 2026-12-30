@@ -134,6 +134,21 @@ describe('chosen photos', () => {
     expect(screen.getByRole('dialog', { hidden: true })).toBeTruthy();
   });
 
+  it('can get a person whose face cannot be seen', async () => {
+    session.config = { ...session.config!, people: true };
+    server.on('GET /api/v1/people', { people: [], groups: [], small: 0, hidden: 0, doubts: [] });
+    server.on('POST /api/v1/people/photos', { undo: 'u' });
+    const { chosen, user } = await show();
+    chosen.mark(photos.slice(0, 2), true);
+    await user.click(await screen.findByRole('button', { name: 'Add a person', hidden: true }));
+    await user.type(await screen.findByLabelText('Name'), 'Ewa{Enter}');
+    await waitFor(() => expect(server.calls('POST /api/v1/people/photos')[0]?.body).toEqual({ photos: photos.slice(0, 2).map(({ id }) => id), name: 'Ewa' }));
+    await waitFor(() => expect(screen.queryByLabelText('Name')).toBeNull());
+    expect(chosen.count).toBe(2);
+    chosen.all();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Add a person', hidden: true })).toBeNull());
+  });
+
   it('lose their hearts also when all are chosen', async () => {
     const { chosen, user } = await show({ selection: { favourite: 'mine' } });
     chosen.all();

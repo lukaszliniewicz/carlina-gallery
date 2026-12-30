@@ -45,8 +45,9 @@ func PersonNow(ctx context.Context, transaction pgx.Tx, id string) (now string, 
 
 // PhotoFace is a face in the details of a photo.
 type PhotoFace struct {
-	Face   Face       `json:"face"`
-	Area   Area       `json:"area"`
+	Face Face `json:"face"`
+	// Area is missing for somebody who is in the photo without a face.
+	Area   *Area      `json:"area,omitempty"`
 	Person FacePerson `json:"person"`
 	ByHand bool       `json:"by_hand"`
 }
@@ -58,22 +59,36 @@ type FacePerson struct {
 	Hidden bool   `json:"hidden,omitempty"`
 }
 
-// readFaces adds the faces of a photo from left to right. In the trash it has none.
-func (details *Details) readFaces(ctx context.Context, transaction pgx.Tx, userID string) error {
-	rows, _ := transaction.Query(ctx, `
-		SELECT `+FaceSQL+`, face.x, face.y, face.width, face.height, person.person_id::text, person.name, person.hidden, face.by_hand
+// PhotoFaceSQL is the beginning of a query for ReadPhotoFace.
+const PhotoFaceSQL = `
+		SELECT ` + FaceSQL + `, face.x, face.y, face.width, face.height, person.person_id::text, person.name, person.hidden, face.by_hand
 		FROM carlina.person_faces AS member
 		JOIN carlina.faces AS face USING (face_id)
-		JOIN carlina.people AS person USING (person_id)
+		JOIN carlina.people AS person USING (person_id)`
+
+func ReadPhotoFace(row pgx.CollectableRow) (face PhotoFace, err error) {
+	var x, y, width, height *float32
+	err = row.Scan(&face.Face.ID, &face.Face.Photo, &face.Face.Picture, &x, &y, &width, &height,
+		&face.Person.ID, &face.Person.Name, &face.Person.Hidden, &face.ByHand)
+	if err == nil && x != nil {
+		face.Area = &Area{*x, *y, *width, *height}
+	}
+	return face, err
+}
+
+// readFaces adds the faces of a photo from left to right, and then those who are in it
+// without one. In the trash it has none.
+func (details *Details) readFaces(ctx context.Context, transaction pgx.Tx, userID string) error {
+	rows, _ := transaction.Query(ctx, PhotoFaceSQL+`
 		JOIN carlina.library_memberships AS membership ON membership.library_id = person.library_id AND membership.user_id = $2::uuid
 		WHERE member.asset_id = $1::uuid AND member.origin_id IS NOT NULL AND `+VisiblePersonSQL+`
+		  -- If a face of the same person was found later, it says enough.
+		  AND NOT (member.unseen AND EXISTS (
+			SELECT FROM carlina.person_faces AS beside
+			WHERE beside.asset_id = member.asset_id AND beside.person_id = member.person_id AND NOT beside.unseen))
 		ORDER BY face.x, face.face_id`, details.Photo.ID, userID)
 	var err error
-	details.Faces, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (face PhotoFace, err error) {
-		err = row.Scan(&face.Face.ID, &face.Face.Photo, &face.Face.Picture, &face.Area.X, &face.Area.Y, &face.Area.Width, &face.Area.Height,
-			&face.Person.ID, &face.Person.Name, &face.Person.Hidden, &face.ByHand)
-		return face, err
-	})
+	details.Faces, err = pgx.CollectRows(rows, ReadPhotoFace)
 	return err
 }
 
