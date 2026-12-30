@@ -21,6 +21,8 @@
   let busy = $state(false);
   /** How often the consents have been read or changed. Only the latest answer counts. */
   let turns = 0;
+  /** Whether that answer is there. */
+  let latest = Promise.resolve(true);
 
   const id = $props.id();
   const others = $derived(providers.filter(({ provider }) => !except.includes(provider)));
@@ -30,17 +32,20 @@
     void load();
   });
 
-  /** Says whether it worked, or whether somebody has asked again since. */
-  export async function load() {
-    const turn = ++turns;
+  /** Says whether the page has what is true now. If somebody asks again meanwhile, the later answer decides. */
+  export function load() {
+    return (latest = read(++turns));
+  }
+
+  async function read(turn: number): Promise<boolean> {
     try {
       const found = await outsiders(membership.library_id);
-      if (turn !== turns) return true;
+      if (turn !== turns) return latest;
       providers = found;
       problem = '';
       return true;
     } catch {
-      if (turn !== turns) return true;
+      if (turn !== turns) return latest;
       problem = t.approvals.loadProblem;
       return false;
     }
@@ -55,6 +60,7 @@
       // The part about search has changed something in the meantime, and nobody knows which of the two was first.
       if (turn !== turns) return await load();
       turns += 1;
+      latest = Promise.resolve(true);
       providers = saved;
       return true;
     } catch (error) {

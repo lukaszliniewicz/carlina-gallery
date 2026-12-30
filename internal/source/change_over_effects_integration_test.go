@@ -483,20 +483,27 @@ func TestChangeOverKeepsSelectionRules(t *testing.T) {
 }
 
 func TestChangeOverNoticesAChangeInTheSameSecondAfterTheFirstScan(t *testing.T) {
-	g := newGallery(t)
-	readyForChangeOver(t, g)
-	g.save(t, "cloud:a.jpg", "a", 0)
-	putLocal(t, g, "a.jpg", "a", 0, 100*time.Millisecond)
-	g.scan(t)
-	mustChangeOver(t, g)
-	g.work(t)
-	g.wantPhotos(t, map[string]string{"a.jpg": "a"})
-	// The file changes to the same size, in the same second, with another fraction.
-	putLocal(t, g, "a.jpg", "b", 0, 400*time.Millisecond)
-	g.scan(t)
-	g.fetch(t)
-	g.read(t)
-	g.wantPhotos(t, map[string]string{"a.jpg": "b"})
+	for name, interrupted := range map[string]bool{"at its end": false, "before its end": true} {
+		t.Run(name, func(t *testing.T) {
+			g := newGallery(t)
+			readyForChangeOver(t, g)
+			g.save(t, "cloud:a.jpg", "a", 0)
+			putLocal(t, g, "a.jpg", "a", 0, 100*time.Millisecond)
+			g.scan(t)
+			mustChangeOver(t, g)
+			g.work(t)
+			g.wantPhotos(t, map[string]string{"a.jpg": "a"})
+			if interrupted { // Only the end of a scan changes this.
+				g.exec(t, `UPDATE carlina.source_bindings SET compare_in_whole_seconds = TRUE`)
+			}
+			// The file changes to the same size, in the same second, with another fraction.
+			putLocal(t, g, "a.jpg", "b", 0, 400*time.Millisecond)
+			g.scan(t)
+			g.fetch(t)
+			g.read(t)
+			g.wantPhotos(t, map[string]string{"a.jpg": "b"})
+		})
+	}
 }
 
 func TestChangeOverIntoASubfolderOfTheRoot(t *testing.T) {

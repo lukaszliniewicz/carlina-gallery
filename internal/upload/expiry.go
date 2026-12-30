@@ -21,7 +21,7 @@ const failureExpired = "expired"
 // is found by the next scan. If the file is sent again, the upload goes on.
 func (repository *Repository) Expire(ctx context.Context) (int64, error) {
 	cutoff := repository.now().Add(-UnfinishedFor)
-	linkErr := repository.linkPhotos(ctx, cutoff)
+	linkErr := repository.linkPhotos(ctx, cutoff, 1000)
 	// What has become a photo already is up to the import.
 	ended, err := repository.pool.Exec(ctx, `
 		UPDATE carlina.upload_intents
@@ -39,23 +39,32 @@ func (repository *Repository) Expire(ctx context.Context) (int64, error) {
 
 // linkPhotos finishes what the gallery did not come to when it stopped right after
 // a photo was in the library. Otherwise nobody would know who has added the photo,
-// and this person could not correct or delete it.
-func (repository *Repository) linkPhotos(ctx context.Context, cutoff time.Time) error {
-	rows, _ := repository.pool.Query(ctx, `
-		SELECT intent.upload_id::text, COALESCE(ingest.job_id::text, ''), ingest.revision_id::text
-		FROM carlina.upload_intents AS intent
-		JOIN carlina.managed_ingests AS ingest ON ingest.library_id = intent.library_id AND ingest.idempotency_key = 'upload:' || intent.upload_id::text
-		WHERE intent.destination_kind = 'managed_originals' AND intent.asset_id IS NULL
-		  AND (intent.state = 'receiving' AND intent.updated_at < $1 OR intent.failure_code = $2)`, cutoff, failureExpired)
+// and this person could not correct or delete it. It reads so many of them at a time.
+func (repository *Repository) linkPhotos(ctx context.Context, cutoff time.Time, atOnce int) error {
 	type photo struct{ UploadID, JobID, RevisionID string }
-	photos, err := pgx.CollectRows(rows, pgx.RowToStructByPos[photo])
-	for _, photo := range photos {
-		err = errors.Join(err, repository.linkPhoto(ctx, cutoff, photo.UploadID, photo.JobID, photo.RevisionID))
+	var problems error
+	for last := "00000000-0000-0000-0000-000000000000"; ; {
+		rows, _ := repository.pool.Query(ctx, `
+			SELECT intent.upload_id::text, COALESCE(ingest.job_id::text, ''), ingest.revision_id::text
+			FROM carlina.upload_intents AS intent
+			JOIN carlina.managed_ingests AS ingest ON ingest.library_id = intent.library_id AND ingest.idempotency_key = 'upload:' || intent.upload_id::text
+			WHERE intent.destination_kind = 'managed_originals' AND intent.asset_id IS NULL AND intent.upload_id > $3::uuid
+			  AND (intent.state = 'receiving' AND intent.updated_at < $1 OR intent.failure_code = $2)
+			ORDER BY intent.upload_id LIMIT $4`, cutoff, failureExpired, last, atOnce)
+		photos, err := pgx.CollectRows(rows, pgx.RowToStructByPos[photo])
+		if err != nil {
+			return errors.Join(problems, fmt.Errorf("read which uploads have a photo: %w", err))
+		}
+		if len(photos) == 0 {
+			return problems
+		}
+		last = photos[len(photos)-1].UploadID
+		for _, photo := range photos {
+			if err := repository.linkPhoto(ctx, cutoff, photo.UploadID, photo.JobID, photo.RevisionID); err != nil {
+				problems = errors.Join(problems, fmt.Errorf("link an upload with its photo: %w", err))
+			}
+		}
 	}
-	if err != nil {
-		return fmt.Errorf("link uploads with their photos: %w", err)
-	}
-	return nil
 }
 
 func (repository *Repository) linkPhoto(ctx context.Context, cutoff time.Time, uploadID, jobID, revisionID string) error {

@@ -102,16 +102,18 @@ type candidate struct {
 	photos int
 }
 
-// unusedToo says whether it is worth saying without any photo: whoever looks for a
-// tag to give wants to know that it is there, also before its first photo.
+// anyTag asks for tags also before their first photo, for somebody who wants to give one.
+const anyTag = "any-tag"
+
+// unusedToo says whether it is worth saying without any photo.
 func (thing thing) unusedToo(text, wanted string) bool {
-	return thing.ready && wanted == "tag" && text != ""
+	return thing.ready && wanted == anyTag && text != ""
 }
 
 // Suggestions returns the best things for a text that somebody has typed, or the
-// most frequent ones without a text. wanted limits them to one kind.
+// most frequent ones without a text. wanted limits them to one kind, or is anyTag.
 func (repository *Repository) Suggestions(ctx context.Context, userID, text, wanted string, selection Selection) ([]Suggestion, error) {
-	if wanted != "" && wanted != "meaning" && !slices.ContainsFunc(kinds, func(kind kind) bool { return kind.name == wanted }) {
+	if wanted != "" && wanted != "meaning" && wanted != anyTag && !slices.ContainsFunc(kinds, func(kind kind) bool { return kind.name == wanted }) {
 		return nil, InputError(fmt.Sprintf("there are no suggestions of the kind %.40q", wanted))
 	}
 	sentence, canHaveMeaning := searchText(text)
@@ -183,7 +185,7 @@ func (repository *Repository) Suggestions(ctx context.Context, userID, text, wan
 func (search *search) candidates(ctx context.Context, text, wanted string) ([]candidate, error) {
 	var found []candidate
 	for _, kind := range kinds {
-		if wanted != "" && wanted != kind.name {
+		if wanted != "" && wanted != kind.name && (wanted != anyTag || kind.name != "tag") {
 			continue
 		}
 		things, err := kind.things(search, ctx)

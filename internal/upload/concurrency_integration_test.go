@@ -116,6 +116,30 @@ func TestAnUploadIsLinkedWithItsPhotoLaterPostgreSQL(t *testing.T) {
 	}
 }
 
+func TestAllUploadsAreLinkedWithTheirPhotosPostgreSQL(t *testing.T) {
+	f := newInspectionLeaseFixture(t)
+	other, err := f.uploads.CreateManaged(f.ctx, f.actor, CreateManagedRequest{
+		MaximumBytes:  1 << 20,
+		DestinationID: f.destination(t), Filename: "other.png", DeclaredMedia: "image/png",
+		IdempotencyKey: "other", RequestID: "other",
+	}, bytes.NewReader(uploadPNGFixture(t, color.NRGBA{R: 3, G: 90, B: 7, A: 255})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploads := []Status{f.upload, other}
+	testsupport.Exec(t, f.pool, `
+		UPDATE carlina.upload_intents SET state = 'receiving', asset_id = NULL, revision_id = NULL, job_id = NULL, byte_length = NULL, sha256 = NULL,
+			detected_media_type = NULL, updated_at = clock_timestamp() - interval '25 hours' WHERE upload_id = ANY($1::uuid[])`, []string{f.upload.UploadID, other.UploadID})
+	if err := f.uploads.linkPhotos(f.ctx, time.Now().Add(-UnfinishedFor), 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, before := range uploads {
+		if after, err := f.uploads.Get(f.ctx, f.actor, before.UploadID); err != nil || after.AssetID != before.AssetID || after.AssetID == "" {
+			t.Errorf("the upload is %+v, %v, and was %+v", after, err, before)
+		}
+	}
+}
+
 // The inspection of a photo can end just when its upload is linked with it.
 func TestAnUploadKnowsHowTheInspectionHasEndedPostgreSQL(t *testing.T) {
 	for name, link := range map[string]func(inspectionLeaseFixture, catalog.IngestResult) error{
