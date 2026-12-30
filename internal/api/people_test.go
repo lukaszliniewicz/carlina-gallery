@@ -85,6 +85,15 @@ func (stub *stubPeople) Answer(_ context.Context, _ changelog.Actor, question st
 	return stub.done("answer", question, same)
 }
 
+func (stub *stubPeople) Mark(_ context.Context, _ changelog.Actor, photoID string, input people.MarkInput) (photolist.PhotoFace, string, error) {
+	stub.last = fmt.Sprintf("mark %s %v %v %v", photoID, input.Area, input.Name != nil, input.Person != nil)
+	return photolist.PhotoFace{Face: photolist.Face{ID: "f", Photo: photoID}, Area: input.Area, Person: photolist.FacePerson{ID: "p", Name: "Anna"}, ByHand: true}, "step", stub.err
+}
+
+func (stub *stubPeople) DeleteMark(_ context.Context, _ changelog.Actor, faceID string) (string, error) {
+	return stub.done("delete mark", faceID)
+}
+
 func (stub *stubPeople) Undo(_ context.Context, actor changelog.Actor, id string) error {
 	_, err := stub.done("undo", id, "with", actor.ProgramID != "")
 	return err
@@ -102,10 +111,10 @@ func TestTheAddressesOfPeople(t *testing.T) {
 		status                      int
 		answer                      string
 	}{
-		{"GET", "", "", "everybody", 200, `"small":0,"hidden":0,"doubts":[{"id":"d","one":{"id":"1","library":"","name":"Anna","photos":3,"unsure":2,"hidden":false,"sample":[{"id":"f1","photo":"p1","picture":""}]}`},
+		{"GET", "", "", "everybody", 200, `"small":0,"hidden":0,"doubts":[{"id":"d","one":{"id":"1","library":"","name":"Anna","photos":3,"unsure":2,"hidden":false,"sample":[{"id":"f1","photo":"p1"}]}`},
 		{"GET", "/others?which=small&after=x", "", `others small after "x"`, 200, `{"groups":[],"next":"more"}`},
 		{"GET", "/1", "", "person 1", 200, `{"id":"1","library":"","name":"Anna"`},
-		{"GET", "/1/faces?unsure=true&limit=20", "", "unsure 1, 20", 200, `{"faces":[{"id":"u","photo":"p","picture":""}]}`},
+		{"GET", "/1/faces?unsure=true&limit=20", "", "unsure 1, 20", 200, `{"faces":[{"id":"u","photo":"p"}]}`},
 		{"GET", "/1/faces?unsure=true", "", "unsure 1, 48", 200, `{"faces":[`},
 		{"GET", "/1/faces", "", "", 400, "unsure=true"},
 		{"GET", "/1/faces?unsure=true&limit=x", "", "unsure 1, 0", 200, ""},
@@ -139,6 +148,9 @@ func TestTheAddressesOfPeople(t *testing.T) {
 		people.ErrNotAllowed:          `403 "code":"not_allowed"`,
 		people.ErrNameTaken:           `409 "code":"name_taken"`,
 		people.ErrChangedSince:        `409 "code":"changed_since"`,
+		people.ErrFacesOff:            `409 "code":"faces_off"`,
+		people.ErrSomebodyThere:       `409 "code":"somebody_there"`,
+		people.ErrFoundByGallery:      `409 "code":"found_by_gallery"`,
 		changelog.ErrEnded:            `401 "code":"authentication_required"`,
 		access.ErrSignedOut:           `401 "code":"authentication_required"`,
 		errors.New("no database"):     `500 "code":"photos_failed"`,
@@ -148,6 +160,36 @@ func TestTheAddressesOfPeople(t *testing.T) {
 		if fmt.Sprint(response.Code) != status || !strings.Contains(response.Body.String(), code) || strings.Contains(response.Body.String(), "database") {
 			t.Errorf("%v: %d %s", err, response.Code, response.Body)
 		}
+	}
+}
+
+func TestTheAddressesOfMarkedFaces(t *testing.T) {
+	t.Parallel()
+	handler := func(stub *stubPeople) http.Handler { return peopleHandler(stub, nil) }
+	stub := &stubPeople{}
+	body := `{"area":{"x":0.1,"y":0.1,"width":0.2,"height":0.2},"name":"Anna"}`
+	if refused := serve(handler(stub), authenticatedRequest(http.MethodPost, "/api/v1/photos/p/faces", body, false)); refused.Code != http.StatusForbidden {
+		t.Errorf("posting without CSRF: %d", refused.Code)
+	}
+	response := serve(handler(stub), authenticatedRequest(http.MethodPost, "/api/v1/photos/p/faces", body, true))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"face":{`) || !strings.Contains(response.Body.String(), `"by_hand":true`) ||
+		!strings.Contains(response.Body.String(), `"undo":"step"`) || !strings.HasPrefix(stub.last, "mark p ") {
+		t.Errorf("marking: %d %q %s", response.Code, stub.last, response.Body)
+	}
+	for _, invalid := range []string{`{"name":"Anna"}`, `{"area":{"x":0.1,"y":0.1,"width":0.1,"height":0.1},"name":"Anna","person":"p"}`, `{"area":null}`} {
+		before := stub.last
+		refused := serve(handler(stub), authenticatedRequest(http.MethodPost, "/api/v1/photos/p/faces", invalid, true))
+		if refused.Code != http.StatusBadRequest || stub.last != before {
+			t.Errorf("%s: %d %s", invalid, refused.Code, refused.Body)
+		}
+	}
+	stub = &stubPeople{}
+	response = serve(handler(stub), authenticatedRequest(http.MethodDelete, "/api/v1/faces/f", "", true))
+	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"undo":"step"}` || stub.last != "delete mark f" {
+		t.Errorf("deleting a mark: %d %q %s", response.Code, stub.last, response.Body)
+	}
+	if refused := serve(handler(stub), authenticatedRequest(http.MethodDelete, "/api/v1/faces/f", "", false)); refused.Code != http.StatusForbidden {
+		t.Errorf("deleting without CSRF: %d", refused.Code)
 	}
 }
 

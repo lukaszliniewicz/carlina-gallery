@@ -99,14 +99,14 @@ func (repository *Repository) DeleteAll(ctx context.Context, actor settings.Acto
 		for _, statement := range []string{
 			`WITH removed AS (DELETE FROM carlina.faces RETURNING store_id, face_id)
 			INSERT INTO carlina.preview_files_to_delete (store_id, object_key, delete_after)
-			SELECT store_id, ` + files.Key() + `, statement_timestamp() FROM removed`,
+			SELECT store_id, ` + files.Key() + `, statement_timestamp() FROM removed WHERE store_id IS NOT NULL`,
 			`DELETE FROM carlina.face_searches`,
 			// These were on the list before. A worker may still be writing some of them, and
 			// reserved them for a day.
 			`UPDATE carlina.preview_files_to_delete SET delete_after = statement_timestamp() + interval '1 day'
 			WHERE object_key LIKE '` + files.Folder + `/%' AND delete_after > statement_timestamp() + interval '1 day'`,
 			`UPDATE carlina.jobs SET idempotency_key = NULL
-			WHERE state = 'dead' AND kind = '` + JobKind + `' AND idempotency_key IS NOT NULL`,
+			WHERE state = 'dead' AND kind IN ('` + JobKind + `', '` + media.FaceMarkJobKind + `') AND idempotency_key IS NOT NULL`,
 		} {
 			if _, err := transaction.Exec(ctx, statement); err != nil {
 				return fmt.Errorf("delete all faces: %w", err)
@@ -130,6 +130,8 @@ type Status struct {
 	Failed int `json:"failed"`
 	// Faces is how many certain ones there are, also of a former detector.
 	Faces int `json:"faces"`
+	// ByHand is how many of the faces somebody marked by hand.
+	ByHand int `json:"by_hand"`
 }
 
 func (repository *Repository) Status(ctx context.Context) (Status, error) {
@@ -147,8 +149,12 @@ func (repository *Repository) Status(ctx context.Context) (Status, error) {
 			SELECT count(*) FROM carlina.faces AS face
 			JOIN carlina.assets AS asset ON asset.current_revision_id = face.revision_id AND asset.state = 'active'
 			WHERE face.score >= $2
+		), (
+			SELECT count(*) FROM carlina.faces AS face
+			JOIN carlina.assets AS asset ON asset.current_revision_id = face.revision_id AND asset.state = 'active'
+			WHERE face.by_hand
 		)`, media.FaceDetector, media.CertainFace).
-		Scan(&status.Searched, &status.Faces)
+		Scan(&status.Searched, &status.Faces, &status.ByHand)
 	if err != nil {
 		return Status{}, fmt.Errorf("count faces: %w", err)
 	}

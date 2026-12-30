@@ -63,10 +63,10 @@ func TestAnAdministratorDecidesAboutFaces(t *testing.T) {
 		calls              []string
 		answer             string
 	}{
-		{http.MethodGet, path, "", nil, `{"enabled":false,"searched":5,"waiting":7,"failed":2,"faces":9}`},
-		{http.MethodPut, path, `{"enabled":true}`, []string{"save", "top up"}, `{"enabled":true,"searched":5,"waiting":7,"failed":2,"faces":9}`},
-		{http.MethodPost, path + "/retry", "", []string{"retry", "top up"}, `{"enabled":false,"searched":5,"waiting":7,"failed":2,"faces":9}`},
-		{http.MethodDelete, path, "", []string{"delete"}, `{"enabled":false,"searched":0,"waiting":0,"failed":0,"faces":0}`},
+		{http.MethodGet, path, "", nil, `{"enabled":false,"searched":5,"waiting":7,"failed":2,"faces":9,"by_hand":0}`},
+		{http.MethodPut, path, `{"enabled":true}`, []string{"save", "top up"}, `{"enabled":true,"searched":5,"waiting":7,"failed":2,"faces":9,"by_hand":0}`},
+		{http.MethodPost, path + "/retry", "", []string{"retry", "top up"}, `{"enabled":false,"searched":5,"waiting":7,"failed":2,"faces":9,"by_hand":0}`},
+		{http.MethodDelete, path, "", []string{"delete"}, `{"enabled":false,"searched":0,"waiting":0,"failed":0,"faces":0,"by_hand":0}`},
 	} {
 		stub := &stubFaces{status: faces.Status{Searched: 5, Waiting: 7, Failed: 2, Faces: 9}}
 		administrator := faceHandler(identity.SystemRoleAdmin, stub, io.Discard)

@@ -58,6 +58,7 @@ var rights = map[string]right{
 	"GET /api/v1/people/{personID}":       by("look_up", identity.ScopeView),
 	"GET /api/v1/people/{personID}/faces": by("look_up", identity.ScopeView),
 	"GET /api/v1/faces/{faceID}/picture":  by("view_photos", identity.ScopePictures),
+	"DELETE /api/v1/faces/{faceID}":       {closed: otherwise},
 
 	"GET /api/v1/gallery/assets/{assetID}/original": by("download_photos", identity.ScopeOriginals),
 	"POST /api/v1/photos/archive":                   by("download_photos", identity.ScopeOriginals),
@@ -75,6 +76,7 @@ var rights = map[string]right{
 	"DELETE /api/v1/albums/{albumID}":     by("change_album", identity.ScopeOrganise),
 	"POST /api/v1/albums/{albumID}/order": by("change_album", identity.ScopeOrganise),
 
+	"POST /api/v1/photos/{photoID}/faces":   {closed: otherwise},
 	"PATCH /api/v1/people/{personID}":       by("change_people", identity.ScopeOrganise),
 	"POST /api/v1/people/{personID}/{what}": by("change_people", identity.ScopeOrganise),
 	"POST /api/v1/people/doubts/{doubtID}":  by("change_people", identity.ScopeOrganise),

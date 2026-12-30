@@ -35,7 +35,8 @@ type Details struct {
 	Text      *SeenText      `json:"text,omitempty"`
 	Landmarks *SeenLandmarks `json:"landmarks,omitempty"`
 	Tags      []Tag          `json:"tags"`
-	// Faces are those that the gallery has found and that this person may know about.
+	// Faces are those that the gallery has found or somebody has marked, and that this
+	// person may know about.
 	Faces []PhotoFace `json:"faces,omitempty"`
 	// Albums has no smart ones. They come and go by themselves.
 	Albums  []AlbumName `json:"albums"`

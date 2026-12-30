@@ -237,7 +237,8 @@ func (repository *Repository) Picture(ctx context.Context, userID, faceID string
 			JOIN carlina.person_faces AS member USING (face_id)
 			JOIN carlina.people AS person USING (person_id)
 			JOIN carlina.library_memberships AS membership ON membership.library_id = person.library_id AND membership.user_id = $2::uuid
-			WHERE face_id = $1::uuid AND member.origin_id = ANY($3::uuid[]) AND `+photolist.VisiblePersonSQL,
+			WHERE face.face_id = $1::uuid AND face.sha256 IS NOT NULL AND face.byte_length IS NOT NULL
+			  AND member.origin_id = ANY($3::uuid[]) AND `+photolist.VisiblePersonSQL,
 			faceID, userID, reader.origins).Scan(&file.BackendKey, &file.ObjectKey, &file.SHA256, &file.Bytes))
 	})
 	return file, err

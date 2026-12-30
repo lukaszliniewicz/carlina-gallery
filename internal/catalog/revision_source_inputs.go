@@ -118,7 +118,7 @@ func (repository *Repository) AcquireRevisionSourceInput(
 		return RevisionSourceInput{}, ErrNotFound
 	}
 	retryDelay := revisionSourceInputRetryDelay
-	if consumerJob.Kind == "media.preview" || consumerJob.Kind == "media.faces" {
+	if consumerJob.Kind == "media.preview" || consumerJob.Kind == "media.faces" || consumerJob.Kind == "media.face_mark" {
 		retryDelay = previewSourceInputRetryDelay
 	}
 	owned, err := currentMediaJobOwnsRevisionTx(ctx, transaction, consumerJob, target)
@@ -386,6 +386,13 @@ func wakeRevisionSourceInputConsumersTx(ctx context.Context, transaction pgx.Tx,
 			JOIN carlina.jobs AS waiting ON waiting.idempotency_key IN ('preview:' || revision.asset_id, 'faces:' || revision.asset_id)
 			WHERE revision.revision_id = $1::uuid AND revision.library_id = $2::uuid
 			UNION
+			SELECT waiting.job_id, waiting.kind
+			FROM carlina.faces AS face
+			JOIN carlina.asset_revisions AS revision
+			  ON revision.revision_id = face.revision_id AND revision.library_id = $2::uuid
+			JOIN carlina.jobs AS waiting ON waiting.idempotency_key = 'mark:' || face.face_id::text
+			WHERE face.revision_id = $1::uuid AND face.by_hand
+			UNION
 			SELECT job_id, 'media.deep_zoom_pyramid' FROM carlina.deep_zoom_pyramids
 			WHERE revision_id = $1::uuid AND library_id = $2::uuid
 		), locked_jobs AS MATERIALIZED (
@@ -493,6 +500,15 @@ func currentMediaJobOwnsRevisionTx(
 		return target.State == "ready" && job.IdempotencyKey == "preview:"+target.AssetID, nil
 	case "media.faces":
 		return target.State == "ready" && job.IdempotencyKey == "faces:"+target.AssetID, nil
+	case "media.face_mark":
+		query = `SELECT EXISTS (
+			SELECT 1 FROM carlina.jobs AS mark_job
+			JOIN carlina.faces AS face ON face.face_id = NULLIF(mark_job.payload ->> 'face_id', '')::uuid
+			JOIN carlina.assets AS asset ON asset.asset_id = $2::uuid AND asset.library_id = $3::uuid AND asset.current_revision_id = $1::uuid AND asset.state = 'active'
+			WHERE mark_job.job_id = $4::uuid AND mark_job.kind = 'media.face_mark'
+			  AND mark_job.payload ->> 'asset_id' = $2::text AND mark_job.payload ->> 'revision_id' = $1::text
+			  AND face.by_hand AND face.revision_id = $1::uuid
+		)`
 	case "media.inspect":
 		query = `SELECT EXISTS (
 			SELECT 1 FROM carlina.asset_revisions AS revision

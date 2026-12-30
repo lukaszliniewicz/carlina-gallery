@@ -24,6 +24,8 @@ type People interface {
 	Check(ctx context.Context, actor changelog.Actor, id string, faces people.Faces, notIn []string) (undo string, err error)
 	Join(ctx context.Context, actor changelog.Actor, id, other string, faces people.Faces) (undo string, err error)
 	Answer(ctx context.Context, actor changelog.Actor, question string, same bool) (undo string, err error)
+	Mark(ctx context.Context, actor changelog.Actor, photoID string, input people.MarkInput) (photolist.PhotoFace, string, error)
+	DeleteMark(ctx context.Context, actor changelog.Actor, faceID string) (undo string, err error)
 	Undo(ctx context.Context, actor changelog.Actor, id string) error
 }
 
@@ -67,6 +69,50 @@ func registerPeopleRoutes(mux *routes, dependencies Dependencies) {
 		}
 		delivery, err := dependencies.Gallery.OpenPreviewFile(request.Context(), file)
 		sendPreview(writer, request, dependencies, file.ID, delivery, err)
+	})
+
+	mux.HandleFunc("POST /api/v1/photos/{photoID}/faces", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		session, ok := requireSession(writer, request, dependencies)
+		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
+			return
+		}
+		var body struct {
+			Area   *photolist.Area `json:"area"`
+			Name   *string         `json:"name"`
+			Person *string         `json:"person"`
+		}
+		if !decodeIdentityJSONWithLimit(writer, request, &body, maximumPeopleBody) {
+			return
+		}
+		if body.Area == nil {
+			writeListError(writer, request, dependencies, photolist.InputError(`"area" is needed`))
+			return
+		}
+		if (body.Name == nil) == (body.Person == nil) {
+			writeListError(writer, request, dependencies, photolist.InputError(`say either "name" or "person"`))
+			return
+		}
+		face, undo, err := dependencies.People.Mark(request.Context(), actorOf(session), request.PathValue("photoID"),
+			people.MarkInput{Area: *body.Area, Name: body.Name, Person: body.Person})
+		if err != nil {
+			writeListError(writer, request, dependencies, err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{"face": face, "undo": undo})
+	})
+	mux.HandleFunc("DELETE /api/v1/faces/{faceID}", func(writer http.ResponseWriter, request *http.Request) {
+		noStore(writer)
+		session, ok := requireSession(writer, request, dependencies)
+		if !ok || !requireUnsafeAuthorization(writer, request, dependencies, session) {
+			return
+		}
+		undo, err := dependencies.People.DeleteMark(request.Context(), actorOf(session), request.PathValue("faceID"))
+		if err != nil {
+			writeListError(writer, request, dependencies, err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, map[string]string{"undo": undo})
 	})
 
 	mux.HandleFunc("PATCH "+path+"/{personID}", changePeople(dependencies,

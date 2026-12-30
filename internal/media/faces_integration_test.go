@@ -279,6 +279,50 @@ func TestFindFacesInPictures(t *testing.T) {
 		}
 	})
 
+	t.Run("a face that somebody has marked", func(t *testing.T) {
+		mark := func(t *testing.T, contents []byte, size image.Point, area Box, lookForPoints bool) (marked MarkedFace, cutOut image.Config) {
+			t.Helper()
+			err := renderer.RefineMarked(t.Context(), previewSource(contents, size.X, size.Y, imageformat.FormatJPEG), area, lookForPoints,
+				func(made MarkedFace) error {
+					marked = made
+					file, err := os.Open(made.Face.Path)
+					if err != nil {
+						return err
+					}
+					defer file.Close()
+					cutOut, err = jpeg.DecodeConfig(file)
+					return err
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return marked, cutOut
+		}
+		for name, room := range map[string]float64{"colour.jpg": 0.5, "close-up.jpg": 0} {
+			contents, picture := facePicture(t, name)
+			size := picture.Bounds().Size()
+			faces, _ := find(t, contents, size)
+			box := faces[0].Box
+			left, top := max(0, box.X-room*box.Width), max(0, box.Y-room*box.Height)
+			frame := Box{X: left, Y: top, Width: min(1, box.X+(1+room)*box.Width) - left, Height: min(1, box.Y+(1+room)*box.Height) - top}
+
+			marked, cutOut := mark(t, contents, size, frame, true)
+			if !marked.Found || !near(points(marked.Face, size), points(faces[0], size), faces[0].Pixels) {
+				t.Errorf("%s: %+v, want the face %+v", name, marked, faces[0])
+			}
+			if shared := Overlap(marked.Face.CutOut, faces[0].CutOut); shared < 0.8 || cutOut.Width < 100 {
+				t.Errorf("%s: the cut-out is %d wide and shares %.2f with that of the find", name, cutOut.Width, shared)
+			}
+			if plain, cutOut := mark(t, contents, size, frame, false); plain.Found || plain.Face.Landmarks != [10]float64{} || cutOut.Width < 100 {
+				t.Errorf("%s: without a search = %+v and a cut-out %d wide", name, plain, cutOut.Width)
+			}
+		}
+		contents, picture := facePicture(t, "no-face.jpg")
+		if marked, _ := mark(t, contents, picture.Bounds().Size(), Box{X: 0.4, Y: 0.4, Width: 0.2, Height: 0.2}, true); marked.Found {
+			t.Errorf("found points where there is no face: %+v", marked)
+		}
+	})
+
 	// A cut-out has to be enough for whatever compares faces later.
 	t.Run("the points fit the cut-out", func(t *testing.T) {
 		for _, name := range []string{"colour.jpg", "close-up.jpg"} {

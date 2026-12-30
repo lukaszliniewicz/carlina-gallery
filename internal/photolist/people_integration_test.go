@@ -154,7 +154,7 @@ func TestPeopleInTheDetailsOfAPhoto(t *testing.T) {
 	right, left := gallery.AddFace(t, photo, anna, 0.5), gallery.AddFace(t, photo, group, 0.25)
 	face := func(id, x, person, name string) string {
 		return `{"face":{"id":"` + id + `","photo":"` + photo.AssetID + `","picture":"/api/v1/faces/` + id + `/picture?v=0282d9b79f42c74c"},` +
-			`"area":{"x":` + x + `,"y":0.25,"width":0.125,"height":0.25},"person":{"id":"` + person + `","name":"` + name + `"}}`
+			`"area":{"x":` + x + `,"y":0.25,"width":0.125,"height":0.25},"person":{"id":"` + person + `","name":"` + name + `"},"by_hand":false}`
 	}
 	for userID, want := range map[string]string{
 		gallery.UserID: "[" + face(left, "0.25", group, "") + "," + face(right, "0.5", anna, "Anna") + "]",

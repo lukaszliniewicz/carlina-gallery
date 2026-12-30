@@ -28,7 +28,8 @@ func (repository *Repository) Unknown(ctx context.Context, work previews.Work, m
 		SELECT face.face_id::text, store.backend_key, face.pixels, face.cutout_x, face.cutout_y, face.cutout_width, face.cutout_height, face.landmarks
 		FROM carlina.faces AS face
 		JOIN carlina.stores AS store ON store.store_id = face.store_id
-		WHERE face.revision_id = $1::uuid AND NOT EXISTS (
+		WHERE face.revision_id = $1::uuid AND (NOT face.by_hand OR face.landmarks IS NOT NULL)
+		  AND NOT EXISTS (
 			SELECT FROM carlina.face_vectors AS vector WHERE vector.face_id = face.face_id AND vector.model = $2)
 		ORDER BY face.face_id`, work.RevisionID, model)
 	if err != nil {

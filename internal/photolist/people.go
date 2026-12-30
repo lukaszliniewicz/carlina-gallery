@@ -10,11 +10,12 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/placenames"
 )
 
-// Face is a face in a photo, with the address of a square cut-out.
+// Face is a face in a photo, with the address of a square cut-out. A face that
+// somebody has just marked may not have one yet.
 type Face struct {
 	ID      string `json:"id"`
 	Photo   string `json:"photo"`
-	Picture string `json:"picture"`
+	Picture string `json:"picture,omitempty"`
 }
 
 // Area is a part of a photo as it is shown, in shares of its width and height.
@@ -27,7 +28,7 @@ type Area struct {
 
 // FaceSQL are the columns of a Face, from "face" and the "member" that says whose it
 // is. The version in the address changes with the picture.
-const FaceSQL = `face.face_id::text, member.asset_id::text, '/api/v1/faces/' || face.face_id || '/picture?v=' || left(face.sha256, 16)`
+const FaceSQL = `face.face_id::text, member.asset_id::text, CASE WHEN face.sha256 IS NULL THEN '' ELSE '/api/v1/faces/' || face.face_id || '/picture?v=' || left(face.sha256, 16) END`
 
 // VisiblePersonSQL is the rule for "person" as a member of its library ("membership").
 // Those who may only look see people with a name. Nobody sees a person without seeing a
@@ -47,6 +48,7 @@ type PhotoFace struct {
 	Face   Face       `json:"face"`
 	Area   Area       `json:"area"`
 	Person FacePerson `json:"person"`
+	ByHand bool       `json:"by_hand"`
 }
 
 // FacePerson is whose a face is. The name is empty if nobody has given one.
@@ -59,7 +61,7 @@ type FacePerson struct {
 // readFaces adds the faces of a photo from left to right. In the trash it has none.
 func (details *Details) readFaces(ctx context.Context, transaction pgx.Tx, userID string) error {
 	rows, _ := transaction.Query(ctx, `
-		SELECT `+FaceSQL+`, face.x, face.y, face.width, face.height, person.person_id::text, person.name, person.hidden
+		SELECT `+FaceSQL+`, face.x, face.y, face.width, face.height, person.person_id::text, person.name, person.hidden, face.by_hand
 		FROM carlina.person_faces AS member
 		JOIN carlina.faces AS face USING (face_id)
 		JOIN carlina.people AS person USING (person_id)
@@ -69,7 +71,7 @@ func (details *Details) readFaces(ctx context.Context, transaction pgx.Tx, userI
 	var err error
 	details.Faces, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (face PhotoFace, err error) {
 		err = row.Scan(&face.Face.ID, &face.Face.Photo, &face.Face.Picture, &face.Area.X, &face.Area.Y, &face.Area.Width, &face.Area.Height,
-			&face.Person.ID, &face.Person.Name, &face.Person.Hidden)
+			&face.Person.ID, &face.Person.Name, &face.Person.Hidden, &face.ByHand)
 		return face, err
 	})
 	return err

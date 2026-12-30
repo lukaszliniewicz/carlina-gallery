@@ -78,6 +78,7 @@ type Renderer struct {
 	deepZoomRunner deepZoomCommandRunner
 	profile        []byte
 	detector       faceDetector
+	markedDetector faceDetector
 	describers     map[string]faceDescriber
 }
 
@@ -131,8 +132,9 @@ func newRenderer(options RendererOptions, runner commandRunner) (*Renderer, erro
 	}
 	return &Renderer{
 		options: options, runner: runner, deepZoomRunner: deepZoomRunner, profile: profile,
-		detector:   newFaceProgram(options.FacesCommand, "find", options.FaceModel, strconv.FormatFloat(minimumFaceScore, 'f', -1, 64)),
-		describers: map[string]faceDescriber{SFace: newFaceProgram(options.FacesCommand, "describe", options.SFaceModel)},
+		detector:       newFaceProgram(options.FacesCommand, "find", options.FaceModel, strconv.FormatFloat(minimumFaceScore, 'f', -1, 64)),
+		markedDetector: newFaceProgram(options.FacesCommand, "find", options.FaceModel, strconv.FormatFloat(markedFaceScore, 'f', -1, 64)),
+		describers:     map[string]faceDescriber{SFace: newFaceProgram(options.FacesCommand, "describe", options.SFaceModel)},
 	}, nil
 }
 
