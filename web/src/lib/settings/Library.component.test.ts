@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
 import { config, library, session, uuid } from '../../test/fixtures';
+import Consents from './Consents.svelte';
 import Library from './Library.svelte';
 
 const consents = `/api/v1/libraries/${library.library_id}/consents`;
@@ -134,6 +135,27 @@ describe('what a library lets providers have', () => {
       await waitFor(() => expect(other.uploaded().closest('fieldset')!.disabled).toBe(false));
       expect([both.uploaded().checked, other.uploaded().checked, both.save().disabled, other.save().disabled]).toEqual([true, true, true, true]);
     });
+  });
+
+  it('keeps what was ticked when the page asks again and gets no answer', async () => {
+    const [saved, read] = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+    const server = fakeServer({ 'GET /api/v1/sources': { sources: [] }, [`GET ${consents}`]: { providers: [rented] }, [`PUT ${consents}/rented`]: () => saved.promise });
+    const { component } = render(Consents, { membership: library });
+    const user = userEvent.setup();
+    const box = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Uploaded photos' });
+    await user.click(await screen.findByRole('checkbox', { name: 'Uploaded photos' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    // The page asks while this is being saved, so it asks once more after that. Then something else changes, too.
+    await component.load();
+    server.on(`GET ${consents}`, () => read.promise);
+    saved.resolve({ providers: [allowed(rented)] });
+    await waitFor(() => expect(server.calls(`GET ${consents}`)).toHaveLength(3));
+    server.on(`GET ${consents}`, status(503));
+    void component.load();
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    read.resolve({ providers: [allowed(rented)] });
+    await waitFor(() => expect(box().closest('fieldset')!.disabled).toBe(false));
+    expect([box().checked, screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled]).toEqual([true, false]);
   });
 
   it('keeps what was saved when an older answer comes late', async () => {
