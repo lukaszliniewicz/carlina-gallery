@@ -10,7 +10,7 @@
   import { keepTrying } from '../keep-trying';
   import type { Area } from '../people/api';
   import NameMark from '../people/NameMark.svelte';
-  import { act, download, only, originalOf } from '../photos/actions';
+  import { act, download, only, originalOf, type Target } from '../photos/actions';
   import { detailsOf, monthOf, type Photo } from '../photos/api';
   import Asking, { type Question } from '../photos/Asking.svelte';
   import type { Change } from '../photos/changes';
@@ -72,7 +72,8 @@
   const when = $derived(photo?.taken ? moment(photo.taken, photo.day_only) : t.photo.noDate);
   const short = $derived((innerWidth.current ?? 1000) <= 700);
   const role = $derived(session.current?.memberships.find(({ library_id }) => library_id === photo?.library)?.role);
-  const trashed = $derived(isTrash(list.question));
+  /** An address can also lead to a photo in the trash. */
+  const trashed = $derived(isTrash(list.question) || Boolean(photo?.trashed));
   const altOf = ({ taken, day_only, place, name }: Photo) => (taken ? t.photos.alt(moment(taken, day_only), place) : name);
 
   $effect(() => {
@@ -120,16 +121,28 @@
     else close();
   }
 
-  const target = $derived(photo && { ...only(photo), leave, back: () => { if (!closed) step(photo); } });
+  /** Until the server has done it, somebody can have gone on to another photo. */
+  const targetOf = (one: Photo): Target => ({
+    ...only(one),
+    leave: () => { if (open === one.id) leave(); },
+    back: () => { if (!closed) step(one); }
+  });
+  const target = $derived(photo && targetOf(photo));
 
   async function changed() {
     changes += 1;
     // The list has a new version of its photos by itself.
-    if (!around) alone = (await detailsOf(open)).photo;
+    if (around) return;
+    const id = open;
+    const found = await detailsOf(id).then((details) => details.photo, () => undefined);
+    // Without an answer, the photo is loaded as if somebody had just opened it, and that tries again.
+    if (id === open) alone = found;
   }
 
   async function run(change: Change, said?: (photos: string) => string) {
-    if (target && (await act(list, target, [change], said))) await changed();
+    const done = Boolean(target) && (await act(list, target!, [change], said));
+    if (done) await changed();
+    return done;
   }
 
   function save(event: MouseEvent) {
@@ -261,7 +274,7 @@
     </div>
   {/if}
   {#if asking && photo && target}
-    <Asking question={asking} {list} {target} count={1} photos={[photo]} onclose={(done) => { asking = undefined; if (done) void changed(); }} />
+    <Asking question={asking} {list} {target} count={1} photos={[photo]} onclose={() => (asking = undefined)} onchanged={() => void changed()} />
   {/if}
   {#if marking && marked?.area && photo}
     <NameMark {photo} area={marked.area} onclose={(done) => (marked = done ? undefined : { id: photo.id })} />

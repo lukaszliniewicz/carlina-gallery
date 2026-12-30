@@ -197,7 +197,7 @@ describe('the details of a photo', () => {
       { face: face('f3'), area, person: { id: 'stranger', name: '', hidden: true } }
     ]
   };
-  const props = { photo, changes: 0, readonly: false, onask: () => {}, onmark: () => {}, onchange: async () => {} };
+  const props = { photo, changes: 0, readonly: false, onask: () => {}, onmark: () => {}, onchange: async () => true };
 
   it('name the people in it but no hidden strangers, and let somebody correct them', async () => {
     server.on('GET /api/v1/photos/p', details);

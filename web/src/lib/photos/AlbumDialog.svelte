@@ -6,6 +6,7 @@
   import Dialog from '../ui/Dialog.svelte';
   import Icon from '../ui/Icon.svelte';
   import Picture from '../ui/Picture.svelte';
+  import { alike } from '../people/doing';
   import { act } from './actions';
   import type { Asked } from './Asking.svelte';
 
@@ -18,7 +19,6 @@
   let problem = $state(false);
 
   const name = $derived(text.trim());
-  const alike = (one: string, other: string) => one.localeCompare(other, undefined, { sensitivity: 'base' }) === 0;
   const shown = $derived((known ?? []).filter((album) => album.may.change && !album.smart
     && album.name.toLocaleLowerCase().includes(name.toLocaleLowerCase())));
   const isNew = $derived(name && known && !known.some((album) => alike(album.name, name)));
@@ -52,6 +52,8 @@
 
   const create = () => run(async () => {
     const album = await createAlbum({ name, library: library.library_id, private: !shared });
+    // If the photos do not get into it, a second try must not make another one.
+    known = [album, ...(known ?? [])];
     await add(album, () => void deleteAlbum(album.id).catch(() => {}));
   });
 

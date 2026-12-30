@@ -46,8 +46,8 @@ given again. The text of a search also goes to this model while an owner or mana
 the library lets it have any of the photos, and so does the text in a smart album of that
 library.
 
-The gallery remembers what a model has made of a text until it is restarted, so the model
-is asked once for each. If it does not answer, the page says so instead of showing no photos.
+The gallery remembers what a model has made of the last texts, at most 1,000 of them and
+only until it is restarted, so the model is seldom asked for the same one again. If it does not answer, the page says so instead of showing no photos.
 
 ## What can be connected
 

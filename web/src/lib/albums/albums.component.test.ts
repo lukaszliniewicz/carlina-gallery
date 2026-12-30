@@ -9,6 +9,7 @@ import Photos from '../photos/Photos.svelte';
 import AlbumPage from './AlbumPage.svelte';
 import Albums from './Albums.svelte';
 import type { Album } from './api';
+import Collect from './Collect.svelte';
 
 const [june, july] = [monthOfPhotos('2024-06', 3, 1), monthOfPhotos('2024-07', 3, 1)];
 const album = (more: Partial<Album> = {}): Album => ({
@@ -120,6 +121,46 @@ describe('albums', () => {
       await user.click(screen.getByRole('button', { name: 'Keep as an album' }));
       expect(library()).toBe('photos');
     });
+
+    it('are not shared in a library in which this person only looks', async () => {
+      const user = userEvent.setup();
+      const [{ ...first }] = signedIn().memberships;
+      session.signedIn({ ...signedIn(), memberships: [{ ...first, library_id: 'photos', library_name: 'Photos', role: 'owner' }, { ...first, library_id: 'other', library_name: 'Other', role: 'viewer' }] });
+      server.on('GET /api/v1/albums', { albums: [] });
+      server.on('POST /api/v1/albums', () => new Promise(() => {}));
+      render(Albums);
+      await user.click(screen.getByRole('button', { name: 'New album' }));
+      await user.click(screen.getByRole('checkbox', { name: 'Everyone in Photos can see it' }));
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Library' }), 'other');
+      await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Sea');
+      await user.click(screen.getByRole('button', { name: 'Create “Sea”' }));
+      expect(server.calls('POST /api/v1/albums')[0].body).toEqual({ name: 'Sea', private: true, library: 'other' });
+    });
+  });
+
+  it('do not change the page after their settings were closed', async () => {
+    const user = userEvent.setup();
+    let answer = (_: Album) => {};
+    server.on('PATCH /api/v1/albums/a', () => new Promise((resolve) => (answer = resolve)));
+    render(AlbumPage, { id: 'a' });
+    await user.click(await screen.findByRole('button', { name: 'Edit the album' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getByRole('button', { name: 'Edit the album' }));
+    answer(album());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
+  });
+
+  it('wait for a connection when somebody chooses photos for them', async () => {
+    server.on('GET /api/v1/albums/a', status(503));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(Collect, { id: 'a', within: '' });
+    expect((await screen.findByRole('alert')).textContent).toContain('tries again by itself');
+    server.on('GET /api/v1/albums/a', album());
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(await screen.findByRole('heading', { name: /Hel/ })).toBeTruthy();
+    vi.useRealTimers();
   });
 
   it('are taken back only by the person who made them', async () => {
@@ -130,7 +171,8 @@ describe('albums', () => {
     await user.click(await screen.findByRole('button', { name: 'Edit the album' }));
     expect(screen.queryByRole('checkbox')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(server.calls('PATCH /api/v1/albums/a')[0].body).toMatchObject({ private: false }));
+    // The server would refuse everything if this said who sees it.
+    await waitFor(() => expect(server.calls('PATCH /api/v1/albums/a')[0].body).toEqual({ name: 'Hel', description: '', order: 'date' }));
   });
 
   it('say why they cannot be taken back while another album needs them', async () => {

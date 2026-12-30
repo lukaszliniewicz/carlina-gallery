@@ -5,7 +5,7 @@
   import { locale, t } from '../text';
   import Icon from '../ui/Icon.svelte';
 
-  let { details, may, onchange }: { details: Details; may: boolean; onchange: (change: Change) => Promise<void> } = $props();
+  let { details, may, onchange }: { details: Details; may: boolean; onchange: (change: Change) => Promise<boolean> } = $props();
 
   let draft = $state<string>();
   let busy = $state(false);
@@ -20,15 +20,15 @@
 
   async function change(what: Change) {
     busy = true;
-    await onchange(what);
+    const done = await onchange(what);
     busy = false;
+    return done;
   }
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
     const written = draft?.trim() ?? '';
-    if (written !== text) await change({ text: written });
-    draft = undefined;
+    if (written === text || (await change({ text: written }))) draft = undefined;
   }
 </script>
 

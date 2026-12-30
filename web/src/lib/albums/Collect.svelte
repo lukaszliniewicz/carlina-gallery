@@ -2,6 +2,8 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import Back from '../frame/Back.svelte';
+  import Bar from '../frame/Bar.svelte';
+  import { keepTrying } from '../keep-trying';
   import Photos from '../photos/Photos.svelte';
   import { questionIn } from '../photos/question';
   import { t } from '../text';
@@ -13,11 +15,12 @@
 
   let album = $state.raw<Album>();
 
-  $effect(() => {
-    const under = new AbortController();
-    albumOf(id, under.signal).then((found) => (album = found), () => void (under.signal.aborted || goto('/albums')));
-    return () => under.abort();
-  });
+  let problem = $state(false);
+
+  $effect(() => keepTrying((signal) => albumOf(id, signal), (found) => (album = found), (why) => {
+    if (why === 'gone') void goto('/albums');
+    else problem = true;
+  }));
 </script>
 
 {#if album}
@@ -29,4 +32,9 @@
   >
     {#snippet before()}<Back href="/albums/{id}" label={t.albums.backTo(name)} />{/snippet}
   </Photos>
+{:else if problem}
+  <Bar title={t.pages.albums}>
+    {#snippet before()}<Back href="/albums/{id}" label={t.albums.back} />{/snippet}
+  </Bar>
+  <main><p role="alert">{t.common.tryingAgain}</p></main>
 {/if}

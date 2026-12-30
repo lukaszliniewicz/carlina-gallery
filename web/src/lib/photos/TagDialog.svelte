@@ -3,6 +3,7 @@
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
   import Icon from '../ui/Icon.svelte';
+  import { alike } from '../people/doing';
   import { act } from './actions';
   import type { Asked } from './Asking.svelte';
   import { suggestions, summaryOf, type Change, type Common, type Suggestion } from './changes';
@@ -19,7 +20,6 @@
   let problem = $state(false);
 
   const name = $derived(text.trim());
-  const alike = (one: string, other: string) => one.localeCompare(other, undefined, { sensitivity: 'base' }) === 0;
   /** What some of the photos do not have yet. */
   const others = $derived(found.filter(({ label }) => !added.some((tag) => alike(tag.name, label))
     && !present.some((tag) => tag.photos === count && alike(tag.name, label))));
@@ -64,13 +64,15 @@
   }
 
   async function save() {
+    if (busy) return;
     const changes: Change[] = [
       ...(added.length ? [{ add_tags: added.map(({ value }) => value) }] : []),
       ...(removed.length ? [{ remove_tags: removed }] : [])
     ];
     if (!changes.length) return onclose(false);
     busy = true;
-    if (await act(list, target, changes, t.done.tags)) onclose(true);
+    // Some photos can have got a tag, and others lost one. Nobody knows how many that are together.
+    if (await act(list, target, changes, changes.length > 1 ? () => t.done.severalTags : t.done.tags)) onclose(true);
     busy = false;
   }
 </script>

@@ -13,6 +13,8 @@ export class Chosen {
   readonly count = $derived.by(() => (this.everything ? this.list.total - this.marked.size : this.marked.size));
   /** Where a stretch of photos begins. */
   private last?: Photo;
+  /** Counts what somebody has chosen, so that a stretch that has to be loaded first does not come too late. */
+  private turn = 0;
 
   constructor(list: PhotoList) {
     this.list = list;
@@ -23,6 +25,7 @@ export class Chosen {
   }
 
   mark(photos: Photo[], on: boolean) {
+    this.turn += 1;
     for (const { id } of photos) {
       if (on === this.everything) this.marked.delete(id);
       else this.marked.add(id);
@@ -33,16 +36,20 @@ export class Chosen {
 
   /** Marks a photo or takes the mark away. With `stretch`, marks everything from the last one to this one. */
   async pick(photo: Photo, stretch = false) {
-    if (stretch && this.last && this.count) this.mark([...(await this.list.stretch(this.last, photo)), photo], true);
-    else this.mark([photo], !this.has(photo.id));
+    if (!stretch || !this.last || !this.count) return this.mark([photo], !this.has(photo.id));
+    const turn = (this.turn += 1);
+    const photos = await this.list.stretch(this.last, photo);
+    if (turn === this.turn) this.mark([...photos, photo], true);
   }
 
   all() {
+    this.turn += 1;
     this.marked.clear();
     this.everything = true;
   }
 
   clear() {
+    this.turn += 1;
     this.marked.clear();
     this.everything = false;
     this.last = undefined;
@@ -51,9 +58,16 @@ export class Chosen {
   /** The chosen photos, as the server takes them. */
   which(): Which {
     if (!this.everything) return { photos: [...this.marked] };
-    const { selection } = this.list.question;
+    const { selection, sort } = this.list.question;
+    // All of these are loaded. Without some of the best ones, the server would take the next best instead.
+    if (sort === 'meaning') return { photos: this.known().map(({ id }) => id) };
     const all = [...(selection ? [selection] : []), ...(this.marked.size ? [{ not: { photos: [...this.marked] } }] : [])];
     return { selection: all.length === 1 ? all[0] : { all }, expected: this.count };
+  }
+
+  /** One of them, also if it is not loaded any more. */
+  one(): string | undefined {
+    return this.everything ? this.known()[0]?.id : [...this.marked][0];
   }
 
   /** Those of them that are loaded. */

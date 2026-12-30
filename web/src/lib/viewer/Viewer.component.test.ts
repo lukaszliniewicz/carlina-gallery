@@ -107,6 +107,50 @@ describe('viewer', () => {
     expect(onclose).not.toHaveBeenCalled();
   });
 
+  it('comes back to a photo that was taken out of the trash again, and stays where somebody has gone', async () => {
+    const { user, list, onstay } = await open(july[0]);
+    let answer = (_: object) => {};
+    server.on('POST /api/v1/photos/changes', () => new Promise((resolve) => (answer = resolve)));
+    server.on('GET /api/v1/photos/months', () => new Promise(() => {}));
+    const done = { changed: 1, unchanged: 0, refused: [], refused_total: 0, pending: false };
+    await user.keyboard('{Delete}{ArrowRight}');
+    expect(position()).toBe(1);
+    answer({ ...done, undo: [{ photos: [july[0].id], change: { restore: true } }] });
+    await screen.findByText(/moved to the trash/);
+    await waitFor(() => expect(list.known(july[0].id)).toBeUndefined());
+    // Without the first photo, the second one is the first.
+    expect(position()).toBe(0);
+    server.on('POST /api/v1/photos/changes', done);
+    server.on('GET /api/v1/photos/months', { months: [summary('2024-07', july), summary('2024-06', june)], undated: { photos: 0, width: 0 } });
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(onstay.mock.lastCall![0].id).toBe(july[0].id));
+  });
+
+  it('knows that a photo is in the trash also when its address leads there', async () => {
+    const thrown = { ...july[0], id: 'thrown', trashed: '2026-12-20T10:00:00Z' };
+    server.on('GET /api/v1/photos/thrown', details(thrown));
+    const { user } = await open(thrown);
+    expect(screen.queryByRole('button', { name: 'Move to the trash' })).toBeNull();
+    server.on('POST /api/v1/photos/changes', { changed: 1, unchanged: 0, refused: [], refused_total: 0, pending: false });
+    await user.click(screen.getByRole('button', { name: 'Restore' }));
+    await waitFor(() => expect(server.calls('POST /api/v1/photos/changes')[0].body).toEqual({ photos: ['thrown'], change: { restore: true } }));
+  });
+
+  it('keeps a caption that could not be saved', async () => {
+    const { user } = await open(july[0]);
+    await user.keyboard('i');
+    await user.click(await screen.findByRole('button', { name: 'Add a caption' }));
+    await user.type(screen.getByRole('textbox'), 'The pier');
+    server.on('POST /api/v1/photos/changes', status(500));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText('This did not work. Try again.');
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('The pier');
+    server.on('POST /api/v1/photos/changes', { changed: 1, unchanged: 0, refused: [], refused_total: 0, pending: false });
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+    await user.keyboard('i'); // The next test begins without the details.
+  });
+
   it('offers another place only to people who see exact ones', async () => {
     const here = { ...library, library_id: july[1].library };
     session.signedIn(signedIn({ memberships: [here] }));

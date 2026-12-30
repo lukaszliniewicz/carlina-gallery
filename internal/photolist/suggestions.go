@@ -105,8 +105,9 @@ func (repository *Repository) Suggestions(ctx context.Context, userID, text, wan
 	}
 	sentence, canHaveMeaning := searchText(text)
 	text = placenames.Searchable(strings.Join(strings.Fields(text), " "))
-	suggestions := []Suggestion{}
+	var suggestions []Suggestion
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
+		suggestions = []Suggestion{} // This can be another round.
 		search, err := newSearch(ctx, transaction, repository.Model, userID, selection)
 		if err != nil {
 			return err

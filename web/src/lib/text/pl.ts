@@ -880,6 +880,7 @@ export const pl: Text = {
     album: (photos, album) => `Dodano do albumu ${album}: ${photos}`,
     outOfAlbum: (photos) => `Usunięto z albumu: ${photos}`,
     tags: (photos) => `Zmieniono tagi: ${photos}`,
+    severalTags: 'Zmieniono tagi',
     stars: (photos) => `Zmieniono ocenę: ${photos}`,
     caption: (photos) => `Zmieniono podpis: ${photos}`,
     text: (photos) => `Zmieniono tekst na zdjęciu: ${photos}`,
@@ -898,6 +899,7 @@ export const pl: Text = {
     working: (done, all) => `Gotowe: ${number(done)} z ${number(all)}`,
     brokenOff: 'Połączenie się zerwało. Galeria pracuje dalej, więc zajrzyj za chwilę.',
     stopped: 'To przerwało się przed końcem, więc niektóre zdjęcia mogą już być zmienione.',
+    partly: 'Udała się tylko część zmian. Cofnij ją albo spróbuj ponownie z resztą.',
     stillDownloading: 'Trwa jeszcze jedno pobieranie. Zacznij następne, gdy się skończy.',
     incomplete: (missing, all) =>
       `Folder części tych zdjęć jest teraz niedostępny (${number(missing)} z ${number(all)}). Pobrany plik ich nie zawiera i podaje, których brakuje.`,

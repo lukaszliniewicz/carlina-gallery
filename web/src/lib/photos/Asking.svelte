@@ -25,10 +25,19 @@
   import PlaceDialog from './PlaceDialog.svelte';
   import TagDialog from './TagDialog.svelte';
 
-  let { question, ...asked }: Asked & { question: Question } = $props();
+  let { question, onclose, onchanged, ...asked }: Asked & { question: Question; /** Also after somebody has closed the dialog */ onchanged?: () => void } = $props();
 
   const dialogs = { album: AlbumDialog, tags: TagDialog, date: DateDialog, place: PlaceDialog, folder: MoveDialog, name: NameDialog };
   const Dialog = $derived(dialogs[question]);
+
+  // A change goes on when somebody closes its dialog. What it says at the end is not about the next dialog.
+  let open = true;
+  $effect(() => () => void (open = false));
+
+  function close(done: boolean) {
+    if (done) onchanged?.();
+    if (open) onclose(done);
+  }
 </script>
 
-<Dialog {...asked} />
+<Dialog {...asked} onclose={close} />

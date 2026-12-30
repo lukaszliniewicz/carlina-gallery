@@ -54,13 +54,13 @@ export class PhotoList {
   private loaded = new SvelteMap<string, Photo[]>();
   // What is under way does not concern the page.
   /* eslint-disable svelte/prefer-svelte-reactivity */
-  private loading = new Map<string, AbortController>();
+  private loading = new Map<string, { under: AbortController; done: Promise<void> }>();
   /** Months whose photos have changed since they were loaded. */
   private outdated = new Set<string>();
   private joined = new Map<string, { parts: Photo[][]; photos: Photo[] }>();
   /* eslint-enable svelte/prefer-svelte-reactivity */
-  /** The months that the timeline needs, and those that an opened photo needs. */
-  private wanted = { page: [] as string[], photo: [] as string[] };
+  /** The months that the timeline needs, those that an opened photo needs, and those over which somebody chooses photos. */
+  private wanted = { page: [] as string[], photo: [] as string[], stretch: [] as string[] };
   private again?: ReturnType<typeof setTimeout>;
 
   constructor(question: Question) {
@@ -81,7 +81,7 @@ export class PhotoList {
       const old = [...this.loaded.keys()].filter((month) => !same.some((other) => other.month === month));
       if (JSON.stringify(now) !== JSON.stringify(this.months)) this.months = now;
       this.problem = '';
-      const wanted = [...this.wanted.photo, ...this.wanted.page];
+      const wanted = this.allWanted();
       await Promise.all(old.map((month) => {
         // What is on the screen stays there until the new photos have come.
         if (wanted.includes(month) && now.some((other) => other.month === month)) {
@@ -130,14 +130,17 @@ export class PhotoList {
     return undefined;
   }
 
-  /** All photos from one to another, as they follow each other here. */
+  /** All photos from one to another, as they follow each other here, or none if they could not be loaded. */
   async stretch(one: Photo, other: Photo): Promise<Photo[]> {
     const order = (this.months ?? []).map(({ month }) => month);
     const [from, to] = [one, other].map((photo) => order.indexOf(monthOf(photo, this.question))).sort((a, b) => a - b);
-    const photos = (await Promise.all(order.slice(from, to + 1).map(async (month) => {
-      if (!this.loaded.has(month)) this.loaded.set(month, await photosOfMonth(this.question, month));
-      return this.loaded.get(month) ?? [];
-    }))).flat();
+    const stretch = order.slice(from, to + 1);
+    this.wanted.stretch = stretch;
+    this.loadWanted();
+    await Promise.all(stretch.map((month) => this.loading.get(month)?.done));
+    if (this.wanted.stretch === stretch) this.wanted.stretch = [];
+    if (!stretch.every((month) => this.loaded.has(month))) return [];
+    const photos = stretch.flatMap((month) => this.loaded.get(month)!);
     const [first, last] = [one, other].map(({ id }) => photos.findIndex((photo) => photo.id === id)).sort((a, b) => a - b);
     return first < 0 ? [] : photos.slice(first, last + 1);
   }
@@ -201,15 +204,20 @@ export class PhotoList {
   /** Stops everything. The list is not needed any more. */
   close() {
     lists.delete(this);
-    this.wanted = { page: [], photo: [] };
+    this.wanted = { page: [], photo: [], stretch: [] };
     this.loadWanted();
     clearTimeout(this.again);
   }
 
-  private async load(month: string) {
-    this.loading.get(month)?.abort();
+  private load(month: string) {
+    this.loading.get(month)?.under.abort();
     const under = new AbortController();
-    this.loading.set(month, under);
+    const done = this.fetch(month, under);
+    this.loading.set(month, { under, done });
+    return done;
+  }
+
+  private async fetch(month: string, under: AbortController) {
     try {
       this.loaded.set(month, await photosOfMonth(this.question, month, under.signal));
       this.outdated.delete(month);
@@ -220,13 +228,17 @@ export class PhotoList {
       clearTimeout(this.again);
       this.again = setTimeout(() => this.loadWanted(), 5000);
     } finally {
-      if (this.loading.get(month) === under) this.loading.delete(month);
+      if (this.loading.get(month)?.under === under) this.loading.delete(month);
     }
   }
 
+  private allWanted() {
+    return [...this.wanted.photo, ...this.wanted.stretch, ...this.wanted.page];
+  }
+
   private loadWanted() {
-    const wanted = [...this.wanted.photo, ...this.wanted.page];
-    for (const [month, under] of this.loading) if (!wanted.includes(month)) under.abort();
+    const wanted = this.allWanted();
+    for (const [month, { under }] of this.loading) if (!wanted.includes(month)) under.abort();
     for (const month of wanted) if ((!this.loaded.has(month) || this.outdated.has(month)) && !this.loading.has(month)) void this.load(month);
   }
 }

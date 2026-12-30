@@ -18,7 +18,7 @@ const details: Details = {
 describe('what a model has seen', () => {
   it('takes corrections', async () => {
     const user = userEvent.setup();
-    const onchange = vi.fn(async () => {});
+    const onchange = vi.fn(async () => true);
     render(Seen, { details, may: true, onchange });
     await user.click(screen.getByText('Description by AI'));
     expect(screen.getByText('Two boats')).toBeTruthy();
@@ -40,7 +40,7 @@ describe('what a model has seen', () => {
   });
 
   it('only shows it to somebody who may not change it, also without a description', async () => {
-    render(Seen, { details: { ...details, description: undefined, text: { text: 'HEL 24', corrected: true } }, may: false, onchange: async () => {} });
+    render(Seen, { details: { ...details, description: undefined, text: { text: 'HEL 24', corrected: true } }, may: false, onchange: async () => true });
     await userEvent.setup().click(screen.getByText('Description by AI'));
     expect(screen.getByText('HEL 24')).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();

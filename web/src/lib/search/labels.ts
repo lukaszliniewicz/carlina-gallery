@@ -61,9 +61,10 @@ export const icons: Record<Kind, IconName> = {
 const valid = (kind: Kind, value: string) =>
   kind === 'is' ? Object.hasOwn(named, value) : kind === 'area' ? !!boxOf(value) : kind === 'place' ? /^\d+$/.test(value) : kind === 'country' ? /^[A-Z]{2}$/.test(value) : true;
 
-/** The conditions in an address, in its order. */
+/** The conditions in an address, in its order, and each of them once. */
 export const conditionsIn = (search: string): Condition[] =>
-  [...new URLSearchParams(search)].filter((pair): pair is Condition => isKind(pair[0]) && valid(pair[0], pair[1]));
+  [...new URLSearchParams(search)].filter((pair, index, all): pair is Condition =>
+    isKind(pair[0]) && valid(pair[0], pair[1]) && index === all.findIndex((other) => String(other) === String(pair)));
 
 export const selectionOf = ([kind, value]: Condition): Selection => selections[kind](value);
 
@@ -96,10 +97,19 @@ export function addressOf(path: string, conditions: Condition[], album?: string 
 const key = (condition: Condition) => condition.join('=');
 /** Names that the server has said once, so that a chosen suggestion does not have to be asked for again. */
 const known = new Map<string, string>();
+/** The person who may know them. */
+let knownBy: string | undefined;
+
+function knownNames() {
+  const person = session.current?.user.id;
+  if (person !== knownBy) known.clear();
+  knownBy = person;
+  return known;
+}
 
 export function remember({ condition, label }: Pick<Suggestion, 'condition' | 'label'>) {
   const found = conditionOf(condition);
-  if (found) known.set(key(found), label);
+  if (found) knownNames().set(key(found), label);
 }
 
 /** What a label says, if that is known without asking. */
@@ -119,7 +129,7 @@ export function nameOf([kind, value]: Condition): string | undefined {
   const [, year, season] = (kind === 'taken' && /^(\d{4})-(spring|summer|autumn|winter)$/.exec(value)) || [];
   // Winter goes on into the next year.
   if (year) return t.search.season(season as 'winter', season === 'winter' ? `${year}/${String(Number(year) + 1).slice(-2)}` : year);
-  const name = known.get(key([kind, value]));
+  const name = knownNames().get(key([kind, value]));
   return name && kind === 'uploader' ? t.search.addedBy(name) : name;
 }
 

@@ -60,7 +60,7 @@ describe('list of photos', () => {
     const taken = list.photosOf(list.blocks[1])!.map((photo) => photo.taken!);
     expect(taken).toEqual(taken.toSorted());
     // The month after one that is gone takes its place.
-    expect(find(places(list), { month: '2025-12', share: 0 })).toBe(places(list)[1].top);
+    expect(find(places(list), { month: '2025-12', share: 0 }, true)).toBe(places(list)[1].top);
   });
 
   it('knows how many photos there are, and loads only the months that are wanted', async () => {

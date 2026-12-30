@@ -2,6 +2,7 @@
 <script lang="ts">
   import { page } from '$app/state';
   import { SvelteSet } from 'svelte/reactivity';
+  import { keepTrying } from '../keep-trying';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
   import { addressOf, groupsOf, icons, learnNames, nameOf, type Condition } from './labels';
@@ -21,11 +22,13 @@
   }))));
 
   $effect(() => {
-    const under = new AbortController();
-    learnNames(conditions, under.signal).catch(() => {}).then(() => {
-      if (!under.signal.aborted) for (const condition of conditions) asked.add(String(condition));
+    const now = conditions;
+    const answered = () => {
+      for (const condition of now) asked.add(String(condition));
+    };
+    return keepTrying((signal) => learnNames(now, signal), answered, (why) => {
+      if (why === 'gone') answered();
     });
-    return () => under.abort();
   });
 
   const without = (condition: Condition) => addressOf(page.url.pathname, conditions.filter((other) => other !== condition), page.url.searchParams.get('for'));

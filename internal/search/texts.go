@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -41,6 +42,8 @@ type Texts struct {
 	// asked counts the new texts of each person in this minute.
 	minute time.Time
 	asked  map[string]int
+	// pending are the texts for which somebody is asking the model now.
+	pending map[textOfSpace]chan struct{}
 }
 
 type textOfSpace struct{ space, text string }
@@ -52,7 +55,7 @@ var _ photolist.Model = (*Texts)(nil)
 func NewTexts(pool *pgxpool.Pool, embedder TextEmbedder, perMinute, concurrency int, logger *slog.Logger) *Texts {
 	return &Texts{
 		pool: pool, embedder: embedder, logger: logger, perMinute: perMinute, running: make(chan struct{}, concurrency), now: time.Now,
-		vectors: map[textOfSpace][]float32{}, asked: map[string]int{},
+		vectors: map[textOfSpace][]float32{}, asked: map[string]int{}, pending: map[textOfSpace]chan struct{}{},
 	}
 }
 
@@ -103,7 +106,11 @@ func searchedLibraries(ctx context.Context, database querier, space Space, userI
 func (texts *Texts) Vector(userID, spaceID, text string) (string, error) {
 	texts.mutex.Lock()
 	defer texts.mutex.Unlock()
-	if vector, known := texts.vectors[textOfSpace{spaceID, text}]; known {
+	return texts.vector(userID, textOfSpace{spaceID, text})
+}
+
+func (texts *Texts) vector(userID string, text textOfSpace) (string, error) {
+	if vector, known := texts.vectors[text]; known {
 		return vectorLiteral(vector), nil
 	}
 	now := texts.now()
@@ -121,41 +128,91 @@ func (texts *Texts) Vector(userID, spaceID, text string) (string, error) {
 }
 
 // Ask asks the model for the vectors of texts. Whether that has worked, Vector
-// says. If the model or the permission for it is not what it was when the caller
-// looked, nothing happens, and the caller looks again.
-func (texts *Texts) Ask(ctx context.Context, userID, spaceID string, wanted []string) error {
-	space, libraries, err := texts.libraries(ctx, texts.pool, userID)
-	if err != nil || space.ID != spaceID || len(libraries) == 0 {
-		return err
-	}
+// says. If the model or the permission for a text is not what it was when the caller
+// looked, the model does not get it, and the caller looks again.
+func (texts *Texts) Ask(ctx context.Context, userID, spaceID string, wanted []photolist.Text) error {
 	answer, cancel := context.WithTimeout(ctx, answerTime)
 	defer cancel()
-	for _, text := range wanted {
-		if vector, err := texts.Vector(userID, spaceID, text); vector != "" || err != nil {
+	for _, one := range wanted {
+		if vector, err := texts.Vector(userID, spaceID, one.Text); vector != "" || err != nil {
 			continue
 		}
-		vector, err := texts.ask(answer, userID, space, text)
-		if ctx.Err() != nil {
-			return ctx.Err() // nobody is waiting any more
+		if err := texts.ask(ctx, answer, userID, spaceID, one); err != nil {
+			return err
 		}
-		if err != nil {
-			texts.logger.Warn("the model for search by meaning has not answered", "error", err)
-		}
-		texts.remember(spaceID, text, vector, err)
 	}
 	return nil
 }
 
-func (texts *Texts) ask(ctx context.Context, userID string, space Space, text string) ([]float32, error) {
+// ask waits until it is the turn of a text, and gives it to the model if that is still
+// needed and allowed. The model has as long as the context `answer`.
+func (texts *Texts) ask(ctx, answer context.Context, userID, spaceID string, wanted photolist.Text) error {
+	text := textOfSpace{spaceID, wanted.Text}
+	done, err := texts.turn(answer, text)
+	if err != nil {
+		return texts.remember(ctx, text, nil, err)
+	}
+	defer done()
+	space, libraries, err := texts.libraries(ctx, texts.pool, userID)
+	if err != nil {
+		return err
+	}
+	allowed := len(libraries) > 0 && (wanted.Library == "" || slices.Contains(libraries, wanted.Library))
+	if space.ID != spaceID || !allowed || !texts.count(userID, text) {
+		return nil
+	}
+	vector, err := texts.embed(answer, space, wanted.Text)
+	return texts.remember(ctx, text, vector, err)
+}
+
+// turn waits until nobody else asks for the same text, and until the model has room.
+// A page has several lists, which need the same text at the same time.
+func (texts *Texts) turn(ctx context.Context, text textOfSpace) (done func(), err error) {
+	mine := make(chan struct{})
+	for {
+		texts.mutex.Lock()
+		other, pending := texts.pending[text]
+		if !pending {
+			texts.pending[text] = mine
+		}
+		texts.mutex.Unlock()
+		if !pending {
+			break
+		}
+		select {
+		case <-other:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	free := func() {
+		texts.mutex.Lock()
+		delete(texts.pending, text)
+		texts.mutex.Unlock()
+		close(mine)
+	}
 	select {
 	case texts.running <- struct{}{}:
-		defer func() { <-texts.running }()
+		return func() { <-texts.running; free() }, nil
 	case <-ctx.Done():
+		free()
 		return nil, ctx.Err()
 	}
+}
+
+// count says whether the model has to be asked for a text, and counts that for the
+// person in the same moment. Somebody else may have got the vector by now.
+func (texts *Texts) count(userID string, text textOfSpace) bool {
 	texts.mutex.Lock()
+	defer texts.mutex.Unlock()
+	if vector, err := texts.vector(userID, text); vector != "" || err != nil {
+		return false
+	}
 	texts.asked[userID]++
-	texts.mutex.Unlock()
+	return true
+}
+
+func (texts *Texts) embed(ctx context.Context, space Space, text string) ([]float32, error) {
 	vector, err := texts.embedder.EmbedText(ctx, space, text)
 	if err != nil {
 		return nil, err
@@ -163,12 +220,17 @@ func (texts *Texts) ask(ctx context.Context, userID string, space Space, text st
 	return normalizeVector(vector, space.Dimension)
 }
 
-func (texts *Texts) remember(spaceID, text string, vector []float32, err error) {
+// remember keeps what the model has answered, or that it has not.
+func (texts *Texts) remember(ctx context.Context, text textOfSpace, vector []float32, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err() // nobody is waiting any more
+	}
 	texts.mutex.Lock()
 	defer texts.mutex.Unlock()
 	if err != nil {
+		texts.logger.Warn("the model for search by meaning has not answered", "error", err)
 		texts.failed = texts.now()
-		return
+		return nil
 	}
 	if len(texts.vectors) >= maximumTexts {
 		for one := range texts.vectors {
@@ -176,5 +238,6 @@ func (texts *Texts) remember(spaceID, text string, vector []float32, err error) 
 			break
 		}
 	}
-	texts.vectors[textOfSpace{spaceID, text}] = vector
+	texts.vectors[text] = vector
+	return nil
 }
