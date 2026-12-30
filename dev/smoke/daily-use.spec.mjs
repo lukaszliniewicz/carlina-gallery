@@ -606,7 +606,7 @@ test('make a folder, move folders and photos, and take everything back', async (
 
   await page.goto('/folders/changes');
   await expect(main.getByText('Undone').first()).toBeVisible();
-  for (const said of ['The file is now called “Red rose”', '“Flowers” is now called “Roses”', `“Flowers” is now in “${summer}”`, `Folder “${summer}” created`]) {
+  for (const said of ['The file is now called “Red rose.png”', '“Flowers” is now called “Roses”', `“Flowers” is now in “${summer}”`, `Folder “${summer}” created`]) {
     const entry = main.getByRole('listitem').filter({ hasText: said }).first();
     await entry.getByRole('button', { name: `Undo: ${said}`, exact: true }).click();
     await expect(entry.getByText('Undone', { exact: true })).toBeVisible();

@@ -3,7 +3,7 @@
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
   import { changeFolder, type Folder } from './api';
-  import { done, folderProblem } from './doing.svelte';
+  import { changing } from './doing.svelte';
   import Where from './Where.svelte';
 
   let { folder, onclose }: {
@@ -12,6 +12,7 @@
     onclose: () => void;
   } = $props();
 
+  const change = changing(() => onclose());
   let to = $state.raw<Folder>();
   let problem = $state('');
   let busy = $state(false);
@@ -25,10 +26,9 @@
     const words = t.files.movedFolder(folder.name, to.name);
     try {
       const moved = await changeFolder(id, { in: to.id });
-      onclose();
-      await done(words, moved.change, moved.folder, id);
+      await change.done(words, moved.change, moved.folder, id);
     } catch (error) {
-      problem = folderProblem(error);
+      problem = change.problem(error);
       busy = false;
     }
   }

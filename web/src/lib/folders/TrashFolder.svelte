@@ -4,10 +4,11 @@
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
   import { contentsIn, contentsOf, trashFolder, type Contents, type Folder } from './api';
-  import { done, folderProblem } from './doing.svelte';
+  import { changing, folderProblem } from './doing.svelte';
 
   let { folder, onclose }: { folder: Folder; onclose: () => void } = $props();
 
+  const changes = changing(() => onclose());
   let contents = $state.raw<Contents>();
   let problem = $state('');
   let busy = $state(false);
@@ -23,12 +24,11 @@
     const { id, name, path } = folder;
     try {
       const { change } = await trashFolder(id, contents);
-      onclose();
-      await done(t.files.trashed(name), change, path.at(-1)!.id, id);
+      await changes.done(t.files.trashed(name), change, path.at(-1)!.id, id);
     } catch (error) {
       const now = contentsIn(error);
       if (now) contents = now;
-      problem = now ? t.files.otherContents : folderProblem(error);
+      problem = now ? t.files.otherContents : changes.problem(error);
       busy = false;
     }
   }

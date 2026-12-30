@@ -76,7 +76,6 @@ func TestWorkersHearOfUrgentJobs(t *testing.T) {
 			SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle' AND query = 'LISTEN carlina_jobs'`).Scan(&listening); err != nil {
 			t.Fatal(err)
 		}
-		listening++ // The connection from above has asked something else since.
 	}
 	add("two", 900)
 	add("three", 900)
@@ -86,19 +85,9 @@ func TestWorkersHearOfUrgentJobs(t *testing.T) {
 		t.Fatal("the worker has not heard of its job")
 	}
 	add("two", 900)
-	exec(`NOTIFY carlina_jobs, 'end'`)
-	for {
-		notice, err := listener.Conn().WaitForNotification(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if notice.Payload == "end" {
-			break
-		}
-	}
 	select {
 	case <-urgent:
 		t.Error("the worker has heard of a job for another one")
-	default:
+	case <-time.After(200 * time.Millisecond): // It says nothing about jobs that are not for it.
 	}
 }

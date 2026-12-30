@@ -612,7 +612,7 @@ export const en = {
     numberHelp: 'Otherwise such a photo stays where it is.',
     created: (folder: string) => `Folder “${folder}” created`,
     renamed: (old: string, now: string) => `“${old}” is now called “${now}”`,
-    movedFolder: (folder: string, to: string) => `“${folder}” is now in “${to}”`,
+    movedFolder: (folder: string, to: string, name?: string) => `“${folder}” is now in “${to}”${name ? ` and called “${name}”` : ''}`,
     trashed: (folder: string) => `“${folder}” is in the trash`,
     trashTitle: (folder: string) => `Move “${folder}” to the trash?`,
     trashHelp: (photos: number, folders: number) =>

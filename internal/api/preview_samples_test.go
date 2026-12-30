@@ -8,8 +8,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -144,6 +146,12 @@ func TestSamplesOfAPhotoInEveryQuality(t *testing.T) {
 			t.Errorf("for somebody who is no administrator any more: status=%d", status)
 		}
 		who.session.User.SystemRole = identity.SystemRoleAdmin
+		photo := stub.photo
+		stub.photo = ""
+		if status, _, picture := show(second, "image/jxl"); status != http.StatusNotFound || strings.Contains(picture, "compact") || stub.wanted != photo {
+			t.Errorf("for somebody who may not see photo %s any more: status=%d, asked about %q", photo, status, stub.wanted)
+		}
+		stub.photo = photo
 
 		time.Sleep(samplesKept - time.Second)
 		if status, _, _ := show(second, "image/jxl"); status != http.StatusOK {
@@ -154,6 +162,24 @@ func TestSamplesOfAPhotoInEveryQuality(t *testing.T) {
 			t.Errorf("after an hour: status=%d", status)
 		}
 	})
+}
+
+func TestOnlyTheLastSamplesStayInMemory(t *testing.T) {
+	t.Parallel()
+	kept := &keptSamples{sets: map[string]*sampleSet{}}
+	var freed atomic.Int32
+	const times = 5
+	for range times {
+		contents := make([]byte, 1<<20)
+		runtime.AddCleanup(&contents[0], func(int) { freed.Add(1) }, 0)
+		kept.keep("somebody", "a photo", map[string]samplePicture{"one": {"image/png", contents}})
+	}
+	for deadline := time.Now().Add(10 * time.Second); freed.Load() < times-1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		runtime.GC()
+	}
+	if _, _, found := kept.find("somebody", "one"); !found || freed.Load() != times-1 {
+		t.Errorf("%d of %d pictures are free, the last one is there: %t", freed.Load(), times, found)
+	}
 }
 
 func TestSamplesThatCannotBeMade(t *testing.T) {

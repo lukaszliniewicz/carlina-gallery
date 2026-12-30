@@ -21,7 +21,8 @@
     event.preventDefault();
     if (busy) return;
     busy = true;
-    if (await act(list, target, [{ rename: { name: wanted } }], () => t.done.rename(wanted + ending))) onclose(true);
+    const chosen = wanted; // Somebody can go on writing meanwhile.
+    if (await act(list, target, [{ rename: { name: chosen } }], () => t.done.rename(chosen + ending))) onclose(true);
     busy = false;
   }
 </script>

@@ -28,10 +28,11 @@ async function open(selection: object) {
   await vi.waitFor(() => expect(list.present).toHaveLength(3));
 }
 
-function ask(question: 'folder' | 'name', about: Photo[] = [photo]) {
+function ask(question: 'folder' | 'name', about: Photo[] = [photo], count = about.length) {
   const onclose = vi.fn();
-  render(Asking, { props: { question, list, target: { ...only(photo) }, count: about.length, photos: about, onclose } });
-  return { onclose, person: userEvent.setup(), dialog: within(screen.getByRole('dialog')) };
+  const leave = vi.fn();
+  render(Asking, { props: { question, list, target: { ...only(photo), leave }, count, photos: about, onclose } });
+  return { onclose, leave, person: userEvent.setup(), dialog: within(screen.getByRole('dialog')) };
 }
 
 describe('the file of a photo', () => {
@@ -72,12 +73,47 @@ describe('the file of a photo', () => {
 
   it('stays in a list that has photos of many folders', async () => {
     await open({ folder: 'a', subfolders: true });
-    const { person, dialog, onclose } = ask('folder', photos);
+    const { person, dialog, onclose, leave } = ask('folder', photos);
     // Some of them can be somewhere else, so this folder can be chosen.
     await person.click(await dialog.findByRole('button', { name: 'Hel' }));
     await person.click(await dialog.findByRole('button', { name: 'Move to “Hel”' }));
     await vi.waitFor(() => expect(onclose).toHaveBeenCalledWith(true));
+    expect(leave).not.toHaveBeenCalled();
     expect(server.calls(changes)[0].body).toEqual({ photos: [photo.id], change: { move: { to: 'h', number: true } } });
+  });
+
+  it('leaves a list with the folders below one if it goes somewhere else', async () => {
+    await open({ folder: 'h', subfolders: true });
+    const { person, dialog, onclose, leave } = ask('folder');
+    await person.click(await dialog.findByRole('button', { name: 'Older' }));
+    await person.click(await dialog.findByRole('button', { name: 'Move to “Older”' }));
+    await vi.waitFor(() => expect(onclose).toHaveBeenCalledWith(true));
+    expect(leave).toHaveBeenCalledOnce();
+  });
+
+  it('can go into the folder that is open first if nobody knows where it is', async () => {
+    server.on('GET /api/v1/folders', { folders: [{ id: 'o', name: 'Older', library: 'l', kind: 'server', photos: 9, may_receive: true }] });
+    server.on('GET /api/v1/folders/o', { ...older, path: [], folders: [{ id: 'h', name: 'Hel', photos: 3 }] });
+    await open({});
+    const { person, dialog, onclose } = ask('folder', [], 1);
+    await person.click(await dialog.findByRole('button', { name: 'Move to “Older”' }));
+    await vi.waitFor(() => expect(onclose).toHaveBeenCalledWith(true));
+    expect(server.calls(changes)[0].body).toEqual({ photos: [photo.id], change: { move: { to: 'o', number: true } } });
+  });
+
+  it('is called what somebody has sent, not what they write after that', async () => {
+    await open({});
+    const { promise, resolve } = Promise.withResolvers<void>();
+    server.on(changes, async () => { await promise; return outcome; });
+    const { person, dialog, onclose } = ask('name');
+    const name = dialog.getByRole('textbox', { name: 'Name' });
+    await person.clear(name);
+    await person.type(name, 'Beach');
+    await person.click(dialog.getByRole('button', { name: 'Rename' }));
+    await person.type(name, ' or not');
+    resolve();
+    await vi.waitFor(() => expect(onclose).toHaveBeenCalledWith(true));
+    expect(message.text).toBe('The file is now called “Beach.jpg”');
   });
 
   it('gets another name and keeps its ending', async () => {

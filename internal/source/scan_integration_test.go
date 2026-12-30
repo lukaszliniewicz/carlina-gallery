@@ -332,6 +332,28 @@ func TestAFolderThatHasMovedAndLeftItsPlace(t *testing.T) {
 	}
 }
 
+// Somebody puts a folder into another one with the same name, for example because there are
+// more trips now.
+func TestAFolderInAnotherOneWithItsName(t *testing.T) {
+	onEveryDisk(t, func(t *testing.T, g *gallery, where string, save func(string, int)) {
+		save("trip/a.jpg", 0)
+		save("trip/day/b.jpg", 1)
+		g.work(t)
+		before := g.folders(t, where)
+		g.move(t, where+"trip", where+"for a moment")
+		save("trip/new.jpg", 2)
+		g.move(t, where+"for a moment", where+"trip/2024")
+		g.work(t)
+		after := g.folders(t, where)
+		if after["trip/2024"] != before["trip"] || after["trip/2024/day"] != before["trip/day"] || after["trip"] == "" || after["trip"] == before["trip"] {
+			t.Errorf("the folders are %v, before %v", after, before)
+		}
+		if got, want := g.chosenBy(t, before["trip"]), []string{"a.jpg", "b.jpg"}; !slices.Equal(got, want) {
+			t.Errorf("an album of the folder has %v, want %v", got, want)
+		}
+	})
+}
+
 func TestAnUnchangedLibraryCostsNothing(t *testing.T) {
 	g := newGallery(t)
 	for index, name := range []string{"a.jpg", "folder/b.jpg", "folder/note.txt", "folder/inside/c.jpg"} {

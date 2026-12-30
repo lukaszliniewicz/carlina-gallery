@@ -27,9 +27,11 @@ type Choices struct {
 type Choice struct {
 	media.PreviewEncoding
 	LargeInAdvance bool `json:"large_in_advance"`
-	// Bytes and Seconds are for the previews of all photos.
-	Bytes   int64 `json:"bytes"`
-	Seconds int64 `json:"seconds"`
+	// Bytes and Seconds are for the previews of all photos, and MoreBytes is what these take
+	// in addition to those that are there.
+	Bytes     int64 `json:"bytes"`
+	MoreBytes int64 `json:"more_bytes"`
+	Seconds   int64 `json:"seconds"`
 	// OpensMS is how long somebody waits for a large preview, and FirstOpensMS the same
 	// for one that has to be made first.
 	OpensMS      int `json:"opens_ms"`
@@ -116,9 +118,9 @@ func (choice Choice) makingSeconds() (seconds float64) {
 func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFaces bool) (Choices, error) {
 	var found Choices
 	var slower float64
-	scale := map[media.PreviewSize]float64{}
+	scale, stored := map[media.PreviewSize]float64{}, map[media.PreviewSize]float64{}
 	err := pgx.BeginTxFunc(ctx, repository.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) (err error) {
-		if found.Ready, err = readScale(ctx, transaction, scale); err != nil {
+		if found.Ready, err = readScale(ctx, transaction, scale, stored); err != nil {
 			return err
 		}
 		if slower, err = readSpeed(ctx, transaction, searchFaces); err != nil {
@@ -137,17 +139,20 @@ func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFac
 				choice := Choice{PreviewEncoding: media.PreviewEncoding{Format: format, Quality: quality}, LargeInAdvance: inAdvance}
 				bytes := func(size media.PreviewSize) float64 { return scale[size] * usualBytes[choice.For(size)][size] }
 				each := bytes(media.PreviewSmall) + bytes(media.PreviewMedium)
+				replaced := stored[media.PreviewSmall] + stored[media.PreviewMedium]
 				opens := bytes(media.PreviewLarge)/lineBytesPerSecond + screenSeconds
 				choice.OpensMS = int(1000 * opens)
 				choice.FirstOpensMS = choice.OpensMS
 				if inAdvance {
 					each += bytes(media.PreviewLarge)
+					replaced += stored[media.PreviewLarge]
 				} else {
 					first := choice
 					first.LargeInAdvance = true
 					choice.FirstOpensMS = int(1000 * (opens + slower*(againSeconds+first.makingSeconds())))
 				}
 				choice.Bytes = int64(float64(found.Photos) * each)
+				choice.MoreBytes = max(0, choice.Bytes-int64(replaced))
 				unread, ready := float64(max(found.Photos-found.Ready, 0)), float64(found.Ready)
 				choice.Seconds = int64(math.Ceil(slower * (unread*(newSeconds+choice.makingSeconds())/gain(float64(atOnce), searchFaces) +
 					ready*(againSeconds+choice.makingSeconds())/gain(float64(atOnce), false))))
@@ -187,8 +192,9 @@ func blend(photos int, times, otherwise float64) float64 {
 	return (float64(photos)*times + fewPhotos*otherwise) / float64(photos+fewPhotos)
 }
 
-// readScale compares the files of the previews with the table, for each size.
-func readScale(ctx context.Context, transaction pgx.Tx, scale map[media.PreviewSize]float64) (ready int, err error) {
+// readScale compares the files of the previews with the table, for each size. stored gets
+// what they take.
+func readScale(ctx context.Context, transaction pgx.Tx, scale, stored map[media.PreviewSize]float64) (ready int, err error) {
 	rows, err := transaction.Query(ctx, `
 		SELECT preview.size, preview.format, preview.quality, count(*), sum(preview.byte_length)::float8
 		FROM carlina.previews AS preview
@@ -197,14 +203,14 @@ func readScale(ctx context.Context, transaction pgx.Tx, scale map[media.PreviewS
 	if err != nil {
 		return 0, err
 	}
-	photos, real, usual := map[media.PreviewSize]int{}, map[media.PreviewSize]float64{}, map[media.PreviewSize]float64{}
+	photos, usual := map[media.PreviewSize]int{}, map[media.PreviewSize]float64{}
 	var size media.PreviewSize
 	var encoding media.PreviewEncoding
 	var count int
 	var bytes float64
 	if _, err := pgx.ForEachRow(rows, []any{&size, &encoding.Format, &encoding.Quality, &count, &bytes}, func() error {
 		photos[size] += count
-		real[size] += bytes
+		stored[size] += bytes
 		usual[size] += float64(count) * usualBytes[encoding][size]
 		return nil
 	}); err != nil {
@@ -214,7 +220,7 @@ func readScale(ctx context.Context, transaction pgx.Tx, scale map[media.PreviewS
 	for _, size := range []media.PreviewSize{media.PreviewSmall, media.PreviewMedium, media.PreviewLarge} {
 		if usual[size] > 0 {
 			// Photos with many details have them in every size, and most have no large preview.
-			otherwise = blend(photos[size], real[size]/usual[size], otherwise)
+			otherwise = blend(photos[size], stored[size]/usual[size], otherwise)
 		}
 		scale[size] = otherwise
 	}

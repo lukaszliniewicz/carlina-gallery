@@ -55,10 +55,13 @@
     if (busy || !folder || !name) return;
     busy = true;
     refused = '';
+    // Somebody can open another folder until this one is there. Then they stay in that.
+    const turn = latest;
     try {
       const made = await createFolder(folder.id, name.trim());
-      await open(made.folder);
+      if (turn === latest) await open(made.folder);
     } catch (error) {
+      if (turn !== latest) return;
       refused = folderProblem(error);
       busy = false;
     }

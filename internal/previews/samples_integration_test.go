@@ -57,3 +57,19 @@ func TestAPhotoWithManyDetailsIsCompared(t *testing.T) {
 		}
 	}
 }
+
+// Most photos are on a drive that is not connected.
+func TestAPhotoIsFoundAmongManyThatAreOutOfReach(t *testing.T) {
+	f := newFixture(t)
+	for range 400 {
+		f.AddPreview(t, f.AddFolderPhoto(t, f.original()), "medium")
+	}
+	f.exec(t, `UPDATE carlina.source_bindings SET unavailable_since = now(), unavailable_reason = 'away'`)
+	here := f.photo(t)
+	f.AddPreview(t, here, "medium")
+	for range 3 {
+		if found, _, err := f.previews.PhotoToCompare(t.Context(), f.UserID, "", nil, 1<<30); err != nil || found != here.AssetID {
+			t.Fatalf("found %q, want %q, %v", found, here.AssetID, err)
+		}
+	}
+}

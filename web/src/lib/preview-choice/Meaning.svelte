@@ -39,7 +39,7 @@
         <dd>{words.opening(seconds(chosen.opens_ms), chosen.first_opens_ms > 1.3 * chosen.opens_ms ? seconds(chosen.first_opens_ms) : undefined)}</dd>
       </div>
     </dl>
-    {#if chosen.bytes > meanings.free_bytes + (present?.bytes ?? 0)}<p class="form-message error">{words.tooLarge(size(meanings.free_bytes))}</p>{/if}
+    {#if chosen.more_bytes > meanings.free_bytes}<p class="form-message error">{words.tooLarge(size(meanings.free_bytes))}</p>{/if}
     <small>{meanings.measured ? words.measured : words.estimated}</small>
   </div>
 {/if}

@@ -210,13 +210,19 @@ func (scan *scan) compare(ctx context.Context, folder scanFolder, last bool) (he
 			changed = append(changed, inside)
 		}
 	}
+	var wrapped map[string]bool
+	if last {
+		if wrapped, err = scan.wrapped(ctx, changed, known.folders, ids); err != nil {
+			return false, err
+		}
+	}
 	for folders := range slices.Chunk(changed, scanWrites) {
 		if err := scan.write(ctx, func(tx pgx.Tx) error {
 			folders, err := scan.withoutMoved(ctx, tx, folders, known.readAt)
 			if err != nil {
 				return err
 			}
-			folders, someHeld, err := scan.replaceFolders(ctx, tx, folders, known.folders, ids, last)
+			folders, someHeld, err := scan.replaceFolders(ctx, tx, folders, known.folders, ids, wrapped, last)
 			if err != nil {
 				return err
 			}
@@ -402,21 +408,54 @@ func (scan *scan) leave(ctx context.Context, folder scanFolder, reason string) e
 	return nil
 }
 
-// replaceFolders is for new folders at the place of others that are gone. After somebody
-// has restored a backup, or copied everything to a new disk, each folder has another
-// identity. For people it is the same, and its address and the albums that show it have its
-// ID. So the old one becomes the new one, but not before the rest of the source has been
-// looked at: it can have moved, and then the new one is another folder. It returns the
-// folders that can be written now, and whether there are others.
-func (scan *scan) replaceFolders(ctx context.Context, tx pgx.Tx, folders []found, known map[string]knownFolder, ids map[string]string, last bool) (
-	ready []found, held bool, err error,
-) {
+// goneByPlace are the known folders that are not where they were, by that place.
+func goneByPlace(known map[string]knownFolder, ids map[string]string) map[string]knownFolder {
 	gone := make(map[string]knownFolder)
 	for identity, old := range known {
 		if _, there := ids[identity]; !there {
 			gone[old.Path] = old
 		}
 	}
+	return gone
+}
+
+// wrapped returns the folders that are gone, but are in the new one at their place, as
+// after somebody has put a folder into another one with the same name. The scan has not
+// been in there yet, because it does not know what the new one is.
+func (scan *scan) wrapped(ctx context.Context, folders []found, known map[string]knownFolder, ids map[string]string) (map[string]bool, error) {
+	wrapped := make(map[string]bool)
+	gone := goneByPlace(known, ids)
+	for _, folder := range folders {
+		old, replaces := gone[folder.Path]
+		if !replaces {
+			continue
+		}
+		listing, err := scan.tree.List(ctx, folder.Path)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			continue // The scan finds out why when it goes there.
+		}
+		for _, inside := range listing.folders {
+			if inside.ExternalID == old.ExternalID {
+				wrapped[old.ExternalID] = true
+			}
+		}
+	}
+	return wrapped, nil
+}
+
+// replaceFolders is for new folders at the place of others that are gone. After somebody
+// has restored a backup, or copied everything to a new disk, each folder has another
+// identity. For people it is the same, and its address and the albums that show it have its
+// ID. So the old one becomes the new one, but not before the rest of the source has been
+// looked at: it can have moved, and then the new one is another folder. wrapped are those
+// that have moved into the new one. It returns the folders that can be written now, and
+// whether there are others.
+func (scan *scan) replaceFolders(ctx context.Context, tx pgx.Tx, folders []found, known map[string]knownFolder, ids map[string]string,
+	wrapped map[string]bool, last bool) (ready []found, held bool, err error) {
+	gone := goneByPlace(known, ids)
 	var identities []string
 	for _, folder := range folders {
 		if _, replaces := gone[folder.Path]; replaces {
@@ -434,7 +473,7 @@ func (scan *scan) replaceFolders(ctx context.Context, tx pgx.Tx, folders []found
 	}
 	for _, folder := range folders {
 		old, replaces := gone[folder.Path]
-		if !replaces || slices.Contains(moved, folder.ExternalID) {
+		if !replaces || wrapped[old.ExternalID] || slices.Contains(moved, folder.ExternalID) {
 			ready = append(ready, folder)
 			continue
 		}

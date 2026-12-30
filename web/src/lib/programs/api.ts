@@ -44,8 +44,8 @@ export type Deed = {
 } & (
   | { about: 'photos'; change: Change; /** Of the albums and tags in the change */ names: Record<string, string> }
   | { about: 'album' | 'tag' | 'file' | 'description' | 'person'; change: { what: 'created' | 'changed' | 'deleted' | 'ignored'; /** Empty for people who have none */ name: string } }
-  /** `to` is the new name, or for a folder that has moved the name of the one above. */
-  | { about: 'folder'; change: { what: 'created' | 'renamed' | 'moved' | 'trashed'; name: string; to?: string } }
+  /** `to` is the new name, or for a folder that has moved the name of the one above. That one can have a `new_name` as well. */
+  | { about: 'folder'; change: { what: 'created' | 'renamed' | 'moved' | 'trashed'; name: string; to?: string; new_name?: string } }
   | { about: 'setting'; change: { of: SettingKind; what: 'created' | 'changed' | 'deleted'; name: string } }
 );
 

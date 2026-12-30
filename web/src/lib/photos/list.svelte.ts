@@ -121,10 +121,10 @@ export class PhotoList {
   }
 
   /** Shows what has happened to photos, and returns the months they were in. */
-  show(change: Change, touches: (id: string) => boolean): string[] {
+  show(change: Change, touches: (id: string) => boolean, above?: string[]): string[] {
     const touched = this.monthsWith(touches);
     for (const month of touched) {
-      this.loaded.set(month, this.loaded.get(month)!.flatMap((photo) => (touches(photo.id) ? (applied(photo, change, this.question) ?? []) : photo)));
+      this.loaded.set(month, this.loaded.get(month)!.flatMap((photo) => (touches(photo.id) ? (applied(photo, change, this.question, above) ?? []) : photo)));
     }
     return touched;
   }

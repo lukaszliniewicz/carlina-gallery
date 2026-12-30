@@ -4,7 +4,7 @@
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
   import { changeFolder, createFolder, type Folder } from './api';
-  import { done, folderProblem } from './doing.svelte';
+  import { changing } from './doing.svelte';
   import NameField from '../ui/NameField.svelte';
 
   let { folder, renames, onclose }: {
@@ -14,6 +14,7 @@
     onclose: () => void;
   } = $props();
 
+  const change = changing(() => onclose());
   let name = $state(untrack(() => (renames ? folder.name : '')));
   let problem = $state('');
   let busy = $state(false);
@@ -29,10 +30,9 @@
     const words = renames ? t.files.renamed(old, wanted) : t.files.created(wanted);
     try {
       const made = renames ? await changeFolder(id, { name: wanted }) : await createFolder(id, wanted);
-      onclose();
-      await done(words, made.change, made.folder, id);
+      await change.done(words, made.change, made.folder, id);
     } catch (error) {
-      problem = folderProblem(error);
+      problem = change.problem(error);
       busy = false;
     }
   }
