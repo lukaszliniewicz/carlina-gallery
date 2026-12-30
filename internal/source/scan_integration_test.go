@@ -1289,3 +1289,33 @@ func TestANextcloudAccountForTheNextPerson(t *testing.T) {
 		t.Fatalf("the first person got the account %s, %v, want %s", again, err, g.account)
 	}
 }
+
+// Somebody deletes some files in Nextcloud, uploads others with their names and replaces
+// these as well, all before the next scan. The uploaded photos were the last ones there.
+func TestUploadsAreReplacedBeforeAScan(t *testing.T) {
+	g := newGallery(t)
+	names := []string{"a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg", "h.jpg"}
+	for _, name := range names {
+		g.save(t, "cloud:folder/"+name, "first", 1)
+	}
+	g.scan(t)
+	uploaded := map[string]string{}
+	for _, name := range names {
+		g.remove(t, "cloud:folder/"+name)
+		g.save(t, "cloud:folder/"+name, "uploaded", 2)
+		uploaded[cloudFolder+"/folder/"+name] = g.recordUpload(t, "/folder", name)
+		g.remove(t, "cloud:folder/"+name)
+		g.save(t, "cloud:folder/"+name, "written again", 3)
+	}
+	g.scan(t)
+	rows, _ := g.pool.Query(t.Context(), `
+		SELECT path, source_object_id::text FROM carlina.source_objects WHERE source_binding_id = $1::uuid AND state = 'active'`, g.nextcloud)
+	found := map[string]string{}
+	var place, id string
+	if _, err := pgx.ForEachRow(rows, []any{&place, &id}, func() error { found[place] = id; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(found, uploaded) {
+		t.Errorf("the photos are %v, want those that were uploaded: %v", found, uploaded)
+	}
+}
