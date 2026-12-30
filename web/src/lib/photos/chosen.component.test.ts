@@ -62,6 +62,12 @@ describe('chosen photos', () => {
     await chosen.pick(best[0]);
     expect(chosen.which()).toEqual({ photos: ids('2024-08').slice(1) });
     expect(chosen.one()).toBe(best[1].id);
+
+    // The list gets others while the server changes these.
+    const meant = chosen.meant();
+    server.on('GET /api/v1/photos', { photos: [best[2], ...photos['2024-07']], next: null });
+    await list.refresh();
+    expect([...best, photos['2024-07'][0]].map(({ id }) => meant(id))).toEqual([false, true, true, false]);
   });
 
   it('can be all photos but some, without naming the others', async () => {
@@ -100,6 +106,20 @@ describe('chosen photos', () => {
     server.on('POST /api/v1/photos/summary', { photos: 8, bytes: 1, tags: [], albums: [] });
     await chosen.settle();
     expect(chosen.count).toBe(0);
+  });
+
+  it('stay chosen when somebody has chosen them again before a late answer', async () => {
+    const [back, gone] = [photos['2024-09'][0], photos['2024-07'][0]];
+    chosen.mark([back, gone], true);
+    let answer = (_: object) => {};
+    server.on('POST /api/v1/photos/within', () => new Promise((resolve) => (answer = resolve)));
+    const late = chosen.settle();
+    // Undo has brought it back.
+    chosen.mark([back], false);
+    chosen.mark([back], true);
+    answer({ photos: [] });
+    await late;
+    expect(chosen.which()).toEqual({ photos: [back.id] });
   });
 
   it('are none again after the last one is taken out', () => {
