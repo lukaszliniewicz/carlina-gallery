@@ -19,15 +19,17 @@
   let failed = $state<'gone' | 'problem'>();
   /** Until the next faces are here, so that nobody answers twice for the same ones. */
   let busy = $state(false);
+  let saving = false;
 
   const load = (signal?: AbortSignal) => Promise.all([personOf(id, signal), unsure(id, some, signal)]);
 
+  /** Also after any other change of a person, when most of the faces are still the same ones. */
   function loaded([one, found]: [Group, Face[]]) {
     person = one;
     faces = found;
-    wrong = [];
+    wrong = wrong.filter((id) => found.some((face) => face.id === id));
     failed = undefined;
-    busy = false;
+    busy = saving;
   }
 
   $effect(() => keepUp(load, loaded, (why) => (failed = why)));
@@ -36,9 +38,9 @@
 
   /** The ID in the address can be that of somebody who is part of another person now. */
   async function save({ id: now, name }: Group) {
-    busy = true;
+    busy = saving = true;
     const are = faces.map(({ id }) => id).filter((face) => !wrong.includes(face));
-    if (!(await make(() => sort(now, { are, are_not: wrong }), t.people.checked(faces.length, name)))) busy = false;
+    if (!(await make(() => sort(now, { are, are_not: wrong }).finally(() => (saving = false)), t.people.checked(faces.length, name)))) busy = false;
     window.scrollTo({ top: 0 });
   }
 </script>

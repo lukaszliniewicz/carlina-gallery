@@ -12,6 +12,7 @@ import { message } from '../ui/message.svelte';
 import Facts from '../viewer/Facts.svelte';
 import type { Group, People } from './api';
 import Check from './Check.svelte';
+import { make } from './doing';
 import PeoplePage from './People.svelte';
 import PersonPage from './PersonPage.svelte';
 
@@ -298,6 +299,32 @@ describe('checking faces', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps what is chosen, and waits for the answer, while something else about people changes', async () => {
+    window.scrollTo = vi.fn();
+    const saved = Promise.withResolvers<unknown>();
+    server.on('GET /api/v1/people/anna/faces', { faces: ['a', 'b', 'c'].map(face) });
+    server.on('POST /api/v1/people/anna/faces', () => saved.promise);
+    render(Check, { id: 'anna' });
+    await user.click(await button('Face 2'));
+    await user.click(await button('Face 3'));
+    const again = async (faces: string[]) => {
+      const asked = server.calls('GET /api/v1/people/anna/faces').length;
+      server.on('GET /api/v1/people/anna/faces', { faces: faces.map(face) });
+      await make(async () => ({ undo: 'other' }), 'Something else');
+      await waitFor(() => expect(server.calls('GET /api/v1/people/anna/faces')).toHaveLength(asked + 1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    await again(['a', 'b', 'd']);
+    const save = await button('1 is not Anna, 2 are');
+    await user.click(save);
+    await again(['a', 'b', 'd']);
+    expect((await button('1 is not Anna, 2 are') as HTMLButtonElement).disabled).toBe(true);
+    server.on('GET /api/v1/people/anna/faces', { faces: ['e'].map(face) });
+    saved.resolve({ undo: 'u' });
+    await waitFor(async () => expect((await button('This is Anna') as HTMLButtonElement).disabled).toBe(false));
+    expect(server.calls('POST /api/v1/people/anna/faces').map(({ body }) => body)).toEqual([{ are: ['a', 'd'], are_not: ['b'] }]);
   });
 
   it('goes on with the person into whom somebody was joined', async () => {
