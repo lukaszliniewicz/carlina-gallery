@@ -70,6 +70,9 @@ func (box Box) wholeCells(cells float64) Box {
 	if last := row(box.South); last < row(-90) {
 		whole.South = parallel(last + 1)
 	}
+	// Rounding must not leave out the edge of the box itself.
+	whole.West, whole.East = min(whole.West, box.West), max(whole.East, box.East)
+	whole.South, whole.North = min(whole.South, box.South), max(whole.North, box.North)
 	if box.West > box.East && whole.West <= whole.East { // it goes round the whole world
 		whole.West, whole.East = -180, 180
 	}
