@@ -190,7 +190,7 @@ export const settingsTexts = {
     another: 'Choose another folder',
     stop: 'Stop telling Nextcloud',
     question: (folder: string) => `Which folder in Nextcloud is “${folder}”?`,
-    compares: 'The gallery compares a few photos, so that it cannot be the wrong one.',
+    compares: 'The gallery first compares a few photos, so that a mistake is less likely.',
     account: 'Account',
     take: (folder: string) => `Take “${folder}”`,
     comparing: 'Comparing…',
