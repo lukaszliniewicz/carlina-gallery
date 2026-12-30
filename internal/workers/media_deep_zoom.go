@@ -514,7 +514,13 @@ func (worker *MediaWorker) recordDeepZoomPyramidInterruption(lease jobs.Lease, s
 }
 
 func (worker *MediaWorker) recordDeepZoomPyramidFailure(ctx context.Context, lease jobs.Lease, failure jobs.Failure, summary *MediaSummary) error {
-	job, err := worker.catalog.FailDeepZoomPyramid(ctx, lease, failure)
+	var job jobs.Job
+	var err error
+	if failure.Retryable && media.IsOutage(failure.Code) {
+		job, err = worker.postpone(ctx, lease, failure)
+	} else {
+		job, err = worker.catalog.FailDeepZoomPyramid(ctx, lease, failure)
+	}
 	if err != nil {
 		return fmt.Errorf("record media deep-zoom pyramid failure: %w", err)
 	}

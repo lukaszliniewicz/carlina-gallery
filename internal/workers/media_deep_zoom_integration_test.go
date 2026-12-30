@@ -61,6 +61,28 @@ func TestDeepZoomWorkerPublishesTheTiles(t *testing.T) {
 	}
 }
 
+// Somebody waits for the picture, so it is made as soon as it can be.
+func TestDeepZoomWaitsOutAnOutage(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.prepareDeepZoom(t, f.unseenPhoto(t))
+	f.before = func(context.Context) error {
+		return &media.RenderError{Code: "media.tool_unavailable", Message: "it did not work", Retryable: true}
+	}
+	again := func() {
+		t.Helper()
+		if _, err := f.pool.Exec(t.Context(), `UPDATE carlina.jobs SET available_at = now() WHERE state = 'queued'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 7 {
+		again()
+		f.run(t, MediaSummary{Claimed: 1, Retried: 1})
+	}
+	f.before = func(context.Context) error { return nil }
+	again()
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+}
+
 func TestDeepZoomWorkerGivesUpAPhotoThatIsGone(t *testing.T) {
 	t.Run("the folder was withdrawn", func(t *testing.T) {
 		f := newPreviewFixture(t)

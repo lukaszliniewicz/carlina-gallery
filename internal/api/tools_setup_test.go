@@ -186,6 +186,9 @@ func TestSettingsSayWhatMayHaveChanged(t *testing.T) {
 		"a first step that cannot be read": {object{"rescan_minutes": 60}, func(dependencies *Dependencies) {
 			dependencies.ImportSettings = &stubImportSettings{err: errors.New("no connection")}
 		}, []string{"importing: ", "Nothing has changed"}},
+		"a Nextcloud that cannot be read": {object{"own_network": true, "faces": true}, func(dependencies *Dependencies) {
+			dependencies.NextcloudSettings = &stubNextcloudSettings{readErr: errors.New("no connection")}
+		}, []string{"nextcloud: ", "Nothing has changed"}},
 	} {
 		dependencies := mcpDependencies(identity.ScopeAdmin)
 		test.without(&dependencies)

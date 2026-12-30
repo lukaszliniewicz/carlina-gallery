@@ -41,6 +41,13 @@ func TestAProgramThatOpensPhotosCannotReachAnythingElse(t *testing.T) {
 		{"look at the photos", `ls /photos /data /`, false, true},
 		{"read about other programs", `cat /proc/$PPID/environ`, false, true},
 		{"stop another program", `kill -0 $PPID`, false, false},
+		{"let another program wait", `renice -n 19 -p $PPID`, false, false},
+		{"limit another program", `prlimit --pid $PPID --nofile=$(ulimit -n):$(ulimit -Hn)`, false, false},
+		{"limit itself", `ulimit -n 100`, true, false},
+		// Landlock does not stop these three, even for files that it does not allow.
+		{"change who can read a file", `chmod 600 "$0"`, false, false},
+		{"change how old a file is", `touch -c -d 2001-01-01 "$0"`, false, false},
+		{"empty a file without opening it", `perl -e 'truncate($ARGV[0], 0) or die' "$0"`, false, false},
 		{"connect to the database", `perl -e 'socket(my $s, 1, 1, 0) or die'`, false, false},
 		{"connect to a network", `perl -e 'socket(my $s, 2, 1, 0) or die'`, false, false},
 		{"see the settings", `test -n "$CARLINA_TEST_SECRET"`, false, false},

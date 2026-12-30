@@ -788,12 +788,11 @@ func nextJPEGMarker(reader io.Reader) (byte, error) {
 	}
 }
 
+// classifyDeepZoomCommandFailure has the same outages as a preview.
 func classifyDeepZoomCommandFailure(ctx context.Context, err error, output []byte) error {
-	if ctx != nil && ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if notStarted(err, output) {
-		return withCause(deepZoomFailure("media.deep_zoom_tool", "media deep-zoom tool is unavailable", true), err, output)
+	failure := classifyRenderCommandFailure(ctx, err, output)
+	if code, _, _ := ClassifyRenderError(failure); ctx.Err() != nil || IsOutage(code) {
+		return failure
 	}
 	return withCause(deepZoomFailure("media.deep_zoom_render", "media deep-zoom pyramid could not be rendered", true), err, output)
 }

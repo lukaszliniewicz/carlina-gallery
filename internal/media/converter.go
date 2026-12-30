@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,6 +45,10 @@ func newConverter(command string, keep int, runner commandRunner) *Converter {
 	return &Converter{command: command, runner: runner, slots: semaphore.NewWeighted(conversionsAtOnce), newest: newestJPEGs{limit: keep}}
 }
 
+// errLeft ends a conversion that has not begun, because nobody waits for it any more
+// except those who came later.
+var errLeft = errors.New("whoever asked first has left")
+
 // JPEG returns the preview with this ID as a JPEG, which belongs to the caller. If it
 // is not known yet, read returns the JPEG XL. Everybody who wants the same preview at
 // the same time gets the result of one conversion.
@@ -51,15 +56,15 @@ func (converter *Converter) JPEG(ctx context.Context, id string, read func(conte
 	if known := converter.newest.get(id); known != nil {
 		return known, nil
 	}
-	// Whoever leaves while others are served does not get a conversion.
-	if err := converter.slots.Acquire(ctx, 1); err != nil {
-		return nil, err
-	}
-	defer converter.slots.Release(1)
 	converted, err, _ := converter.running.Do(id, func() (any, error) {
 		if known := converter.newest.get(id); known != nil {
 			return known, nil
 		}
+		// Whoever leaves while others are served does not get a conversion.
+		if err := converter.slots.Acquire(ctx, 1); err != nil {
+			return nil, errLeft
+		}
+		defer converter.slots.Release(1)
 		// Others may wait for this, so it goes on when the first one leaves.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), conversionTime)
 		defer cancel()
@@ -73,6 +78,12 @@ func (converter *Converter) JPEG(ctx context.Context, id string, read func(conte
 		converter.newest.add(id, contents)
 		return contents, nil
 	})
+	if errors.Is(err, errLeft) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return converter.JPEG(ctx, id, read) // Somebody else has left.
+	}
 	if err != nil {
 		return nil, err
 	}

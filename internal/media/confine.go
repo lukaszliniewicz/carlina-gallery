@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -18,19 +19,23 @@ import (
 // the many libraries that read photos must not get at the rest of the gallery with it.
 // Without the program, tests on a computer without the image still work. The gallery
 // itself does not start then, see Confinement.
-var confineProgram = sync.OnceValue(func() string {
+var confineProgram = sync.OnceValue(findConfine)
+
+func findConfine() string {
 	program, err := exec.LookPath("carlina-confine")
 	if err != nil {
 		return ""
 	}
 	return program
-})
+}
 
 // confineNotStarted is its exit status when it has not started the program.
 const confineNotStarted = 125
 
-// privatePrefix begins the names of all folders in which programs can write.
-const privatePrefix = "carlina-"
+// privatePrefix begins the names of all folders in which programs can write. Somebody
+// can keep a colour profile or a model in a folder that is called carlina-something, so
+// it says more than that.
+const privatePrefix = "carlina-for-one-photo-"
 
 // privateFolder makes a folder for the files of one photo.
 func privateFolder(root, purpose string) (string, error) {
@@ -39,9 +44,10 @@ func privateFolder(root, purpose string) (string, error) {
 
 // Confinement returns an error if programs that open photos would run with all rights
 // of the gallery, and false if this computer cannot keep them away from its files.
-// They have no connection to anything even then.
+// They have no connection to anything even then. Everything that opens photos asks this
+// when it starts, and does not go on after an error.
 func Confinement(ctx context.Context) (files bool, err error) {
-	program := confineProgram()
+	program := findConfine()
 	if program == "" {
 		return false, errors.New("the program carlina-confine was not found")
 	}
@@ -96,10 +102,12 @@ func limitsFor(arguments []string) (options []string, temporary string) {
 	return options, temporary
 }
 
-// notStarted says that a program is missing or could not be started.
+// notStarted says that a program is missing or could not be started. The system says it
+// with a fs.PathError, for example if confineProgram was there and is gone now.
 func notStarted(err error, output []byte) bool {
 	var missing *exec.Error
+	var refused *fs.PathError
 	var exit *exec.ExitError
-	return errors.As(err, &missing) ||
+	return errors.As(err, &missing) || errors.As(err, &refused) ||
 		errors.As(err, &exit) && exit.ExitCode() == confineNotStarted && bytes.Contains(output, []byte("carlina-confine: "))
 }
