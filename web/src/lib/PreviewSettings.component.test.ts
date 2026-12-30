@@ -79,9 +79,28 @@ describe('preview settings', () => {
     // Less is free than all previews take, but they are there already.
     const { advance, user } = await show({}, { free_bytes: 10e9 });
     await screen.findByText('For your 100,000 photos');
-    expect(screen.queryByText(/are free/)).toBeNull();
+    expect(screen.queryByText(/are free where/)).toBeNull();
     await user.click(advance);
     expect(screen.getByText('Only 10 GB are free where the previews are kept.')).toBeTruthy();
+  });
+
+  it('warns when the files from before leave no space to make them again', async () => {
+    const { user } = await show({}, { free_bytes: 10e9 });
+    const warning = await screen.findByText(/for another week, so this takes about 15 GB more for a while\. Only 10 GB are free\./);
+    // Another choice has to be saved first, and has a warning of its own.
+    await user.click(screen.getByRole('radio', { name: /^JPEG XL/ }));
+    expect(warning.isConnected).toBe(false);
+  });
+
+  it('counts only the previews from another choice if only these are made again', async () => {
+    await show({ others: 50_000 }, { free_bytes: 7e9 });
+    expect(await screen.findByText(/this takes about 7\.6 GB more for a while/)).toBeTruthy();
+  });
+
+  it('does not warn when there is space for both', async () => {
+    await show({ others: 50_000 }, { free_bytes: 10e9 });
+    await screen.findByText('For your 100,000 photos');
+    expect(screen.queryByText(/are free/)).toBeNull();
   });
 
   it('can be used without the numbers', async () => {

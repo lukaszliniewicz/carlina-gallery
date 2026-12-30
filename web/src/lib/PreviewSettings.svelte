@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import type { AuthenticatedSession } from './auth';
   import { LiveSetting } from './live-setting.svelte';
-  import { formats, getMeanings, qualities, same, type Choice, type Meanings } from './preview-choice/api';
+  import { formats, getMeanings, qualities, roughSize, same, type Choice, type Meanings } from './preview-choice/api';
   import Compare from './preview-choice/Compare.svelte';
   import Meaning from './preview-choice/Meaning.svelte';
   import { t } from './text';
@@ -31,6 +31,12 @@
   });
   const status = $derived(setting.status);
   const changed = $derived(!!now && !same(choice, now));
+
+  /** What it takes to make previews again, because the files from before stay for another week. */
+  const again = $derived.by(() => {
+    const present = meanings?.choices.find((one) => now && same(one, now));
+    return present && meanings?.photos && status ? present.bytes * Math.min(1, (status.others || meanings.photos) / meanings.photos) : 0;
+  });
 
   // Without these numbers one can choose all the same.
   const explain = async () => (meanings = await getMeanings().catch(() => meanings));
@@ -116,6 +122,9 @@
 
       <div class="again">
         <p id="make-again-help">{status.others ? t.previewSettings.others(status.others) : t.previewSettings.againHelp}</p>
+        {#if meanings && !changed && again > meanings.free_bytes}
+          <p class="form-message error">{t.previewSettings.againSpace(roughSize(again), roughSize(meanings.free_bytes))}</p>
+        {/if}
         <div class="actions">
           <button
             class="secondary-action" type="button" aria-describedby="make-again-help" disabled={setting.busy || changed}
