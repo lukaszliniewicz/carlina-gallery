@@ -32,7 +32,7 @@ var tools = map[string]func(*visit, *mcp.Server, string){
 	"change_photos":   offerTool(changes, "Changes up to 10,000 photos in the same way. It goes on if you stop waiting. undo_change takes it back.", applyChange),
 	"undo_change":     offerTool(changes, "Takes back one of your own changes, or lists them. What somebody has changed again since then stays.", undoChange),
 	"change_album":    offerTool(changes, "Makes, changes, arranges or deletes an album. change_photos puts photos into one. undo_change takes each change back.", editAlbum),
-	"change_people":   offerTool(changes, "Gives a name to a person in the photos or to a group of faces without one, says which faces are theirs, hides them, or puts two together who are the same person. undo_change takes each step back.", decideAboutPeople),
+	"change_people":   offerTool(changes, "Gives a name to a person in the photos or to a group of faces without one, says which faces are theirs, hides them, or puts those together who are the same person. If you are not sure, it asks the people of the gallery and gives your reason. undo_change takes each step back.", decideAboutPeople),
 	"next_photos":     offerTool(works, "Gives you photos to describe, and says how. You hand in the results with submit_results.", nextPhotos),
 	"submit_results":  offerTool(works, "Stores what you have seen in the photos of a claim, and gives you the next ones.", submitResults),
 	"keep_photos":     offerTool(worksAgain, "Keeps the photos of a claim for longer, or gives them back.", keepPhotos),
@@ -111,10 +111,11 @@ func findPhotos(visit *visit, input findInput) ([]mcp.Content, error) {
 }
 
 type lookUpInput struct {
-	Kind   string `json:"kind" jsonschema:"tag, album, folder, place, person, group (the largest groups of faces without a name, and questions whether two are the same person), uploader or camera"`
+	Kind   string `json:"kind" jsonschema:"tag, album, folder, place, person, group (the largest groups of faces without a name, and questions whether two are the same person), small_group (those with one or two faces), uploader or camera"`
 	Text   string `json:"text,omitempty" jsonschema:"part of the name, for the best ones. Without it: up to 200 albums, top folders, places or people, the 60 largest groups, and the most frequent ones of the others"`
 	Folder string `json:"folder,omitempty" jsonschema:"ID of a folder, for the folders in it"`
-	Person string `json:"person,omitempty" jsonschema:"ID of a person or group, for their most typical and their least certain faces. view_photos shows them"`
+	Person string `json:"person,omitempty" jsonschema:"ID of a person or group, for their most typical and their least certain faces, and for others who may be the same person. view_photos shows them"`
+	After  string `json:"after,omitempty" jsonschema:"next from the answer before, for small groups"`
 }
 
 // thing is something that photos have in common.
@@ -128,7 +129,7 @@ type thing struct {
 func lookUp(visit *visit, input lookUpInput) ([]mcp.Content, error) {
 	things := []thing{}
 	switch {
-	case input.Person != "", input.Kind == "group", input.Kind == "person" && input.Text == "":
+	case input.Person != "", input.Kind == "group", input.Kind == "small_group", input.Kind == "person" && input.Text == "":
 		return lookUpPeople(visit, input)
 	case input.Folder != "":
 		var folder photolist.Folder

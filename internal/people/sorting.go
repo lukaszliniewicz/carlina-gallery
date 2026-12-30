@@ -507,11 +507,35 @@ func (sorter sorter) compare(ctx context.Context, closest, single []candidate) e
 	return nil
 }
 
-// likely returns those of the people who may be the same one, the most alike first. There
-// is no photo with both, and nobody has said that they are different. Each face of one of
-// them is compared with those of the other that it is most like. The better one of the two
-// directions counts, because one may have photos of a few weeks and the other of thirty
-// years.
+// alikeSQL is how alike the people one and other are. The query around it has their exemplars
+// in exemplar. Each face of one of them is compared with those of the other that it is most
+// like. The better one of the two directions counts, because one may have photos of a few
+// weeks and the other of thirty years.
+var alikeSQL = fmt.Sprintf(`(
+	SELECT max(likeness) AS likeness FROM (
+		SELECT avg(best.likeness) AS likeness
+		FROM exemplar AS face CROSS JOIN LATERAL (
+			SELECT -(face.embedding <#> exemplar.embedding) AS likeness FROM exemplar
+			WHERE exemplar.person_id IN (one.person_id, other.person_id) AND exemplar.person_id <> face.person_id
+			ORDER BY face.embedding <#> exemplar.embedding LIMIT %d
+		) AS best
+		WHERE face.person_id IN (one.person_id, other.person_id) GROUP BY face.person_id
+	) AS direction)`, several)
+
+// maybeSameSQL says that nothing speaks against one and other being the same person: there
+// is no photo with both, and nobody has said that they are different.
+const maybeSameSQL = `
+	NOT EXISTS (
+		SELECT FROM carlina.people_pairs AS pair
+		WHERE pair.one = least(one.person_id, other.person_id) AND pair.other = greatest(one.person_id, other.person_id) AND pair.different)
+	AND NOT EXISTS (
+		SELECT FROM carlina.person_faces AS face JOIN carlina.person_faces AS beside USING (asset_id)
+		WHERE face.person_id = one.person_id AND beside.person_id = other.person_id)
+	AND NOT EXISTS (
+		SELECT FROM carlina.faces_taken_away AS taken JOIN carlina.person_faces AS face USING (face_id)
+		WHERE (taken.person_id, face.person_id) IN ((one.person_id, other.person_id), (other.person_id, one.person_id)))`
+
+// likely returns those of the people who may be the same one, the most alike first.
 func (sorter sorter) likely(ctx context.Context, people []string) ([]likely, error) {
 	moves := func(person string) string {
 		return untouchedSQL(person) + ` AND NOT EXISTS (SELECT FROM carlina.person_faces AS member WHERE member.person_id = ` + person + `.person_id AND member.confirmed)`
@@ -519,32 +543,16 @@ func (sorter sorter) likely(ctx context.Context, people []string) ([]likely, err
 	// Every exemplar is compared with many others, but read only once.
 	rows, _ := sorter.Query(ctx, `
 		WITH exemplar AS MATERIALIZED (
-			SELECT person_id, embedding FROM carlina.exemplars WHERE person_id = ANY($1::uuid[]) AND model = $4
+			SELECT person_id, embedding FROM carlina.exemplars WHERE person_id = ANY($1::uuid[]) AND model = $3
 		)
 		SELECT one.person_id::text, other.person_id::text, alike.likeness, `+moves("one")+`, `+moves("other")+`, one.name <> '', other.name <> '',
 			(SELECT count(*) FROM exemplar WHERE person_id = one.person_id), (SELECT count(*) FROM exemplar WHERE person_id = other.person_id)
 		FROM carlina.people AS one JOIN carlina.people AS other ON one.person_id < other.person_id
-		CROSS JOIN LATERAL (
-			SELECT max(likeness) AS likeness FROM (
-				SELECT avg(best.likeness) AS likeness
-				FROM exemplar AS face CROSS JOIN LATERAL (
-					SELECT -(face.embedding <#> exemplar.embedding) AS likeness FROM exemplar
-					WHERE exemplar.person_id IN (one.person_id, other.person_id) AND exemplar.person_id <> face.person_id
-					ORDER BY face.embedding <#> exemplar.embedding LIMIT $3
-				) AS best
-				WHERE face.person_id IN (one.person_id, other.person_id) GROUP BY face.person_id
-			) AS direction
-		) AS alike
+		CROSS JOIN LATERAL `+alikeSQL+` AS alike
 		WHERE one.person_id = ANY($1::uuid[]) AND other.person_id = ANY($1::uuid[]) AND (one.name = '' OR other.name = '') AND alike.likeness >= $2
-		  AND NOT EXISTS (SELECT FROM carlina.people_pairs AS pair WHERE pair.one = one.person_id AND pair.other = other.person_id AND pair.different)
-		  AND NOT EXISTS (
-			SELECT FROM carlina.person_faces AS face JOIN carlina.person_faces AS beside USING (asset_id)
-			WHERE face.person_id = one.person_id AND beside.person_id = other.person_id)
-		  AND NOT EXISTS (
-			SELECT FROM carlina.faces_taken_away AS taken JOIN carlina.person_faces AS face USING (face_id)
-			WHERE (taken.person_id, face.person_id) IN ((one.person_id, other.person_id), (other.person_id, one.person_id)))
+		  AND `+maybeSameSQL+`
 		ORDER BY alike.likeness DESC, one.person_id, other.person_id`,
-		people, sorter.ask, several, sorter.model)
+		people, sorter.ask, sorter.model)
 	pairs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[likely])
 	if err != nil {
 		return nil, fmt.Errorf("compare people: %w", err)
@@ -568,14 +576,14 @@ func (sorter sorter) question(ctx context.Context, pairs []likely) error {
 // gets there, because the gallery does this while people look at their groups.
 func (sorter sorter) unite(ctx context.Context, goes, stays string) error {
 	for _, change := range slices.Concat([]string{
-		`UPDATE carlina.person_faces SET person_id = $2::uuid WHERE person_id = $1::uuid`,
-		`UPDATE carlina.people_joined SET person_id = $2::uuid WHERE person_id = $1::uuid`,
-		`INSERT INTO carlina.people_joined (gone_id, person_id, by_gallery) VALUES ($1::uuid, $2::uuid, TRUE)`,
+		`UPDATE carlina.person_faces SET person_id = $2::uuid WHERE person_id = ANY($1::uuid[])`,
+		`UPDATE carlina.people_joined SET person_id = $2::uuid WHERE person_id = ANY($1::uuid[])`,
+		`INSERT INTO carlina.people_joined (gone_id, person_id, by_gallery) SELECT unnest($1::uuid[]), $2::uuid, TRUE`,
 	}, pairsFollow, []string{
 		`UPDATE carlina.people AS person SET waiting_since = COALESCE(person.waiting_since, gone.waiting_since)
-		FROM carlina.people AS gone WHERE person.person_id = $2::uuid AND gone.person_id = $1::uuid`,
+		FROM carlina.people AS gone WHERE person.person_id = $2::uuid AND gone.person_id = ANY($1::uuid[])`,
 	}) {
-		if _, err := sorter.Exec(ctx, change, goes, stays); err != nil {
+		if _, err := sorter.Exec(ctx, change, []string{goes}, stays); err != nil {
 			return fmt.Errorf("make two groups one: %w", err)
 		}
 	}

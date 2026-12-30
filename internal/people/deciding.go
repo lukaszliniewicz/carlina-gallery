@@ -3,6 +3,7 @@ package people
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -23,6 +24,11 @@ var (
 	ErrNameTaken = errors.New("somebody else has this name")
 	// ErrChangedSince says that a step cannot be taken back.
 	ErrChangedSince = errors.New("this cannot be taken back, because it has been changed since")
+	// ErrNamesDiffer says that people who are to become one have different names.
+	ErrNamesDiffer = errors.New("they have different names, so say who stays")
+	// ErrSaidDifferent says that a program wants to put people together about whom somebody
+	// has said that they are different.
+	ErrSaidDifferent = errors.New("somebody has said that they are different people")
 	// ErrFacesOff says that the gallery does not look for faces now.
 	ErrFacesOff = errors.New("the search for faces is switched off")
 	// ErrSomebodyThere says that somebody with a name already has a face in this place.
@@ -31,7 +37,12 @@ var (
 	ErrFoundByGallery = errors.New("this face was found by the gallery")
 )
 
-const maximumName = 120
+const (
+	maximumName = 120
+	// maximumJoined is how many people somebody can put together in one step.
+	maximumJoined = 100
+	maximumReason = 500
+)
 
 // Repository has what people see of other people, and what they change about them.
 // To somebody who sees no photo of a person, that person does not exist.
@@ -131,7 +142,139 @@ func (repository *Repository) Join(ctx context.Context, actor changelog.Actor, i
 				return err
 			}
 		}
-		return step.join(ctx, id, other, faces)
+		return step.join(ctx, []string{id}, other, faces)
+	})
+}
+
+// Union says that people are the same one.
+type Union struct {
+	People []string `json:"people"`
+	// Stays is the one whose number stays, and whose name if they have one. Without it,
+	// that is whoever has a name, or else the largest.
+	Stays string `json:"stays"`
+	// Name is for the one who stays.
+	Name string `json:"name"`
+}
+
+// people returns everybody whom the union is about, in the order of their IDs.
+func (union Union) people() ([]string, error) {
+	ids := slices.Clone(union.People)
+	if union.Stays != "" {
+		ids = append(ids, union.Stays)
+	}
+	for index, id := range ids {
+		var number pgtype.UUID
+		if number.Scan(id) != nil {
+			return nil, photolist.ErrNotFound
+		}
+		ids[index] = number.String()
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if len(ids) < 2 || len(ids) > maximumJoined {
+		return nil, photolist.InputError(fmt.Sprintf("name between 2 and %d people", maximumJoined))
+	}
+	return ids, nil
+}
+
+// known finds out who stays, and refuses what a program may not decide.
+func (step *step) known(ctx context.Context, actor changelog.Actor, union Union, ids []string) (stays person, named bool, err error) {
+	names := map[string]bool{}
+	for _, id := range ids {
+		somebody, err := step.person(ctx, id)
+		if err != nil {
+			return stays, false, err
+		}
+		if somebody.Name != "" {
+			names[strings.ToLower(somebody.Name)] = true
+		}
+		switch {
+		case union.Stays != "":
+			if sameID(id, union.Stays) {
+				stays = somebody
+			}
+		case stays.ID == "", stays.Name == "" && somebody.Name != "", (stays.Name == "") == (somebody.Name == "") && somebody.Faces > stays.Faces:
+			stays = somebody
+		}
+	}
+	if actor.ProgramID == "" {
+		return stays, len(names) > 1, nil
+	}
+	var different bool
+	if err := step.QueryRow(ctx, `
+		SELECT EXISTS (SELECT FROM carlina.people_pairs WHERE different AND one = ANY($1::uuid[]) AND other = ANY($1::uuid[]))`, ids).Scan(&different); err != nil {
+		return stays, false, err
+	}
+	if different {
+		return stays, false, ErrSaidDifferent
+	}
+	return stays, len(names) > 1, nil
+}
+
+// Unite puts any number of people together.
+func (repository *Repository) Unite(ctx context.Context, actor changelog.Actor, union Union) (undo string, err error) {
+	if union.Name, err = tidy(union.Name); err != nil {
+		return "", err
+	}
+	ids, err := union.people()
+	if err != nil {
+		return "", err
+	}
+	return repository.step(ctx, actor, ofPerson, ids[0], func(ctx context.Context, step *step) error {
+		stays, differ, err := step.known(ctx, actor, union, ids)
+		if err != nil {
+			return err
+		}
+		if differ && union.Stays == "" && union.Name == "" {
+			return ErrNamesDiffer
+		}
+		if union.Name != "" {
+			if err := step.nameIsFree(ctx, union.Name, ids...); err != nil {
+				return err
+			}
+		}
+		gone := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == stays.ID })
+		if err := step.join(ctx, gone, stays.ID, Faces{}); err != nil || union.Name == "" {
+			return err
+		}
+		_, err = step.Exec(ctx, `UPDATE carlina.people SET name = $2 WHERE person_id = $1::uuid`, stays.ID, union.Name)
+		return err
+	})
+}
+
+// Ask leaves it to somebody else whether people are the same one: each of them and the one
+// who would stay. reason is what they read with the question.
+func (repository *Repository) Ask(ctx context.Context, actor changelog.Actor, union Union, reason string) (undo string, err error) {
+	reason = strings.Join(strings.Fields(reason), " ")
+	if reason == "" || len([]rune(reason)) > maximumReason || strings.ContainsFunc(reason, unicode.IsControl) {
+		return "", photolist.InputError(fmt.Sprintf("a question needs a reason of up to %d letters", maximumReason))
+	}
+	ids, err := union.people()
+	if err != nil {
+		return "", err
+	}
+	return repository.step(ctx, actor, ofPerson, ids[0], func(ctx context.Context, step *step) error {
+		stays, _, err := step.known(ctx, actor, union, ids)
+		if err != nil {
+			return err
+		}
+		step.about = stays.ID
+		if err := step.touch(ctx, ids, nil); err != nil {
+			return err
+		}
+		if slices.ContainsFunc(step.before.People, func(person person) bool { return person.Hidden }) {
+			return photolist.InputError("nobody gets a question about somebody who is hidden")
+		}
+		step.changed = ids // An answer that comes later must not go with the question.
+		// Without exemplars, nobody knows how alike they are.
+		_, err = step.Exec(ctx, `
+			WITH exemplar AS MATERIALIZED (SELECT person_id, embedding FROM carlina.exemplars WHERE person_id = ANY($1::uuid[]))
+			INSERT INTO carlina.people_pairs (one, other, likeness, reason)
+			SELECT least(one.person_id, other.person_id), greatest(one.person_id, other.person_id), COALESCE(alike.likeness, 0), $3
+			FROM (SELECT $2::uuid AS person_id) AS one JOIN (SELECT unnest($1::uuid[]) AS person_id) AS other ON other.person_id <> one.person_id
+			CROSS JOIN LATERAL `+alikeSQL+` AS alike
+			ON CONFLICT (one, other) DO UPDATE SET reason = excluded.reason`, ids, stays.ID, reason)
+		return err
 	})
 }
 
@@ -164,11 +307,14 @@ func (repository *Repository) Answer(ctx context.Context, actor changelog.Actor,
 			_, err := step.Exec(ctx, `UPDATE carlina.people_pairs SET different = TRUE WHERE pair_id = $1::uuid`, question)
 			return err
 		}
+		if one, other := people[0].Name, people[1].Name; one != "" && other != "" && !strings.EqualFold(one, other) {
+			return ErrNamesDiffer
+		}
 		goes, stays := people[0], people[1]
 		if goes.Name != "" && stays.Name == "" || (goes.Name == "") == (stays.Name == "") && goes.Faces > stays.Faces {
 			goes, stays = stays, goes
 		}
-		return step.join(ctx, goes.ID, stays.ID, Faces{})
+		return step.join(ctx, []string{goes.ID}, stays.ID, Faces{})
 	})
 }
 
@@ -220,59 +366,64 @@ func (step *step) leave(ctx context.Context, id string, faces []string) error {
 	return err
 }
 
-// pairsFollow gives the questions about $1, and the answers, to $2.
+// pairsFollow gives the questions about the people $1, and the answers, to $2.
 var pairsFollow = []string{
-	`DELETE FROM carlina.people_pairs WHERE one IN ($1::uuid, $2::uuid) AND other IN ($1::uuid, $2::uuid)`,
-	`INSERT INTO carlina.people_pairs AS pair (one, other, likeness, different)
-	SELECT least(third.id, $2::uuid), greatest(third.id, $2::uuid), given.likeness, given.different
-	FROM carlina.people_pairs AS given CROSS JOIN LATERAL (SELECT CASE WHEN given.one = $1::uuid THEN given.other ELSE given.one END AS id) AS third
-	WHERE $1::uuid IN (given.one, given.other)
+	`DELETE FROM carlina.people_pairs WHERE one = ANY($1::uuid[] || $2::uuid) AND other = ANY($1::uuid[] || $2::uuid)`,
+	`INSERT INTO carlina.people_pairs AS pair (one, other, likeness, different, reason)
+	SELECT least(third.id, $2::uuid), greatest(third.id, $2::uuid), max(given.likeness), bool_or(given.different), max(given.reason)
+	FROM carlina.people_pairs AS given CROSS JOIN LATERAL (SELECT CASE WHEN given.one = ANY($1::uuid[]) THEN given.other ELSE given.one END AS id) AS third
+	WHERE given.one = ANY($1::uuid[]) OR given.other = ANY($1::uuid[])
+	GROUP BY third.id
 	ON CONFLICT (one, other) DO UPDATE
-	SET likeness = greatest(pair.likeness, excluded.likeness), different = pair.different OR excluded.different`,
+	SET likeness = greatest(pair.likeness, excluded.likeness), different = pair.different OR excluded.different,
+		reason = CASE pair.reason WHEN '' THEN excluded.reason ELSE pair.reason END`,
 }
 
-// join puts two people together. What somebody has said about either of them holds
-// for the one who stays.
-func (step *step) join(ctx context.Context, goes, stays string, faces Faces) error {
+// join makes people part of another one. What somebody has said about any of them holds for
+// the one who stays.
+func (step *step) join(ctx context.Context, gone []string, stays string, faces Faces) error {
 	step.about = stays
 	faces, err := step.seen(ctx, faces)
 	if err != nil {
 		return err
 	}
-	// The faces that move, and those that somebody has taken from the one who goes and
-	// the gallery has given to the one who stays.
+	// The faces that move, and those that somebody has taken from one who goes and the
+	// gallery has given to the one who stays.
 	rows, _ := step.Query(ctx, `
-		SELECT face_id::text FROM carlina.person_faces AS face WHERE person_id = $1::uuid
+		SELECT face_id::text FROM carlina.person_faces AS face WHERE person_id = ANY($1::uuid[])
 		UNION
 		SELECT face_id::text FROM carlina.person_faces AS face JOIN carlina.faces_taken_away AS taken USING (face_id)
-		WHERE face.person_id = $2::uuid AND NOT face.confirmed AND taken.person_id = $1::uuid`, goes, stays)
+		WHERE face.person_id = $2::uuid AND NOT face.confirmed AND taken.person_id = ANY($1::uuid[])`, gone, stays)
 	moving, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return err
 	}
-	if err := step.touch(ctx, []string{goes, stays}, slices.Concat(moving, faces.Are, faces.AreNot)); err != nil {
+	if err := step.touch(ctx, append(slices.Clone(gone), stays), slices.Concat(moving, faces.Are, faces.AreNot)); err != nil {
 		return err
 	}
-	step.changed = []string{goes, stays}
-	if err := step.sortOut(ctx, goes, faces); err != nil {
-		return err
+	step.changed = append(slices.Clone(gone), stays)
+	for _, goes := range gone {
+		if err := step.sortOut(ctx, goes, faces); err != nil {
+			return err
+		}
 	}
 	if _, err := step.Exec(ctx, `
 		DELETE FROM carlina.faces_taken_away WHERE person_id = $1::uuid AND face_id = ANY($2::uuid[])`, stays, faces.Are); err != nil {
 		return err
 	}
 	for _, change := range slices.Concat([]string{
-		`UPDATE carlina.people AS person SET name = gone.name FROM carlina.people AS gone
-		WHERE person.person_id = $2::uuid AND gone.person_id = $1::uuid AND person.name = ''`,
-		`UPDATE carlina.person_faces SET person_id = $2::uuid WHERE person_id = $1::uuid`,
-		`UPDATE carlina.people_joined SET person_id = $2::uuid WHERE person_id = $1::uuid`,
-		`INSERT INTO carlina.people_joined (gone_id, person_id) VALUES ($1::uuid, $2::uuid)`,
+		`UPDATE carlina.people AS person SET name = given.name
+		FROM (SELECT name FROM carlina.people WHERE person_id = ANY($1::uuid[]) AND name <> '' ORDER BY person_id LIMIT 1) AS given
+		WHERE person.person_id = $2::uuid AND person.name = ''`,
+		`UPDATE carlina.person_faces SET person_id = $2::uuid WHERE person_id = ANY($1::uuid[])`,
+		`UPDATE carlina.people_joined SET person_id = $2::uuid WHERE person_id = ANY($1::uuid[])`,
+		`INSERT INTO carlina.people_joined (gone_id, person_id) SELECT unnest($1::uuid[]), $2::uuid`,
 		`INSERT INTO carlina.faces_taken_away (face_id, person_id)
 		SELECT taken.face_id, $2::uuid FROM carlina.faces_taken_away AS taken JOIN carlina.person_faces AS face USING (face_id)
-		WHERE taken.person_id = $1::uuid AND NOT (face.person_id = $2::uuid AND face.confirmed)
+		WHERE taken.person_id = ANY($1::uuid[]) AND NOT (face.person_id = $2::uuid AND face.confirmed)
 		ON CONFLICT DO NOTHING`,
 	}, pairsFollow) {
-		if _, err := step.Exec(ctx, change, goes, stays); err != nil {
+		if _, err := step.Exec(ctx, change, gone, stays); err != nil {
 			return err
 		}
 	}

@@ -16,6 +16,7 @@
 
 <section aria-labelledby="doubt">
   <h2 id="doubt">{t.people.same}</h2>
+  {#if doubt.reason}<p>{t.people.asked(doubt.reason)}</p>{/if}
   <div class="sides">{@render side(doubt.one)}{@render side(doubt.other)}</div>
   <div class="actions">
     <button class="primary-action" type="button" disabled={busy} onclick={() => onanswer(true)}>{t.people.yes}</button>
@@ -33,6 +34,11 @@
     gap: 16px;
     border-radius: 12px;
     background: var(--panel);
+  }
+
+  p {
+    color: var(--quiet);
+    overflow-wrap: anywhere;
   }
 
   .sides {

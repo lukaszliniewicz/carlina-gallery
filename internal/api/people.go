@@ -19,12 +19,15 @@ type People interface {
 	Everybody(ctx context.Context, userID string) (people.Everybody, error)
 	Others(ctx context.Context, userID, which, after string) (people.PageOfGroups, error)
 	Person(ctx context.Context, userID, id string) (people.Group, error)
+	Alike(ctx context.Context, userID, id string) (people.Alikes, error)
 	Unsure(ctx context.Context, userID, id string, limit int) ([]photolist.Face, error)
 	Picture(ctx context.Context, userID, faceID string) (previews.File, error)
 
 	Change(ctx context.Context, actor changelog.Actor, id string, change people.Change) (undo string, err error)
 	Check(ctx context.Context, actor changelog.Actor, id string, faces people.Faces, notIn []string) (undo string, err error)
 	Join(ctx context.Context, actor changelog.Actor, id, other string, faces people.Faces) (undo string, err error)
+	Unite(ctx context.Context, actor changelog.Actor, union people.Union) (undo string, err error)
+	Ask(ctx context.Context, actor changelog.Actor, union people.Union, reason string) (undo string, err error)
 	Answer(ctx context.Context, actor changelog.Actor, question string, same bool) (undo string, err error)
 	Mark(ctx context.Context, actor changelog.Actor, photoID string, input people.MarkInput) (photolist.PhotoFace, string, error)
 	DeleteMark(ctx context.Context, actor changelog.Actor, faceID string) (undo string, err error)
@@ -57,6 +60,9 @@ func registerPeopleRoutes(mux *routes, dependencies Dependencies) {
 		}))
 	mux.HandleFunc("GET "+path+"/{personID}", showList(dependencies, nil, func(request *http.Request, userID string, _ url.Values) (any, error) {
 		return dependencies.People.Person(request.Context(), userID, request.PathValue("personID"))
+	}))
+	mux.HandleFunc("GET "+path+"/{personID}/alike", showList(dependencies, nil, func(request *http.Request, userID string, _ url.Values) (any, error) {
+		return dependencies.People.Alike(request.Context(), userID, request.PathValue("personID"))
 	}))
 	mux.HandleFunc("GET "+path+"/{personID}/faces", showList(dependencies, []string{"unsure", "limit"},
 		func(request *http.Request, userID string, values url.Values) (any, error) {
@@ -162,6 +168,15 @@ func registerPeopleRoutes(mux *routes, dependencies Dependencies) {
 			writeListError(writer, request, dependencies, photolist.ErrNotFound)
 		}
 	})
+	mux.HandleFunc("POST "+path+"/join", changePeople(dependencies, func(request *http.Request, actor changelog.Actor, union people.Union) (string, error) {
+		return dependencies.People.Unite(request.Context(), actor, union)
+	}))
+	mux.HandleFunc("POST "+path+"/doubts", changePeople(dependencies, func(request *http.Request, actor changelog.Actor, body struct {
+		people.Union
+		Reason string `json:"reason"`
+	}) (string, error) {
+		return dependencies.People.Ask(request.Context(), actor, body.Union, body.Reason)
+	}))
 	mux.HandleFunc("POST "+path+"/doubts/{doubtID}", changePeople(dependencies, func(request *http.Request, actor changelog.Actor, body struct {
 		Same *bool `json:"same"`
 	}) (string, error) {

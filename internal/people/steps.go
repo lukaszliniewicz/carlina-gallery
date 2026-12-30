@@ -105,6 +105,7 @@ type pair struct {
 	Other     string  `json:"other"`
 	Likeness  float32 `json:"likeness"`
 	Different bool    `json:"different"`
+	Reason    string  `json:"reason,omitempty"`
 }
 
 // joined is the ID of somebody who is part of another person now.
@@ -282,7 +283,7 @@ func (step *step) said(ctx context.Context) (known said, err error) {
 		return known, err
 	}
 	rows, _ = step.Query(ctx, `
-		SELECT pair_id::text, one::text, other::text, likeness, different FROM carlina.people_pairs WHERE one = ANY($1::uuid[]) OR other = ANY($1::uuid[])`,
+		SELECT pair_id::text, one::text, other::text, likeness, different, reason FROM carlina.people_pairs WHERE one = ANY($1::uuid[]) OR other = ANY($1::uuid[])`,
 		step.people())
 	if known.Pairs, err = pgx.CollectRows(rows, pgx.RowToStructByPos[pair]); err != nil {
 		return known, err
@@ -540,9 +541,9 @@ func (step *step) undo(ctx context.Context) error {
 			JOIN carlina.faces AS face ON face.face_id = was.face JOIN carlina.people AS person ON person.person_id = was.person
 			ON CONFLICT DO NOTHING`, []any{step.before.Said.TakenAway}},
 		{`DELETE FROM carlina.people_pairs WHERE pair_id IN (SELECT id FROM jsonb_to_recordset($1::jsonb) AS added (id uuid))`, []any{step.before.Added.Pairs}},
-		{`INSERT INTO carlina.people_pairs (pair_id, one, other, likeness, different)
-			SELECT was.id, was.one, was.other, was.likeness, was.different
-			FROM jsonb_to_recordset($1::jsonb) AS was (id uuid, one uuid, other uuid, likeness real, different boolean)
+		{`INSERT INTO carlina.people_pairs (pair_id, one, other, likeness, different, reason)
+			SELECT was.id, was.one, was.other, was.likeness, was.different, COALESCE(was.reason, '')
+			FROM jsonb_to_recordset($1::jsonb) AS was (id uuid, one uuid, other uuid, likeness real, different boolean, reason text)
 			JOIN carlina.people AS one ON one.person_id = was.one JOIN carlina.people AS other ON other.person_id = was.other
 			ON CONFLICT (one, other) DO NOTHING`, []any{step.before.Said.Pairs}},
 		{`DELETE FROM carlina.people_joined WHERE gone_id IN (SELECT gone FROM jsonb_to_recordset($1::jsonb) AS added (gone uuid))`, []any{step.before.Added.Joined}},
@@ -604,7 +605,7 @@ func without[T comparable](list, other []T) []T {
 // failed adds what was going on to an error, but not to one that is an answer.
 func failed(what string, err error) error {
 	var wrong photolist.InputError
-	for _, answer := range []error{photolist.ErrNotFound, ErrNotAllowed, ErrNameTaken, ErrChangedSince, ErrFacesOff, ErrSomebodyThere, ErrFoundByGallery, access.ErrSignedOut, changelog.ErrEnded} {
+	for _, answer := range []error{photolist.ErrNotFound, ErrNotAllowed, ErrNameTaken, ErrNamesDiffer, ErrSaidDifferent, ErrChangedSince, ErrFacesOff, ErrSomebodyThere, ErrFoundByGallery, access.ErrSignedOut, changelog.ErrEnded} {
 		if errors.Is(err, answer) {
 			return err
 		}

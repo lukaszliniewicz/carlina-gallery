@@ -125,6 +125,10 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			person, err := people.New(pool).Person(ctx, user, anna)
 			return len(person.Sample), err
 		}, 12},
+		{"who may be the same person", 13000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+			alike, err := people.New(pool).Alike(ctx, user, anna)
+			return len(alike.People), err
+		}, 24},
 		{"faces that nobody has confirmed", 2900, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			faces, err := people.New(pool).Unsure(ctx, user, anna, 48)
 			return len(faces), err

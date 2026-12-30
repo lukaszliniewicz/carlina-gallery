@@ -49,6 +49,23 @@ func (stub *stubPeople) Person(_ context.Context, _, id string) (people.Group, e
 	return aGroup(id, "Anna"), stub.err
 }
 
+func (stub *stubPeople) Alike(_ context.Context, _, id string) (people.Alikes, error) {
+	stub.last = "alike " + id
+	return people.Alikes{Ask: 0.4, People: []people.Alike{
+		{Group: aGroup("2", ""), Setting: people.Setting{First: "2003-01-02", Last: "2004-05-06", Places: []string{"Gdańsk"}}, Likeness: 0.3456},
+	}}, stub.err
+}
+
+func (stub *stubPeople) Unite(_ context.Context, _ changelog.Actor, union people.Union) (string, error) {
+	stub.last = fmt.Sprintf("unite %v %q %q", union.People, union.Stays, union.Name)
+	return "step", stub.err
+}
+
+func (stub *stubPeople) Ask(_ context.Context, _ changelog.Actor, union people.Union, reason string) (string, error) {
+	stub.last = fmt.Sprintf("ask %v %q", union.People, reason)
+	return "step", stub.err
+}
+
 func (stub *stubPeople) Unsure(_ context.Context, _, id string, limit int) ([]photolist.Face, error) {
 	stub.last = fmt.Sprintf("unsure %s, %d", id, limit)
 	return []photolist.Face{{ID: "u", Photo: "p"}}, stub.err
@@ -117,6 +134,7 @@ func TestTheAddressesOfPeople(t *testing.T) {
 		{"GET", "", "", "everybody", 200, `"unsearched":7}`},
 		{"GET", "/others?which=small&after=x", "", `others small after "x"`, 200, `{"groups":[],"next":"more"}`},
 		{"GET", "/1", "", "person 1", 200, `{"id":"1","library":"","name":"Anna"`},
+		{"GET", "/1/alike", "", "alike 1", 200, `{"ask":0.4,"people":[{"id":"2","library":"","name":"","photos":3`},
 		{"GET", "/1/faces?unsure=true&limit=20", "", "unsure 1, 20", 200, `{"faces":[{"id":"u","photo":"p"}]}`},
 		{"GET", "/1/faces?unsure=true", "", "unsure 1, 48", 200, `{"faces":[`},
 		{"GET", "/1/faces", "", "", 400, "unsure=true"},
@@ -126,6 +144,8 @@ func TestTheAddressesOfPeople(t *testing.T) {
 		{"PATCH", "/1", `{"hidden":true,"cover":"p"}`, "change 1 - p true [] []", 200, undo},
 		{"PATCH", "/1", `{"age":3}`, "", 400, "invalid_json"},
 		{"POST", "/1/join", `{"person":"2","are":["a"]}`, "join 1 2 [a] []", 200, undo},
+		{"POST", "/join", `{"people":["1","2"],"stays":"2","name":"Anna"}`, `unite [1 2] "2" "Anna"`, 200, undo},
+		{"POST", "/doubts", `{"people":["1","2"],"reason":"the same album"}`, `ask [1 2] "the same album"`, 200, undo},
 		{"POST", "/1/faces", `{"are_not":["b"],"not_in":["p"]}`, "check 1 [] [b] [p]", 200, undo},
 		{"POST", "/1/split", `{}`, "", 404, "not_found"},
 		{"POST", "/doubts/d", `{"same":false}`, "answer d false", 200, undo},
@@ -151,6 +171,8 @@ func TestTheAddressesOfPeople(t *testing.T) {
 		people.ErrNotAllowed:          `403 "code":"not_allowed"`,
 		people.ErrNameTaken:           `409 "code":"name_taken"`,
 		people.ErrChangedSince:        `409 "code":"changed_since"`,
+		people.ErrNamesDiffer:         `409 "code":"names_differ"`,
+		people.ErrSaidDifferent:       `409 "code":"said_different"`,
 		people.ErrFacesOff:            `409 "code":"faces_off"`,
 		people.ErrSomebodyThere:       `409 "code":"somebody_there"`,
 		people.ErrFoundByGallery:      `409 "code":"found_by_gallery"`,

@@ -8,6 +8,7 @@
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
+  import Alikes from './Alikes.svelte';
   import { personOf, type Group } from './api';
   import { keepUp } from './doing';
   import FacePicture from './FacePicture.svelte';
@@ -18,6 +19,8 @@
   let person = $state.raw<Group>();
   let failed = $state<'gone' | 'problem'>();
   let editing = $state(false);
+  /** Somebody looks for others who are the same person. */
+  let looking = $state(false);
 
   $effect(() => keepUp((signal) => personOf(id, signal), (found) => {
     person = found;
@@ -41,6 +44,7 @@
       <p>{t.photos.count(person.photos)}{#if person.hidden}<br />{t.people.isHidden}{/if}</p>
       {#if may && !person.name}<button class="secondary-action" type="button" onclick={() => (editing = true)}>{t.people.who}</button>
       {:else if may && person.unsure}<a class="secondary-action" href="/people/{id}/faces">{t.people.check(person.unsure)}</a>{/if}
+      {#if may}<button class="quiet-action" type="button" onclick={() => (looking = true)}>{person.name ? t.people.findMore(person.name) : t.people.findMoreOf}</button>{/if}
     </div>
   {/if}
 {/snippet}
@@ -51,6 +55,12 @@
     none={t.people.noPhotos} noneHelp={t.people.noPhotosHelp}
   />
   {#if editing}<PersonForm {person} onjoin={(other) => void goto(`/people/${other.id}`, { replaceState: true })} onclose={() => (editing = false)} />{/if}
+  {#if looking}
+    <Alikes {person} onclose={(stays) => {
+      looking = false;
+      if (stays && stays.id !== id) void goto(`/people/${stays.id}`, { replaceState: true });
+    }} />
+  {/if}
 {:else}
   <Bar title={t.pages.people} before={back} />
   {#if failed === 'gone'}<main><h2>{t.people.gone}</h2><p>{t.people.goneHelp}</p></main>
