@@ -63,6 +63,19 @@ it('never sends a saved secret to another address by accident', async () => {
   expect(server.calls(`PUT ${at}`)[1].body).toEqual({ address: other, secret: 'the secret of the first' });
 });
 
+it('leaves it to the server how long a secret may be', async () => {
+  const { server, user, secret } = await show({ address }, status(400, { error: { code: 'invalid_secret', message: '' } }));
+  for (const wanted of ['🗝'.repeat(8), '🗝'.repeat(256)]) {
+    await user.clear(secret);
+    await user.click(secret);
+    await user.paste(wanted);
+    expect(secret.validity.valid).toBe(true);
+    await user.click(save());
+    expect((await screen.findByRole('alert')).textContent).toContain('16 to 256 characters');
+    expect(server.calls(`PUT ${at}`).at(-1)!.body).toEqual({ address, secret: wanted });
+  }
+});
+
 it('says what is wrong with an address that it has saved', async () => {
   const { user } = await show({ address }, { address, problem: 'certificate' });
   await user.click(save());

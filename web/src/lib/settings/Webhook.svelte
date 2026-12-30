@@ -66,7 +66,8 @@
       </div>
       <div class="field">
         <label for="hook-secret">{t.webhook.secret}</label>
-        <input id="hook-secret" type="text" bind:value={() => offered, enter} required={needsSecret} minlength="16" maxlength="256" autocomplete="off" spellcheck="false" aria-describedby="hook-secret-help" />
+        <!-- The server says how long it may be. The browser would count some characters twice. -->
+        <input id="hook-secret" type="text" bind:value={() => offered, enter} required={needsSecret} autocomplete="off" spellcheck="false" aria-describedby="hook-secret-help" />
         <small id="hook-secret-help">{t.webhook.secretHelp} {needsSecret ? '' : t.webhook.keeps}</small>
         <button class="text-action" type="button" onclick={make}>{t.webhook.make}</button>
       </div>
