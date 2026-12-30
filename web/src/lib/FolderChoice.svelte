@@ -170,8 +170,18 @@
     (await previewSourceSelection(source.id, { definition: definitionOf(draft), samples: [path] }, csrfToken, fetch, { purpose })).caller_decisions[0];
 
   const stop = () => run(async () => {
-    show(await cancelSourceSelectionActivation(source.id, saved!.activation!.id, csrfToken));
-    outcome = t.folderChoice.stopped;
+    const { id: activation } = saved!.activation!;
+    try {
+      show(await cancelSourceSelectionActivation(source.id, activation, csrfToken));
+      outcome = t.folderChoice.stopped;
+    } catch (error) {
+      if (!(error instanceof APIError && error.status === 409)) throw error;
+      // Mostly, it has just come to its end.
+      await load();
+      const state = saved?.activation?.state;
+      if (state === 'completed') done();
+      else if (saved && state !== 'failed') problem = t.folderChoice.changedElsewhere;
+    }
   });
 </script>
 
