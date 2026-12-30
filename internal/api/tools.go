@@ -394,7 +394,8 @@ func previewsOf(visit *visit, ids []string, large bool) ([]catalog.PreviewedPhot
 	}
 }
 
-// cutOut returns a part of a JPEG.
+// cutOut returns a part of a JPEG. It needs no process of its own like the files of people,
+// because the gallery has made this picture itself, with at most 2560 pixels.
 func cutOut(picture []byte, area area) ([]byte, error) {
 	whole, err := jpeg.Decode(bytes.NewReader(picture))
 	if err != nil {

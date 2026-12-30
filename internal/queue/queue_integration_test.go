@@ -3,6 +3,7 @@
 package queue_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,9 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/descriptions"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
@@ -394,6 +397,80 @@ func TestNobodyWorksForSomebodyElse(t *testing.T) {
 		t.Errorf("a claim is kept without a session: %v", err)
 	}
 	f.same("descriptions", f.caption(photos[0])+f.caption(photos[1])+f.caption(photos[2]), "")
+}
+
+// Somebody who may not describe a photo any more cannot keep it from the others.
+func TestAPhotoIsNotKeptWithoutAccess(t *testing.T) {
+	f := open(t)
+	photos := f.photos(2)
+	helper := queue.Worker{Actor: queue.Actor(f.SignIn(t, f.AddMember(t, "helper", "contributor"))), Model: "model"}
+	id, err := f.queue.Add(t.Context(), helper.Actor, order(), 2)
+	f.must(err)
+	batch := f.next(helper, id, 2)
+	mine := f.add(order())
+	f.same("photos that somebody else has", len(f.next(f.worker("model"), mine, 2).Photos), 0)
+
+	f.SetTrashed(t, photos[0], true)
+	kept, err := f.queue.Keep(t.Context(), helper, batch.Claim, 60)
+	f.must(err)
+	f.same("photos kept, with one in the trash", kept, 1)
+	testsupport.Exec(t, f.pool, `UPDATE carlina.library_memberships SET role = 'viewer' WHERE user_id = $1::uuid`, helper.UserID)
+	kept, err = f.queue.Keep(t.Context(), helper, batch.Claim, 60)
+	f.must(err)
+	f.same("photos that a viewer keeps", kept, 0)
+	f.same("an answer from a viewer", f.handIn(helper, batch.Claim, says(1, "Seen"), says(2, "Seen")), "[taken_over taken_over]")
+	f.same("photos for the others", len(f.next(f.worker("model"), mine, 2).Photos), 1)
+}
+
+// The time of a claim is over, and another entry has the photo by now. The answer that is
+// there counts, because the other one may never come.
+func TestALateAnswerIsNotLostToAnotherEntry(t *testing.T) {
+	f := open(t)
+	photo := f.photos(1)[0]
+	first, second := f.add(order()), f.add(order())
+	slow, quick := f.worker("slow"), f.worker("quick")
+	late := f.next(slow, first, 1)
+	f.wait(11)
+	batch := f.next(quick, second, 1)
+	f.same("photos of the other entry", len(batch.Photos), 1)
+	f.same("the late answer", f.handIn(slow, late.Claim, says(1, "A garden")), "[stored]")
+	f.same("the answer after it", f.handIn(quick, batch.Claim, says(1, "A house")), "[already_stored]")
+	f.same("the caption", f.caption(photo), "slow: A garden")
+}
+
+// A result can wait for the photo while another one is stored that began later.
+func TestTheResultBeforeComesBack(t *testing.T) {
+	f := open(t)
+	photo := f.photos(1)[0]
+	version := f.query(`SELECT current_revision_id::text FROM carlina.assets WHERE asset_id = $1::uuid`, photo)
+	store := func(transaction pgx.Tx, model string) string {
+		t.Helper()
+		entry := f.add(order())
+		f.must(descriptions.Store(t.Context(), transaction, []descriptions.Result{
+			{PhotoID: photo, Version: version, Detail: descriptions.Caption, Entry: &entry, Text: "Seen", Model: model}}))
+		return entry
+	}
+	begun := func() pgx.Tx {
+		t.Helper()
+		transaction, err := f.pool.Begin(t.Context())
+		f.must(err)
+		t.Cleanup(func() { _ = transaction.Rollback(context.Background()) })
+		_, err = transaction.Exec(t.Context(), `SELECT now()`)
+		f.must(err)
+		return transaction
+	}
+	waits := begun()
+	other := begun()
+	store(other, "began later")
+	f.must(other.Commit(t.Context()))
+	store(waits, "stored later")
+	f.must(waits.Commit(t.Context()))
+	last := begun()
+	entry := store(last, "last")
+	f.must(last.Commit(t.Context()))
+	f.same("the caption", f.caption(photo), "last: Seen")
+	f.must(f.queue.Remove(t.Context(), f.owner, entry, true))
+	f.same("the caption before it", f.caption(photo), "stored later: Seen")
 }
 
 // rules say which folders of the server AI may describe.

@@ -32,7 +32,8 @@ func (search *search) proposals() string {
 const maximumProposed = 200
 
 // Proposed returns the names that models have proposed as tags, the most frequent
-// first, with three photos for each.
+// first, with three photos for each. A photo counts once, also if a result has the name
+// in two spellings.
 func (repository *Repository) Proposed(ctx context.Context, userID string) ([]Proposed, error) {
 	names := []Proposed{}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
@@ -41,7 +42,7 @@ func (repository *Repository) Proposed(ctx context.Context, userID string) ([]Pr
 			return err
 		}
 		rows, _ := search.query(ctx, `
-			SELECT mode() WITHIN GROUP (ORDER BY proposed.name), count(*), (array_agg(photo.asset_id::text ORDER BY photo.asset_id))[1:3]`+
+			SELECT mode() WITHIN GROUP (ORDER BY proposed.name), count(DISTINCT photo.asset_id), (array_agg(DISTINCT photo.asset_id::text))[1:3]`+
 			search.proposals()+` GROUP BY lower(normalize(proposed.name, NFC)) ORDER BY 2 DESC, 1 LIMIT `+fmt.Sprint(maximumProposed))
 		var samples []string
 		names, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (name Proposed, err error) {
@@ -85,7 +86,7 @@ func (repository *Repository) ProposedIn(ctx context.Context, userID, name strin
 		if err != nil {
 			return err
 		}
-		sql := `SELECT photo.asset_id::text` + search.proposals()
+		sql := `SELECT DISTINCT photo.asset_id::text` + search.proposals()
 		rows, _ := search.query(ctx, sql+` AND lower(normalize(proposed.name, NFC)) = lower(normalize(`+search.argument(name)+`, NFC)) ORDER BY 1`)
 		if ids, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 			return fmt.Errorf("find photos with a proposed tag: %w", err)

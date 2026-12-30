@@ -158,6 +158,9 @@ func (repository *Repository) DisconnectProgram(ctx context.Context, session Ses
 		return ErrInvalidInput
 	}
 	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		if _, err := loadUserForSession(ctx, transaction, session.ID, session.User.ID, repository.now().UTC()); err != nil {
+			return err
+		}
 		// One that has ended already goes from the list.
 		result, err := transaction.Exec(ctx, `
 			UPDATE carlina.sessions

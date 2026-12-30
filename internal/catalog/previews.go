@@ -26,9 +26,10 @@ type PreviewedPhoto struct {
 
 // RequestPreviews asks for the missing previews of photos that somebody looks
 // at, and returns what is there already. Photos that this user may not see are
-// missing in the answer.
+// missing in the answer. If something has to be made and the session has ended in the
+// meantime, it returns access.ErrSignedOut.
 func (catalog *BrowserCatalog) RequestPreviews(
-	ctx context.Context, userID string, assetIDs []string, large bool, priority int16,
+	ctx context.Context, userID, sessionID string, assetIDs []string, large bool, priority int16,
 ) ([]PreviewedPhoto, error) {
 	var photos []PreviewedPhoto
 	err := pgx.BeginFunc(ctx, catalog.pool, func(transaction pgx.Tx) error {
@@ -74,6 +75,9 @@ func (catalog *BrowserCatalog) RequestPreviews(
 		}
 		if len(incomplete) == 0 {
 			return nil
+		}
+		if err := access.RequireSession(ctx, transaction, userID, sessionID); err != nil {
+			return err
 		}
 		_, err = previews.Request(ctx, transaction, incomplete, large, priority)
 		return err

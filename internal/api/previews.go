@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/computer"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
@@ -76,7 +77,11 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 		if wanted.Next {
 			priority = previews.PriorityNext
 		}
-		photos, err := dependencies.Gallery.RequestPreviews(request.Context(), session.User.ID, wanted.AssetIDs, wanted.Large, priority)
+		photos, err := dependencies.Gallery.RequestPreviews(request.Context(), session.User.ID, session.ID, wanted.AssetIDs, wanted.Large, priority)
+		if errors.Is(err, access.ErrSignedOut) {
+			writeError(writer, request, http.StatusUnauthorized, "authentication_required", "authentication is required")
+			return
+		}
 		if err != nil {
 			dependencies.Logger.Error("request previews", "request_id", requestID(request), "error", err)
 			writeError(writer, request, http.StatusInternalServerError, "preview_request_failed", "the previews could not be requested")
@@ -208,8 +213,12 @@ func sendPreview(writer http.ResponseWriter, request *http.Request, dependencies
 	}
 	defer delivery.Reader.Close() //nolint:errcheck
 	headers := writer.Header()
-	headers.Set("Cache-Control", previewCacheControl)
-	headers.Set("Vary", "Cookie, Accept")
+	// A program has no cookie by which a cache could tell one key from another, and
+	// signing out does not empty its cache. For it, no-store stays.
+	if programKey(request) == "" {
+		headers.Set("Cache-Control", previewCacheControl)
+		headers.Set("Vary", "Cookie, Accept")
+	}
 	headers.Set("Cross-Origin-Resource-Policy", "same-origin")
 	headers.Set("ETag", `"sha256-`+delivery.SHA256+`"`)
 	if request.Header.Get("If-None-Match") == headers.Get("ETag") {

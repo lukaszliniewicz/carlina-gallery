@@ -184,6 +184,8 @@ func readVocabulary(ctx context.Context, transaction pgx.Tx, library string) (vo
 	}); err != nil {
 		return vocabulary{}, fmt.Errorf("read the tags for a model: %w", err)
 	}
+	// These come last, because the model reads them in the list. There a name means this
+	// tag, whatever somebody has decided about the same name before there was one.
 	for _, tag := range slices.Backward(tags) {
 		name := tag.label
 		words.tags[called(name)] = tag.id // of two tags with the same name, the first

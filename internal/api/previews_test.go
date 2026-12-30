@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/computer"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
@@ -54,9 +55,12 @@ func (stub *stubPreviews) OpenPreviewFile(ctx context.Context, file previews.Fil
 	return stub.OpenPreview(ctx, "", file.ID, false)
 }
 
-func (stub *stubPreviews) RequestPreviews(_ context.Context, _ string, assetIDs []string, large bool, priority int16) ([]catalog.PreviewedPhoto, error) {
+func (stub *stubPreviews) RequestPreviews(_ context.Context, _, _ string, assetIDs []string, large bool, priority int16) ([]catalog.PreviewedPhoto, error) {
 	stub.calls = append(stub.calls, "request")
 	stub.assetIDs, stub.large, stub.priority = assetIDs, large, priority
+	if stub.err != nil {
+		return nil, stub.err
+	}
 	return []catalog.PreviewedPhoto{
 		{AssetID: assetIDs[0], RevisionID: authTestUUID(30), Previews: previews.Set{Medium: &previews.Preview{ID: authTestUUID(31), Width: 768, Height: 512}}},
 		{AssetID: authTestUUID(32), RevisionID: authTestUUID(33), Previews: previews.Set{Failed: true}},
@@ -249,6 +253,28 @@ func TestPagesAskForMissingPreviews(t *testing.T) {
 	handler.ServeHTTP(httptest.NewRecorder(), authenticatedRequest(http.MethodPost, path, `{"asset_ids":`+ids(1)+`,"large":true,"next":true}`, true))
 	if !stub.large || stub.priority != previews.PriorityNext {
 		t.Fatalf("neighbour: %+v", stub)
+	}
+	stub.err = fmt.Errorf("request gallery previews: %w", access.ErrSignedOut)
+	ended := httptest.NewRecorder()
+	handler.ServeHTTP(ended, authenticatedRequest(http.MethodPost, path, `{"asset_ids":`+ids(1)+`}`, true))
+	if ended.Code != http.StatusUnauthorized {
+		t.Fatalf("a session that ends on the way: status=%d body=%s", ended.Code, ended.Body)
+	}
+}
+
+// Another key, or the same one after it has ended, must not get a picture out of a cache.
+func TestAProgramKeepsNoPreview(t *testing.T) {
+	t.Parallel()
+	stub := &stubPreviews{}
+	handler := New(Dependencies{
+		Identity: programStub(identity.SystemRoleUser, identity.ScopePictures), Gallery: stub, Logger: slog.New(slog.DiscardHandler),
+	})
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/previews/"+authTestUUID(20), nil)
+	request.Header.Set("Authorization", "Bearer "+authTestKey)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Body.String() != "a picture" || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("status=%d headers=%v body=%q", response.Code, response.Header(), response.Body)
 	}
 }
 
