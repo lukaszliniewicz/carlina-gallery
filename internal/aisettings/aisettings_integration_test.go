@@ -162,6 +162,29 @@ func TestAModelIsConnectedFromItsAddressAndNameAndUsedAtOnce(t *testing.T) {
 	}
 }
 
+// Whoever compares what they have asked with what is connected now has to find the same.
+func TestEverybodyGetsTheSameProviders(t *testing.T) {
+	g := openGallery(t)
+	testsupport.Exec(t, g.pool, `INSERT INTO carlina.settings (topic, value) VALUES ($1, '{"providers": []}')`, topic)
+	const readers = 8
+	found := make(chan *providers.Registry, readers)
+	for range readers {
+		go func() {
+			registry, err := g.server.Registry(g.ctx)
+			if err != nil {
+				t.Error(err)
+			}
+			found <- registry
+		}()
+	}
+	first := <-found
+	for range readers - 1 {
+		if <-found != first {
+			t.Error("two of them have got other providers of the same version")
+		}
+	}
+}
+
 func TestAProviderThatFailsItsTestIsNotSaved(t *testing.T) {
 	g := openGallery(t)
 	server := testsupport.NewEmbeddingServer(t, testsupport.EmbeddingModel{})

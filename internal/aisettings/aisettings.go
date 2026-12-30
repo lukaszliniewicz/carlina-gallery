@@ -222,6 +222,7 @@ type connected struct {
 
 // current returns the providers as they are saved now. It asks the database for
 // the version every time and rebuilds the providers only when it has changed.
+// Whoever asks about the same version gets the same ones, also at the same time.
 func (service *Service) current(ctx context.Context) (*connected, error) {
 	version, err := service.records.Version(ctx, topic)
 	if err != nil {
@@ -242,7 +243,7 @@ func (service *Service) current(ctx context.Context) (*connected, error) {
 	if service.latest == nil || service.latest.version < fresh.version {
 		service.latest = fresh
 	}
-	return fresh, nil
+	return service.latest, nil
 }
 
 func (service *Service) load(ctx context.Context) (*connected, error) {
