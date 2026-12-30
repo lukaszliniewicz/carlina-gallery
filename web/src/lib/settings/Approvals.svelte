@@ -9,7 +9,7 @@
     approvals: Approval[];
     /** This form or another one beside it is being saved, and each answer is about all of them. */
     busy: boolean;
-    /** Says whether it was saved. */
+    /** Says whether it was saved and `approvals` has it by now. */
     onsave: (allowed: { uploaded: boolean; source_ids: string[] }) => Promise<boolean>;
   } = $props();
 

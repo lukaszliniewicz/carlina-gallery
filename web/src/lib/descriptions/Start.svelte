@@ -10,6 +10,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import { APIError } from '../auth';
+  import { keepTrying } from '../keep-trying';
   import type { Which } from '../photos/changes';
   import { session } from '../session.svelte';
   import { locale, t } from '../text';
@@ -44,6 +45,8 @@
 
   let providers = $state.raw<Provider[]>([]);
   let found = $state.raw<{ photos: number; finished: number; of: string }>();
+  /** How often the server has said that the number is another one. Then it is asked for again. */
+  let others = $state(0);
   let busy = $state(false);
   let closed = false;
   let problem = $state('');
@@ -53,7 +56,7 @@
   const allowed = $derived(!provider || (session.current?.memberships ?? []).some(({ library_id }) => provider.allowed[library_id]));
   const left = $derived(found && found.photos - found.finished);
   /** How many photos are left depends on what is to be written about them. */
-  const question = $derived(JSON.stringify([wanted, again, selection]));
+  const question = $derived(JSON.stringify([wanted, again, selection, others]));
   const current = $derived(found?.of === question);
   const trying = $derived(trial && (left ?? 0) > trialSize);
 
@@ -74,13 +77,16 @@
     if (!wanted.length) return;
     const of = question;
     const asked: Order = { ...untrack(order), details: wanted, again, selection };
-    const under = new AbortController();
+    let stop = () => {};
     const soon = setTimeout(() => {
-      estimate(asked, under.signal).then((answer) => (found = { ...answer, of }), () => { if (!under.signal.aborted) problem = t.descriptions.problem; });
+      stop = keepTrying((signal) => estimate(asked, signal), (answer) => {
+        found = { ...answer, of };
+        if (problem === t.common.tryingAgain) problem = '';
+      }, (why) => (problem = why === 'gone' ? t.descriptions.problem : t.common.tryingAgain));
     }, 150);
     return () => {
       clearTimeout(soon);
-      under.abort();
+      stop();
     };
   });
 
@@ -89,7 +95,6 @@
     if (busy || !found || !current) return;
     busy = true;
     problem = '';
-    const of = question;
     try {
       const entry = await start(order(), found.photos);
       // Somebody can have closed this meanwhile, and be busy with other photos.
@@ -98,7 +103,7 @@
     } catch (error) {
       const other = error instanceof APIError && error.code === 'other_number';
       problem = other ? t.descriptions.otherNumber : t.descriptions.problem;
-      if (other) found = await estimate(order()).then((answer) => ({ ...answer, of }), () => found);
+      if (other) others += 1;
     } finally {
       busy = false;
     }

@@ -30,23 +30,30 @@
     void load();
   });
 
+  /** Says whether it worked, or whether somebody has asked again since. */
   export async function load() {
     const turn = ++turns;
     try {
       const found = await outsiders(membership.library_id);
-      if (turn !== turns) return;
+      if (turn !== turns) return true;
       providers = found;
       problem = '';
+      return true;
     } catch {
-      if (turn === turns) problem = t.approvals.loadProblem;
+      if (turn !== turns) return true;
+      problem = t.approvals.loadProblem;
+      return false;
     }
   }
 
   async function save(provider: string, allowed: { uploaded: boolean; source_ids: string[] }) {
     busy = true;
     problem = '';
+    const turn = turns;
     try {
       const saved = await allow(membership.library_id, provider, allowed);
+      // The part about search has changed something in the meantime, and nobody knows which of the two was first.
+      if (turn !== turns) return await load();
       turns += 1;
       providers = saved;
       return true;
