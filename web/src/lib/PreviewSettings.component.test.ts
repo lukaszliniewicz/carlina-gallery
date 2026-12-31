@@ -173,8 +173,8 @@ describe('preview settings', () => {
 
 describe('comparing previews on a photo', () => {
   const sizes = { compact: 402_000, balanced: 554_000, fine: 780_000 };
-  const samples = (asset_id: string, format: string) => ({
-    asset_id, width: 2560, height: 1707, original: { address: `/${asset_id}/original`, bytes: 9e6 },
+  const samples = (asset_id: string, format: string, version = '1') => ({
+    asset_id, version, width: 2560, height: 1707, original: { address: `/${asset_id}/original`, bytes: 9e6 },
     samples: Object.entries(sizes).map(([quality, bytes]) => ({ quality, address: `/${asset_id}/${format}/${quality}`, bytes }))
   });
   type Wanted = { format: string; asset_id?: string; not?: string[] };
@@ -237,6 +237,48 @@ describe('comparing previews on a photo', () => {
     await waitFor(() => expect(visible()).toEqual(['/b/jpeg/balanced', '/b/original']));
     await user.click(screen.getByRole('button', { name: 'Take another photo' }));
     await waitFor(() => expect(visible()).toEqual(['/a/jpeg/balanced', '/a/original']));
+  });
+
+  it('starts again when the file has changed between the two formats', async () => {
+    let version = 1;
+    const { asked } = await compare(({ format, asset_id = 'a' }) => {
+      if (format === 'jxl' && version === 1) version = 2;
+      return samples(asset_id, format, String(version));
+    });
+    await waitFor(() => expect(asked()).toEqual([
+      { format: 'jpeg' }, { format: 'jxl', asset_id: 'a' }, { format: 'jpeg', asset_id: 'a' }, { format: 'jxl', asset_id: 'a' }
+    ]));
+    await waitFor(() => expect(side('left').querySelector<HTMLOptionElement>('[value="jxl fine"]')?.disabled).toBe(false));
+  });
+
+  it('asks for nothing more once it is closed', async () => {
+    let finish = () => {};
+    const slow = new Promise<void>((resolve) => (finish = resolve));
+    const { user, asked } = await compare(async ({ format, asset_id = 'a' }) => {
+      if (format === 'jxl') await slow;
+      return samples(asset_id, format);
+    });
+    await waitFor(() => expect(asked()).toHaveLength(2));
+    await user.click(await screen.findByRole('button', { name: 'Take another photo' }));
+    screen.getByRole('dialog').dispatchEvent(new Event('close'));
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(asked()).toHaveLength(2);
+  });
+
+  it('reaches 100% and at most 200% also on a screen with small pixels', async () => {
+    vi.stubGlobal('devicePixelRatio', 4);
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(1000);
+    const { user } = await compare(({ format, asset_id = 'a' }) => samples(asset_id, format));
+    const pressed = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-pressed');
+    await waitFor(() => expect(visible()).toHaveLength(2));
+    await user.click(screen.getByRole('button', { name: '200%' }));
+    expect(pressed('200%')).toBe('true');
+    screen.getByRole('group', { name: 'The photo in both qualities' }).focus();
+    await user.keyboard('++++');
+    expect(pressed('200%')).toBe('true');
+    await user.click(screen.getByRole('button', { name: '100%' }));
+    expect(pressed('100%')).toBe('true');
   });
 
   it('says so if there is no photo yet', async () => {

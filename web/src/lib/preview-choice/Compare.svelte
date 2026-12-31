@@ -48,16 +48,17 @@
   /** Where somebody has put the photo. "Whole" stays whole when the window changes. */
   let own = $state.raw<Box | 'whole'>();
   const room = $derived({ width: beside ? width / 2 : width, height });
-  const size = $derived({ width: photo?.width ?? 1, height: photo?.height ?? 1 } as Parameters<typeof fit>[0]);
-  /** One pixel of the preview on one pixel of the screen. */
-  const real = $derived(size.width / (window.devicePixelRatio || 1));
+  /** In pixels of the page, with one pixel of the preview on one pixel of the screen. */
+  const size = $derived.by(() => {
+    const density = window.devicePixelRatio || 1;
+    return { width: (photo?.width ?? 1) / density, height: (photo?.height ?? 1) / density } as Parameters<typeof fit>[0];
+  });
   const box = $derived(own === 'whole' ? fit(size, room) : own ? keepInside(own, room) : sized());
-  const percent = $derived(Math.round((box.width / real) * 100));
+  const percent = $derived(Math.round((box.width / size.width) * 100));
 
   /** At first the middle of the photo at its real size. */
   function sized(): Box {
-    const tall = (real * size.height) / size.width;
-    return keepInside({ width: real, height: tall, left: (room.width - real) / 2, top: (room.height - tall) / 2 }, room);
+    return keepInside({ width: size.width, height: size.height, left: (room.width - size.width) / 2, top: (room.height - size.height) / 2 }, room);
   }
 
   /** Keeps what is in the middle there. */
@@ -67,8 +68,9 @@
     if (to.left !== box.left || to.top !== box.top) own = to;
   }
 
-  function make(format: Format, photo: { asset_id?: string; not?: string[] }) {
-    const made = last.then(() => makeSamples(auth.csrf_token, format, photo));
+  /** Nothing comes of it if somebody has closed this, or wants another photo, before it had its turn. */
+  function make(turn: number, format: Format, photo: { asset_id?: string; not?: string[] }) {
+    const made = last.then(() => (turn === request ? makeSamples(auth.csrf_token, format, photo) : undefined));
     last = made.catch(() => undefined);
     return made;
   }
@@ -85,20 +87,22 @@
   }
 
   /** Both formats of a photo, first the one that somebody looks at. */
-  async function load(wanted: { not?: string[] }) {
+  async function load(wanted: { asset_id?: string; not?: string[] }) {
     const mine = ++request;
     const first = formats.find((format) => shown.right.startsWith(format)) ?? formats[0];
     busy = true;
     problem = '';
     try {
-      const made = await make(first, wanted);
-      if (mine !== request) return;
+      const made = await make(mine, first, wanted);
+      if (!made || mine !== request) return;
       take(made, first, true);
       seen = [...new Set([...seen, made.asset_id])].slice(-1000);
       busy = false;
       for (const format of formats.filter((one) => one !== first)) {
-        const more = await make(format, { asset_id: made.asset_id });
-        if (mine !== request) return;
+        const more = await make(mine, format, { asset_id: made.asset_id });
+        if (!more || mine !== request) return;
+        // Its file has changed meanwhile, so the pictures from before show something else.
+        if (more.version !== made.version) return void load({ asset_id: made.asset_id });
         take(more, format, false);
       }
     } catch (error) {
@@ -223,7 +227,7 @@
     <div class="ways" role="group" aria-label={words.size}>
       <button type="button" aria-pressed={Math.abs(box.width - fit(size, room).width) < 1} onclick={() => (own = 'whole')}>{words.whole}</button>
       {#each [1, 2] as share (share)}
-        <button type="button" aria-pressed={percent === share * 100} onclick={() => enlarge((share * real) / box.width)}>{share * 100}%</button>
+        <button type="button" aria-pressed={percent === share * 100} onclick={() => enlarge((share * size.width) / box.width)}>{share * 100}%</button>
       {/each}
     </div>
     <button class="another" type="button" disabled={busy} onclick={() => load({ not: seen })}>{busy ? words.making : photo ? words.another : t.common.tryAgain}</button>
