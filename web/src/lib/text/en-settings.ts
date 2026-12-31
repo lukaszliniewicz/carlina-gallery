@@ -6,6 +6,19 @@ type Moment = { day?: string; time: string };
 /** The words of the settings. */
 export const settingsTexts = {
   /** Folders that photos come from */
+  progress: {
+    help: 'The gallery does all of this by itself, also while nobody has it open.',
+    none: 'Nothing is going on. As soon as there are photos, this page shows what the gallery does with them.',
+    photosFrom: (folder: string) => `Photos from “${folder}”`,
+    descriptions: (name: string) => `Descriptions: ${name}`,
+    allHere: 'All photos are here.',
+    of: (done: string, all: string) => `${done} of ${all}`,
+    /** A rough time such as "3 hours" */
+    left: (time: string) => `About ${time} to go`,
+    look: 'This does not go on at the moment. Its settings say why.',
+    program: 'Waiting for a connected program.'
+  },
+
   sources: {
     help: 'The gallery shows the photos in these folders and looks for new ones by itself.',
     add: 'Add a folder',

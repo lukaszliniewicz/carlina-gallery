@@ -112,6 +112,7 @@ export const en = {
     /** A rough time such as "3 hours" */
     time: (time: string) => `It takes about ${time} until all of them are here.`,
     progress: 'Photos that are here',
+    more: 'All that is going on',
     folders: 'Folders with photos',
     first: 'The photos are on the way',
     firstHelp: 'The newest ones appear here in a moment. You can close this page: the gallery carries on without it.',
@@ -321,6 +322,7 @@ export const en = {
     back: 'All settings',
     notAvailable: 'This page is not available for your account.',
     account: 'My account',
+    progress: 'Progress',
     programs: 'Connected programs',
     folders: 'Folders with photos',
     library: 'Library',

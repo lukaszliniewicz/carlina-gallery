@@ -5,6 +5,18 @@ const accounts = many('konto', 'konta', 'kont');
 
 /** The words of the settings in Polish. */
 export const polishSettingsTexts: typeof settingsTexts = {
+  progress: {
+    help: 'Galeria robi to wszystko sama, także wtedy, gdy nikt jej nie otwiera.',
+    none: 'Nic się teraz nie dzieje. Gdy pojawią się zdjęcia, zobaczysz tu, co galeria z nimi robi.',
+    photosFrom: (folder) => `Zdjęcia z folderu „${folder}”`,
+    descriptions: (name) => `Opisy: ${name}`,
+    allHere: 'Wszystkie zdjęcia już tu są.',
+    of: (done, all) => `${done} z ${all}`,
+    left: (time) => `Jeszcze mniej więcej ${time}`,
+    look: 'Ta praca teraz stoi. Powód jest w jej ustawieniach.',
+    program: 'Czeka na połączony program.'
+  },
+
   sources: {
     help: 'Galeria pokazuje zdjęcia z tych folderów i sama szuka w nich nowych.',
     add: 'Dodaj folder',
