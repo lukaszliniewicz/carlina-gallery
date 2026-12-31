@@ -306,16 +306,30 @@ func (worker *MediaWorker) findFaces(
 		if err != nil {
 			return err
 		}
+		written := newFiles{store: destination}
 		for index, face := range seen {
-			staged, err := storeCutOut(ctx, destination, ids[index], face.Path)
+			stored, err := addCutOut(ctx, &written, ids[index], face.Path)
 			if err != nil {
 				return err
 			}
-			found = append(found, faces.Face{Face: face, ID: ids[index], Bytes: staged.Bytes, SHA256: staged.SHA256})
+			found = append(found, faces.Face{Face: face, ID: ids[index], Bytes: stored.Bytes, SHA256: stored.SHA256})
 		}
-		return nil
+		return written.sync(ctx)
 	})
 	return found, err
+}
+
+func addCutOut(ctx context.Context, written *newFiles, id, path string) (storage.ObjectInfo, error) {
+	key, err := storage.FaceObjectKey(id)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return storage.ObjectInfo{}, previewOutage("media.temporary_storage", "a cut-out could not be read")
+	}
+	defer file.Close() //nolint:errcheck // Only read.
+	return written.add(ctx, key, file)
 }
 
 func storeCutOut(ctx context.Context, store storage.ObjectStore, id, path string) (storage.StagedObject, error) {

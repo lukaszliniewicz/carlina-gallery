@@ -10,7 +10,16 @@ import (
 	"strings"
 )
 
-const sourceInputStagePrefix = "stage-input"
+// A temporary input is the copy of an original that a photo is read from. It is never
+// forced onto the disk: a power cut can empty it or take it away. Whoever reads it
+// compares its checksum and has it fetched again.
+
+const (
+	sourceInputStagePrefix = "stage-input"
+	sourceInputNamespace   = "inputs"
+)
+
+func temporaryInput(token string) bool { return strings.HasPrefix(token, sourceInputStagePrefix) }
 
 func sourceInputStageToken(inputID string) (string, error) {
 	if _, err := SourceInputObjectKey(inputID); err != nil {
@@ -44,6 +53,34 @@ func (store *LocalStore) CommitSourceInput(ctx context.Context, inputID string, 
 	return store.Commit(ctx, staged, key)
 }
 
+// SourceInputs returns the IDs of the inputs of which there is a file, finished or not.
+func (store *LocalStore) SourceInputs() ([]string, error) {
+	found := make(map[string]struct{})
+	stages, err := os.ReadDir(store.staging)
+	if err != nil {
+		return nil, fmt.Errorf("list source input stages: %w", err)
+	}
+	for _, stage := range stages {
+		if number, input := strings.CutPrefix(stage.Name(), sourceInputStagePrefix); input && len(number) == 32 {
+			found[strings.Join([]string{number[:8], number[8:12], number[12:16], number[16:20], number[20:]}, "-")] = struct{}{}
+		}
+	}
+	inputs, err := os.ReadDir(filepath.Join(store.root, sourceInputNamespace))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("list source inputs: %w", err)
+	}
+	for _, input := range inputs {
+		found[input.Name()] = struct{}{}
+	}
+	ids := make([]string, 0, len(found))
+	for id := range found {
+		if _, err := SourceInputObjectKey(id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
 // DeleteSourceInput removes one exact reservation through the bounded batch
 // protocol. Capacity must remain charged until the complete operation succeeds.
 func (store *LocalStore) DeleteSourceInput(ctx context.Context, inputID string) error {
@@ -51,15 +88,11 @@ func (store *LocalStore) DeleteSourceInput(ctx context.Context, inputID string) 
 }
 
 // DeleteSourceInputs removes at most sixteen unique reservation namespaces.
-// The caller must own every durable reclamation claim and acknowledge none of
-// them until staging and any existing input namespace have durably synced.
+// The caller must own every durable reclamation claim, or know that nobody has a
+// reservation. A file that a power cut brings back goes when the worker starts again.
 // Partial deletion is retryable: missing bytes are safe, but unknown contents
 // and links are not.
 func (store *LocalStore) DeleteSourceInputs(ctx context.Context, inputIDs []string) error {
-	return store.deleteSourceInputs(ctx, inputIDs, syncDirectory)
-}
-
-func (store *LocalStore) deleteSourceInputs(ctx context.Context, inputIDs []string, syncDir func(string) error) error {
 	if err := store.requireWritable(); err != nil {
 		return err
 	}
@@ -92,6 +125,9 @@ func (store *LocalStore) deleteSourceInputs(ctx context.Context, inputIDs []stri
 	if err := rejectNonDirectory(store.staging); err != nil {
 		return err
 	}
+	if err := rejectNonDirectory(filepath.Join(store.root, sourceInputNamespace)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	for _, removal := range removals {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -112,34 +148,6 @@ func (store *LocalStore) deleteSourceInputs(ctx context.Context, inputIDs []stri
 		if err := os.Remove(removal.directory); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove source input directory: %w", err)
 		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := rejectNonDirectory(store.staging); err != nil {
-		return err
-	}
-	if err := syncDir(store.staging); err != nil {
-		return fmt.Errorf("sync source input staging cleanup: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	namespacePath := filepath.Join(store.root, "inputs")
-	info, err := os.Lstat(namespacePath)
-	if errors.Is(err, os.ErrNotExist) {
-		return ctx.Err() // No committed-input namespace exists here.
-	}
-	if err != nil {
-		return fmt.Errorf("inspect source input namespace: %w", err)
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("source input namespace is not a private directory")
-	}
-	// Even when every child was already removed by a prior failed attempt,
-	// retry the shared namespace sync before releasing any capacity.
-	if err := syncDir(namespacePath); err != nil {
-		return err
 	}
 	return ctx.Err()
 }

@@ -8,6 +8,8 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
 
 const sourceInputRetryDelay = 2 * time.Second
@@ -16,16 +18,37 @@ var errMediaSourceInputRelease = errors.New("media source input hold release fai
 
 // releaseMediaSourceInput runs from a function defer so any native decoder or
 // batch cleanup registered later runs first. Keep catalog/storage diagnostics
-// out of the worker's aggregate error surface.
-func releaseMediaSourceInput(result *error, repository *catalog.Repository, hold *catalog.SourceInputHold) {
+// out of the worker's aggregate error surface. finished says that nothing else will
+// need the original.
+func releaseMediaSourceInput(result *error, repository *catalog.Repository, hold *catalog.SourceInputHold, finished bool) {
 	if result == nil || repository == nil || hold == nil {
 		return
 	}
 	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := repository.ReleaseSourceInput(cleanupContext, *hold); err != nil {
+	release := repository.ReleaseSourceInput
+	if finished {
+		release = repository.FinishSourceInput
+	}
+	if err := release(cleanupContext, *hold); err != nil {
 		*result = errors.Join(*result, errMediaSourceInputRelease)
 	}
+}
+
+// inputLost uses up an attempt, so that a disk that damages everything does not keep a
+// photo busy for ever.
+var inputLost = jobs.Failure{
+	Code: "media.source_input_lost", Message: "the temporary copy of the original was lost", Retryable: true,
+}
+
+// lostInput says whether an error means that the temporary copy of an original is gone or
+// damaged. Nobody has forced it onto the disk, so a power cut can do that. It is given up
+// then, and the next attempt gets a new one.
+func (worker *MediaWorker) lostInput(ctx context.Context, hold *catalog.SourceInputHold, cause error) (bool, error) {
+	if hold == nil || !errors.Is(cause, storage.ErrObjectNotFound) && !media.DiffersFromChecksum(cause) {
+		return false, nil
+	}
+	return true, worker.catalog.DiscardSourceInput(ctx, *hold)
 }
 
 func (worker *MediaWorker) deferMediaSourceInput(ctx context.Context, lease jobs.Lease,

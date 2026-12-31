@@ -124,6 +124,14 @@ func previewEdge(size PreviewSize, width, height int) int {
 	}
 }
 
+func longestEdge(sizes []PreviewSize, width, height int) int {
+	longest := 0
+	for _, size := range sizes {
+		longest = max(longest, previewEdge(size, width, height))
+	}
+	return longest
+}
+
 // PhotoMemory is the memory that has to be free while a photo is decoded and its previews
 // are written, or 0 if nobody knows its size. plain says that it has 8 bits for a colour
 // and nothing transparent.
@@ -163,12 +171,9 @@ func (renderer *Renderer) RenderPreviews(
 	}
 	defer os.RemoveAll(directory)
 
-	largest := 0
-	for _, size := range sizes {
-		largest = max(largest, previewEdge(size, source.Width, source.Height))
-	}
+	largest := longestEdge(sizes, source.Width, source.Height)
 	picture := filepath.Join(directory, "preview.v")
-	if shared := source.decoded; shared != nil && largest <= faceSearchEdge {
+	if shared := source.decoded; shared != nil && largest <= shared.edge {
 		picture = shared.picture
 	} else if err := renderer.upright(ctx, directory, input, picture, largest); err != nil {
 		return err
@@ -263,7 +268,7 @@ func (renderer *Renderer) prepare(ctx context.Context, source Original) (directo
 	if err := writePrivateFile(profilePath(made), renderer.profile); err != nil {
 		return "", "", previewStorageFailure()
 	}
-	if source.decoded != nil {
+	if source.decoded != nil && source.decoded.stored != "" {
 		return made, source.decoded.stored, nil
 	}
 	descriptor, _ := sourceDescriptor(source.Format)
@@ -305,9 +310,12 @@ func profilePath(directory string) string { return filepath.Join(directory, "pre
 // and shrinks it to the given length of the longer side. libvips lets the decoder
 // of a JPEG do a part of the shrinking, which saves most of the work.
 func (renderer *Renderer) upright(ctx context.Context, directory, input, output string, edge int) error {
+	return renderer.run(ctx, renderer.options.VIPSCommand, uprightArguments(input, output, profilePath(directory), edge)...)
+}
+
+func uprightArguments(input, output, profile string, edge int) []string {
 	length := strconv.Itoa(edge)
-	return renderer.run(ctx, renderer.options.VIPSCommand, "thumbnail", input, output, length, "--height", length, "--size", "down",
-		"--output-profile", profilePath(directory), "--fail-on", "error")
+	return []string{"thumbnail", input, output, length, "--height", length, "--size", "down", "--output-profile", profile, "--fail-on", "error"}
 }
 
 func (renderer *Renderer) run(ctx context.Context, command string, arguments ...string) error {

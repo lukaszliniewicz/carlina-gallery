@@ -162,6 +162,24 @@ func (materializer *SourceInputMaterializer) prepare(ctx context.Context, lease 
 	return reservation, staged.SHA256, nil
 }
 
+// RemoveLeftovers deletes the files of inputs that have no reservation, or none any more.
+// They stay when a power cut comes between the two. A worker does it when it starts.
+func (materializer *SourceInputMaterializer) RemoveLeftovers(ctx context.Context) error {
+	// A reservation is there before its file, and goes after it.
+	files, err := materializer.store.SourceInputs()
+	if err != nil || len(files) == 0 {
+		return err
+	}
+	leftovers, err := materializer.repository.unknownSourceInputs(ctx, files)
+	if err != nil {
+		return err
+	}
+	for _, inputID := range leftovers {
+		err = errors.Join(err, materializer.store.DeleteSourceInput(ctx, inputID))
+	}
+	return err
+}
+
 // Reclaim deletes at most sixteen exact reservation namespaces. A failure
 // leaves its quota charged and is retried through the durable claim; it cannot
 // touch managed originals, previews or another acquisition's bytes.

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 )
 
 const jobColumns = `
@@ -189,6 +190,9 @@ type Choice struct {
 	NotSources []string
 	// LeastPriority leaves out jobs that are less urgent, unless it is 0.
 	LeastPriority int16
+	// Repeatable says that these jobs change nothing outside the gallery and can simply
+	// begin again, so the claim does not wait for the disk. See database.Repeatable.
+	Repeatable bool
 }
 
 // ClaimChoice is Claim for a part of a queue.
@@ -205,7 +209,11 @@ func (repository *Repository) claim(ctx context.Context, queue string, choice Ch
 		return Job{}, false, err
 	}
 
-	transaction, err := repository.pool.Begin(ctx)
+	var options pgx.TxOptions
+	if choice.Repeatable {
+		options = database.Repeatable
+	}
+	transaction, err := repository.pool.BeginTx(ctx, options)
 	if err != nil {
 		return Job{}, false, fmt.Errorf("begin claim transaction: %w", err)
 	}

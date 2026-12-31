@@ -101,7 +101,7 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 				return worker.recordDeepZoomPyramidFailure(failureContext, lease, failure, summary)
 			})
 	}
-	defer releaseMediaSourceInput(&result, worker.catalog, sourceInput.Hold)
+	defer func() { releaseMediaSourceInput(&result, worker.catalog, sourceInput.Hold, false) }()
 	if sourceInput.DeferredJob != nil {
 		return countMediaFailure(*sourceInput.DeferredJob, summary)
 	}
@@ -129,7 +129,9 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 			return worker.recordDeepZoomPyramidInterruption(lease, summary)
 		}
 		failure := jobs.Failure{Code: "media.object_read", Message: "media source object could not be read", Retryable: true}
-		if errors.Is(err, storage.ErrObjectNotFound) {
+		if lost, discardErr := worker.lostInput(jobContext, sourceInput.Hold, err); lost || discardErr != nil {
+			failure = inputLost
+		} else if errors.Is(err, storage.ErrObjectNotFound) {
 			failure = jobs.Failure{Code: "media.object_missing", Message: "media source object is missing", Retryable: false}
 		}
 		return worker.recordDeepZoomPyramidFailure(ctx, lease, failure, summary)
@@ -155,6 +157,9 @@ func (worker *MediaWorker) processDeepZoomPyramid(ctx context.Context, job jobs.
 		}
 		if jobContext.Err() != nil {
 			return worker.recordDeepZoomPyramidInterruption(lease, summary)
+		}
+		if lost, discardErr := worker.lostInput(jobContext, sourceInput.Hold, beginErr); lost || discardErr != nil {
+			return worker.recordDeepZoomPyramidFailure(ctx, lease, inputLost, summary)
 		}
 		code, message, retryable := media.ClassifyRenderError(beginErr)
 		summary.cause = media.Cause(beginErr)

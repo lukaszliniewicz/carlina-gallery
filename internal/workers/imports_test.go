@@ -35,6 +35,8 @@ func (queue *lookedAt) Reclaim(context.Context) (int, error) {
 	return 0, nil
 }
 
+func (queue *lookedAt) RemoveLeftovers(context.Context) error { return nil }
+
 func TestALongSearchForPhotosDoesNotDelayTheClearing(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

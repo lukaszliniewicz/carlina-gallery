@@ -48,6 +48,7 @@ type inputStore interface {
 	Cache(context.Context, jobs.Lease, catalog.SourceCacheRequest, io.ReadCloser) (catalog.SourceCacheResult, error)
 	Reacquire(context.Context, jobs.Lease, catalog.SourceInputRequest, io.ReadCloser) error
 	Reclaim(context.Context) (int, error)
+	RemoveLeftovers(context.Context) error
 }
 
 // ImportWorker fetches the originals of photos from their sources. Several
@@ -92,6 +93,9 @@ type importResult struct {
 // Run imports photos until the context ends, or until there is nothing left to
 // do if once is set. It looks for more after each poll, and as soon as one is urgent.
 func (worker *ImportWorker) Run(ctx context.Context, poll time.Duration, urgent <-chan struct{}, once bool, errorOutput io.Writer) error {
+	if err := worker.inputs.RemoveLeftovers(ctx); err != nil && ctx.Err() == nil {
+		fmt.Fprintf(errorOutput, "temporary copies from before are still there: %v\n", err) //nolint:errcheck
+	}
 	results := make(chan importResult)
 	var failure error
 	for active := 0; ; {
@@ -193,7 +197,7 @@ func (worker *ImportWorker) claim(ctx context.Context) (jobs.Job, bool, error) {
 		}
 	}
 	ctx, finish := observability.Start(ctx, observability.JobClaim)
-	job, found, err := worker.jobs.ClaimChoice(ctx, "source", jobs.Choice{Kinds: importKinds, NotSources: busy}, worker.options.WorkerID)
+	job, found, err := worker.jobs.ClaimChoice(ctx, "source", jobs.Choice{Kinds: importKinds, NotSources: busy, Repeatable: true}, worker.options.WorkerID)
 	finish(observability.OutcomeForError(err))
 	return job, found, err
 }

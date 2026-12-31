@@ -221,6 +221,12 @@ func (store *deepZoomCleanupStore) Commit(context.Context, storage.StagedObject,
 func (store *deepZoomCleanupStore) Abort(context.Context, storage.StagedObject) error {
 	return errors.New("not implemented")
 }
+func (store *deepZoomCleanupStore) Create(context.Context, string, io.Reader, int64) (storage.ObjectInfo, error) {
+	return storage.ObjectInfo{}, errors.New("not implemented")
+}
+func (store *deepZoomCleanupStore) Sync(context.Context, ...string) error {
+	return errors.New("not implemented")
+}
 func (store *deepZoomCleanupStore) Stat(context.Context, string) (storage.ObjectInfo, error) {
 	return storage.ObjectInfo{}, errors.New("not implemented")
 }

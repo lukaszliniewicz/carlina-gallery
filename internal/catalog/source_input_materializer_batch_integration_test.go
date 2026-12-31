@@ -145,3 +145,67 @@ func TestSourceInputMaterializerBatchFailureFallsBackWithoutReleasingMalformedIn
 	assertSourceInputMaterializerSentinel(t, ctx, store, managedKey, managedBytes)
 	assertSourceInputMaterializerSentinel(t, ctx, store, previewKey, previewBytes)
 }
+
+// A power cut can undo the last bookings but not the files, or the other way round.
+func TestLeftoversOfInputsGoWhenAWorkerStartsPostgreSQL(t *testing.T) {
+	ctx, pool := openSourceInputMaterializerDatabase(t)
+	suffix := "leftovers-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	backendKey := "catalog.source-input-leftovers." + suffix
+	insertCatalogSourceVisibilityFixture(t, ctx, pool, suffix, backendKey)
+	store, err := storage.NewLocalStore(backendKey, filepath.Join(t.TempDir(), "objects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, err := jobs.New(pool, jobs.Options{LeaseDuration: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository, err := NewWithJobs(pool, queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	materializer, err := NewSourceInputMaterializer(repository, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := materializer.RemoveLeftovers(ctx); err != nil {
+		t.Fatalf("RemoveLeftovers() of an empty store = %v", err)
+	}
+	data := []byte("the bytes of an original")
+	if err := testsupport.SaveImportLimits(ctx, pool, int64(len(data)), 2*int64(len(data))); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.RegisterSourceInputBudget(ctx, backendKey); err != nil {
+		t.Fatal(err)
+	}
+	producer, err := enqueueSourceInputMaterializerJob(t, ctx, pool, queue, suffix, "source.materialize", "leftovers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	known, err := repository.ReserveSourceInput(ctx, producer.CurrentLease(), backendKey, int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const finished, begun = "7d0f6a52-6a0c-4f0e-8f53-0d7a5c1b2e01", "7d0f6a52-6a0c-4f0e-8f53-0d7a5c1b2e02"
+	for _, inputID := range []string{known.InputID, finished, begun} {
+		stage, err := store.StageSourceInput(ctx, inputID, bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inputID == begun {
+			continue
+		}
+		if _, err := store.CommitSourceInput(ctx, inputID, stage); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := materializer.RemoveLeftovers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := store.SourceInputs(); err != nil || len(left) != 1 || left[0] != known.InputID {
+		t.Fatalf("left = %v, %v; want only the input with a reservation", left, err)
+	}
+	if _, err := store.Stat(ctx, known.ObjectKey); err != nil {
+		t.Fatalf("the input with a reservation: %v", err)
+	}
+}

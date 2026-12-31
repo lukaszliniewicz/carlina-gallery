@@ -9,7 +9,7 @@ func SourceInputObjectKey(inputID string) (string, error) {
 	if !uuidPattern.MatchString(inputID) {
 		return "", fmt.Errorf("source input ID must be a canonical UUID")
 	}
-	return "inputs/" + inputID + "/original", nil
+	return sourceInputNamespace + "/" + inputID + "/original", nil
 }
 
 // SourceWitnessKey names durable content identity, not a physical object. The

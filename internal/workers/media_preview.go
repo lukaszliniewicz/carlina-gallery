@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
@@ -183,12 +184,15 @@ func (worker *MediaWorker) withOriginal(
 	if err != nil || input.DeferredJob != nil {
 		return input.DeferredJob, err
 	}
-	defer releaseMediaSourceInput(&err, worker.catalog, input.Hold)
+	defer func() { releaseMediaSourceInput(&err, worker.catalog, input.Hold, false) }()
 	store, exists := worker.stores[input.BackendKey]
 	if !exists {
 		return nil, previewOutage("media.store_unavailable", "the store of the original is not available on this worker")
 	}
 	err = worker.withPicture(ctx, job, store, input.ObjectKey, work.Source, use)
+	if lost, discardErr := worker.lostInput(ctx, input.Hold, err); lost || discardErr != nil {
+		return nil, errors.Join(&previewFailure{Failure: inputLost}, discardErr)
+	}
 	if errors.Is(err, storage.ErrObjectNotFound) {
 		return nil, &previewFailure{Failure: jobs.Failure{Code: "media.object_missing", Message: "the original is missing in its store"}}
 	}
@@ -216,13 +220,27 @@ func (worker *MediaWorker) withPicture(
 	return use(picture)
 }
 
+// newPreviews says what a photo gets that is about to be read. Without sizes, a job
+// makes its previews later.
+func (worker *MediaWorker) newPreviews(ctx context.Context, target catalog.InspectionTarget) previews.Work {
+	if worker.options.Previews == nil || worker.options.PreviewRenderer == nil {
+		return previews.Work{}
+	}
+	work, err := worker.options.Previews.LoadNew(ctx, target.AssetID, target.LibraryID, target.RevisionID)
+	if _, exists := worker.stores[work.BackendKey]; err != nil || !exists {
+		return previews.Work{}
+	}
+	return work
+}
+
 // useNewPhoto makes the previews of a photo while it is read, and searches it for
 // faces. If one of that does not work, the photo is shown all the same, and a job
 // tries again. The search comes first and leaves a smaller picture for the previews.
 func (worker *MediaWorker) useNewPhoto(
-	ctx context.Context, target catalog.InspectionTarget, original media.Original, searchFaces bool,
+	ctx context.Context, work previews.Work, original media.Original, searchFaces bool,
 ) (made previews.Finished, found faces.Finished) {
-	if worker.options.Previews == nil || worker.options.PreviewRenderer == nil {
+	destination, exists := worker.stores[work.BackendKey]
+	if !exists {
 		return made, found
 	}
 	// What has been read still has to be written down, so not all the time is for this.
@@ -230,11 +248,6 @@ func (worker *MediaWorker) useNewPhoto(
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)*3/4)
 		defer cancel()
-	}
-	work, err := worker.options.Previews.LoadNew(ctx, target.AssetID, target.LibraryID, target.RevisionID)
-	destination, exists := worker.stores[work.BackendKey]
-	if err != nil || !exists {
-		return made, found
 	}
 	if searchFaces {
 		if seen, err := worker.findFaces(ctx, destination, work, original); err == nil {
@@ -247,41 +260,74 @@ func (worker *MediaWorker) useNewPhoto(
 	return made, found
 }
 
-// makePictures writes the files of the wanted pictures.
+// makePictures writes the files of the wanted pictures. They are on the disk when it
+// returns.
 func (worker *MediaWorker) makePictures(
 	ctx context.Context, destination storage.ObjectStore, work previews.Work, original media.Original,
 ) (pictures []previews.Picture, err error) {
-	ids, err := worker.options.Previews.Reserve(ctx, work)
-	if err != nil {
-		return nil, err
-	}
+	// The names have to be on the list of files to delete, and that on the disk, before
+	// there are files. The pictures take longer than that, so nobody waits for it.
+	reserve := sync.OnceValues(func() ([]string, error) { return worker.options.Previews.Reserve(ctx, work) })
+	go reserve()    //nolint:errcheck // Whoever needs a name gets the error.
+	defer reserve() //nolint:errcheck // It must not go on without this job.
 	renderContext, finish := observability.Start(ctx, observability.MediaRender)
 	defer func() { finish(observability.OutcomeForError(err)) }()
+	written := newFiles{store: destination}
 	err = worker.options.PreviewRenderer.RenderPreviews(renderContext, original, work.Sizes, work.Encoding, func(file media.PreviewFile) error {
-		picture, err := storePreview(ctx, destination, ids[len(pictures)], work.Encoding.Format, file)
-		pictures = append(pictures, picture)
+		ids, err := reserve()
+		if err != nil {
+			return err
+		}
+		id := ids[len(pictures)]
+		key, err := storage.PreviewObjectKey(id, work.Encoding.Format.Ending())
+		if err != nil {
+			return err
+		}
+		stored, err := written.add(ctx, key, file.Reader)
+		pictures = append(pictures, previews.Picture{
+			ID: id, Size: file.Size, Width: file.Width, Height: file.Height, Bytes: stored.Bytes, SHA256: stored.SHA256,
+			Fingerprint: file.Fingerprint,
+		})
 		return err
 	})
+	if err == nil {
+		err = written.sync(ctx)
+	}
 	return pictures, err
 }
 
-func storePreview(
-	ctx context.Context, store storage.ObjectStore, id string, format media.PreviewFormat, file media.PreviewFile,
-) (previews.Picture, error) {
-	key, err := storage.PreviewObjectKey(id, format.Ending())
-	if err != nil {
-		return previews.Picture{}, err
-	}
-	staged, err := storeFile(ctx, store, key, file.Reader)
-	if err != nil {
-		return previews.Picture{}, err
-	}
-	return previews.Picture{
-		ID: id, Size: file.Size, Width: file.Width, Height: file.Height, Bytes: staged.Bytes, SHA256: staged.SHA256,
-		Fingerprint: file.Fingerprint,
-	}, nil
+// newFiles are the files that a photo gets. Waiting for the disk once for all of them
+// is several times as fast as doing it for each.
+type newFiles struct {
+	store storage.ObjectStore
+	keys  []string
 }
 
+func (files *newFiles) add(ctx context.Context, key string, contents io.Reader) (storage.ObjectInfo, error) {
+	stored, err := files.store.Create(ctx, key, contents, maximumPreviewBytes)
+	files.keys = append(files.keys, key)
+	return stored, storeFailure(ctx, err)
+}
+
+func (files *newFiles) sync(ctx context.Context) error {
+	if len(files.keys) == 0 {
+		return nil
+	}
+	return storeFailure(ctx, files.store.Sync(ctx, files.keys...))
+}
+
+func storeFailure(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return previewOutage("media.preview_store", "the preview could not be written to its store")
+	}
+	return nil
+}
+
+// storeFile writes one file that can take the place of a lost one, so it must not be
+// there before it is complete.
 func storeFile(ctx context.Context, store storage.ObjectStore, key string, contents io.Reader) (storage.StagedObject, error) {
 	staged, err := store.Stage(ctx, contents, maximumPreviewBytes)
 	if err == nil {
@@ -289,11 +335,8 @@ func storeFile(ctx context.Context, store storage.ObjectStore, key string, conte
 			_ = store.Abort(context.WithoutCancel(ctx), staged)
 		}
 	}
-	if ctx.Err() != nil {
-		return storage.StagedObject{}, ctx.Err()
-	}
-	if err != nil {
-		return storage.StagedObject{}, previewOutage("media.preview_store", "the preview could not be written to its store")
+	if err := storeFailure(ctx, err); err != nil {
+		return storage.StagedObject{}, err
 	}
 	return staged, nil
 }
