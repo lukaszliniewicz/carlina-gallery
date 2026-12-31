@@ -94,7 +94,7 @@
   }
 </script>
 
-{#snippet again(part: Part)}{#if late[part]} {t.common.tryingAgain}{/if}{/snippet}
+{#snippet again(part: Part)}{#if late[part]}{t.common.tryingAgain}{/if}{/snippet}
 
 <form class="settings-form" onsubmit={save}>
   <fieldset disabled={!asked || saving}>
@@ -106,7 +106,7 @@
           <small>
             {words.search}
             {#if model && !possible}{t.ai.own.problems.not_possible}
-            {:else if model?.photos}{t.ai.own.time(model.photos, roughly(model.seconds / 60))}{/if}{@render again('search')}
+            {:else if model?.photos}{t.ai.own.time(model.photos, roughly(model.seconds / 60))}{/if} {@render again('search')}
           </small>
         </span>
       </label>
@@ -118,13 +118,13 @@
     <div class="with-more">
       <label class="choice">
         <input type="checkbox" bind:checked={wanted.faces} disabled={now.faces === undefined} />
-        <span><strong>{words.names.faces}</strong><small>{words.faces}{@render again('faces')}</small></span>
+        <span><strong>{words.names.faces}</strong><small>{words.faces} {@render again('faces')}</small></span>
       </label>
       <Explain about={words.names.faces}><p>{t.faceSettings.help}</p><p>{words.stronger}</p></Explain>
     </div>
     <label class="choice">
       <input type="checkbox" bind:checked={wanted.map} disabled={now.map === undefined} />
-      <span><strong>{words.names.map}</strong><small>{words.map}{@render again('map')}</small></span>
+      <span><strong>{words.names.map}</strong><small>{words.map} {@render again('map')}</small></span>
     </label>
     {#if limits}
       <div class="pace" role="radiogroup" aria-labelledby="{id}-pace">
