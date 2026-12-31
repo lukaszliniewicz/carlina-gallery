@@ -736,13 +736,18 @@ func TestPicturesWithANumberOfTheirOwn(t *testing.T) {
 	if status, err := f.previews.Status(t.Context()); err != nil || status.Others != 0 || status.Waiting != 0 || status.Quality != "q72" {
 		t.Errorf("status = %+v, %v", status, err)
 	}
-	// The one that applies is among the choices, next to another that somebody tries.
-	choices, err := f.previews.Choices(t.Context(), 1, false, "q90")
-	if err != nil || len(choices.Choices) != 2*2*(len(media.Qualities)+2) {
-		t.Fatalf("choices = %+v, %v", choices, err)
-	}
-	if last := choices.Choices[len(choices.Choices)-1]; last.Quality != "q90" || last.EncoderQuality != 90 || last.Score != 0 || last.Bytes == 0 {
-		t.Errorf("the last choice = %+v", last)
+	// The one that applies is among the choices, and all others are there on request.
+	for numbers, want := range map[bool]struct {
+		qualities int
+		last      media.PreviewQuality
+	}{false: {len(media.Qualities) + 1, "q72"}, true: {len(media.Qualities) + 46, "q95"}} {
+		choices, err := f.previews.Choices(t.Context(), 1, false, numbers)
+		if err != nil || len(choices.Choices) != 2*2*want.qualities {
+			t.Fatalf("numbers %t: %d choices, %v", numbers, len(choices.Choices), err)
+		}
+		if last := choices.Choices[len(choices.Choices)-1]; last.Quality != want.last || last.EncoderQuality != want.last.OwnNumber() || last.Bytes == 0 {
+			t.Errorf("numbers %t: the last choice is %+v", numbers, last)
+		}
 	}
 	for _, unknown := range []string{"q49", "q100", "72"} {
 		if _, err := f.pool.Exec(t.Context(), `UPDATE carlina.previews SET quality = $1`, unknown); err == nil {

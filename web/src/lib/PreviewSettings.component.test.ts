@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import PreviewSettings from './PreviewSettings.svelte';
@@ -144,6 +144,36 @@ describe('preview settings', () => {
     expect(server.calls(`PUT ${path}`)[0].body).toMatchObject({ quality: 'fine' });
   });
 
+  it('takes a number of its own, and says at once what it means', async () => {
+    const own = (encoder_quality: number, score: number, bytes: number) => ({ ...meanings().choices[0], quality: `q${encoder_quality}` as const, encoder_quality, score, bytes });
+    const named = [{ ...meanings().choices[0], quality: 'compact' as const, encoder_quality: 68 }, { ...meanings().choices[0], quality: 'fine' as const, encoder_quality: 88 }];
+    const { server, user } = await show({}, { choices: [...meanings().choices, ...named, own(84, 78, 17e9), { ...own(84, 78, 82e9), large_in_advance: true }, own(95, 0, 26e9)] });
+    await screen.findByText('For your 100,000 photos');
+    await user.click(screen.getByText('Advanced'));
+    const slider = screen.getByRole<HTMLInputElement>('slider', { name: 'Number for the quality' });
+    const mine = screen.getByRole<HTMLInputElement>('radio', { name: /^A number of your own/ });
+    // It starts at the number behind the name that applies.
+    expect([slider.value, mine.checked]).toEqual(['79', false]);
+    expect(screen.getByText('For JPEG, “Smaller files” stands for 68, “Balanced” for 79 and “Finest” for 88.')).toBeTruthy();
+
+    await fireEvent.input(slider, { target: { value: '95' } });
+    expect(screen.getByText(/^No score was measured/)).toBeTruthy();
+    await fireEvent.input(slider, { target: { value: '84' } });
+    expect(mine.checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: /^Balanced/ }).checked).toBe(false);
+    expect(screen.getByText(/^That is a score of about 78\.\s+A large preview takes about 650 kB\.$/)).toBeTruthy();
+    expect(fact('Disk space')).toBe('about 17 GB, 1.8 GB more than now');
+    await user.click(save());
+    await screen.findByText(/^Saved/);
+    expect(server.calls(`PUT ${path}`)[0].body).toEqual({ format: 'jpeg', quality: 'q84', large_in_advance: false });
+  });
+
+  it('shows the own number that applies', async () => {
+    await show({ quality: 'q84' });
+    await waitFor(() => expect(screen.getByRole<HTMLInputElement>('slider', { name: 'Number for the quality' }).value).toBe('84'));
+    expect(screen.getByRole('slider').closest('details')?.open).toBe(true);
+  });
+
   it('no longer asks to reload the page once the setting has arrived', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const server = fakeServer({ [`GET ${path}`]: status(503), [`GET ${path}/choices`]: meanings() });
@@ -197,9 +227,21 @@ describe('comparing previews on a photo', () => {
     await user.selectOptions(side('left'), 'jxl compact');
     expect(visible()).toEqual(['/a/jpeg/fine', '/a/jxl/compact']);
     await user.click(screen.getByRole('button', { name: 'Side by side' }));
-    expect(screen.queryByRole('slider')).toBeNull();
+    expect(screen.queryByRole('slider', { name: 'Line between the two pictures' })).toBeNull();
     expect(visible()).toEqual(['/a/jpeg/fine', '/a/jxl/compact']);
     expect(asked()).toHaveLength(2);
+  });
+
+  it('shows a number of its own beside the names', async () => {
+    const { user, asked } = await compare(({ format, asset_id = 'a' }) => {
+      const made = samples(asset_id, format);
+      return { ...made, samples: [...made.samples, { quality: 'q84', address: `/${asset_id}/${format}/q84`, bytes: 650_000 }] };
+    }, { quality: 'q84' });
+    await waitFor(() => expect(visible()).toEqual(['/a/jpeg/q84', '/a/original']));
+    await waitFor(() => expect(asked()).toEqual([{ format: 'jpeg', quality: 'q84' }, { format: 'jxl', asset_id: 'a', quality: 'q84' }]));
+    expect(within(side('left')).getByRole('option', { name: 'Quality 84, JPEG XL, 650 kB' })).toBeTruthy();
+    await user.selectOptions(side('left'), 'jpeg fine');
+    expect(visible()).toEqual(['/a/jpeg/fine', '/a/jpeg/q84']);
   });
 
   it('changes places instead of showing one picture twice', async () => {

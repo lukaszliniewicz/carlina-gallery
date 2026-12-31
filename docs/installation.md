@@ -252,9 +252,11 @@ quarter of an hour, and then shows it where it is.
 
 The gallery makes smaller copies of all photos, so that its pages open quickly. An
 administrator chooses under **Previews** how good they look and what kind of files they are,
-and can compare the choices on a photo of the gallery. The best time for that is before
-the first folder, but it can be changed at any time. The page shows what a choice means for
-the photos that are there. As a rough guide, 10,000 photos need:
+and can compare the choices on a photo of the gallery. The setup asks for this as well,
+because the best time is before most of the copies are made, but it can be changed at any
+time. The page shows what a choice means for the photos that are there. Whoever wants to
+set the quality exactly finds a number for it under **Advanced**. As a rough guide, 10,000
+photos need:
 
 | | JPEG | JPEG XL |
 |---|---|---|

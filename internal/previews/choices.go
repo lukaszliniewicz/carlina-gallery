@@ -135,17 +135,20 @@ func (choice Choice) makingSeconds() (seconds float64) {
 }
 
 // Choices says what each choice means. atOnce is how many photos are read at a time.
-// asked can be a quality with a number of its own. The one that applies is there anyway.
-func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFaces bool, asked media.PreviewQuality) (Choices, error) {
+// With numbers, every number that somebody can choose is there as well. The one that applies
+// is there anyway.
+func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFaces, numbers bool) (Choices, error) {
 	chosen, err := repository.Settings(ctx)
 	if err != nil {
 		return Choices{}, fmt.Errorf("what the choices for previews mean: %w", err)
 	}
 	qualities := slices.Clone(media.Qualities)
-	for _, own := range []media.PreviewQuality{chosen.Quality, asked} {
-		if own.OwnNumber() > 0 && !slices.Contains(qualities, own) {
-			qualities = append(qualities, own)
+	if numbers {
+		for number := media.LowestQuality; number <= media.HighestQuality; number++ {
+			qualities = append(qualities, media.OwnQuality(number))
 		}
+	} else if chosen.Quality.OwnNumber() > 0 {
+		qualities = append(qualities, chosen.Quality)
 	}
 	var found Choices
 	var slower float64

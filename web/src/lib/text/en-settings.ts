@@ -339,6 +339,20 @@ export const settingsTexts = {
       balanced: { name: 'Balanced', help: 'Most people see no difference from the original, not even at full size.' },
       fine: { name: 'Finest', help: 'For large screens and a close look. The files are larger.' }
     } as Record<string, { name: string; help: string }>,
+    /** For those who want to say it exactly. */
+    own: {
+      open: 'Advanced',
+      name: 'A number of your own',
+      help: 'It goes to the program that writes the large previews. The higher it is, the closer they come to the original, and the larger the files. The small pictures in the timeline never look worse than with “Balanced”.',
+      number: 'Number for the quality',
+      named: (value: number) => `Quality ${value}`,
+      score: (points: number) => `That is a score of about ${points}.`,
+      /** The size comes with its unit, such as "640 kB". */
+      each: (size: string) => `A large preview takes about ${size}.`,
+      unmeasured: 'No score was measured this far out. Compare it on a photo to see how it looks.',
+      /** The numbers behind the three names, in their order. */
+      behind: ([compact, balanced, fine]: number[], format: string) => `For ${format}, “Smaller files” stands for ${compact}, “Balanced” for ${balanced} and “Finest” for ${fine}.`
+    },
     format: 'What kind of file',
     formats: {
       jpeg: { name: 'JPEG', help: 'Every browser and every program can show it.' },

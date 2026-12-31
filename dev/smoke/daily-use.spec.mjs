@@ -301,6 +301,10 @@ test('compare the qualities of previews on a photo, and choose one', async ({ pa
   await main.getByRole('radio', { name: /^JPEG XL/ }).check();
   await main.getByRole('radio', { name: /^Smaller files/ }).first().check();
   await expect(space).toHaveText(/ less than now$/);
+  await main.getByText('Advanced', { exact: true }).click();
+  await main.getByRole('slider', { name: 'Number for the quality', exact: true }).fill('72');
+  await expect(main.getByRole('radio', { name: /^A number of your own/ })).toBeChecked();
+  await expect(main.getByText(/^That is a score of about 73\./)).toBeVisible();
 
   await button(page, 'Compare them on a photo').click();
   const both = page.getByRole('dialog', { name: 'One photo in two qualities', exact: true });
@@ -310,7 +314,7 @@ test('compare the qualities of previews on a photo, and choose one', async ({ pa
   expect(await pictures.evaluateAll((images) => new Set(images.map((image) => `${image.naturalWidth}x${image.naturalHeight}`)).size)).toBe(1);
   await expect(both.getByRole('combobox', { name: 'Picture on the left', exact: true })).toHaveValue('original');
   const right = both.getByRole('combobox', { name: 'Picture on the right', exact: true });
-  await expect(right).toHaveValue('jxl compact');
+  await expect(right).toHaveValue('jxl q72');
   // The other format follows by itself.
   await expect(right.locator('option[value="jpeg fine"]')).toBeEnabled();
   await right.selectOption('jpeg fine');

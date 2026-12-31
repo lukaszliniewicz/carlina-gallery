@@ -56,6 +56,9 @@ const (
 	HighestQuality = 95
 )
 
+// OwnQuality is the quality with this number.
+func OwnQuality(number int) PreviewQuality { return PreviewQuality("q" + strconv.Itoa(number)) }
+
 // OwnNumber is the number that somebody has chosen in place of a name, or 0.
 func (quality PreviewQuality) OwnNumber() int {
 	text, own := strings.CutPrefix(string(quality), "q")

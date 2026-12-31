@@ -34,7 +34,7 @@ type PreviewSettings interface {
 	Remake(context.Context, settings.Actor) error
 	RetryFailed(context.Context, settings.Actor) error
 	TopUp(context.Context) (complete bool, err error)
-	Choices(ctx context.Context, atOnce int, searchFaces bool, asked media.PreviewQuality) (previews.Choices, error)
+	Choices(ctx context.Context, atOnce int, searchFaces, numbers bool) (previews.Choices, error)
 	PhotoToCompare(ctx context.Context, userID, assetID string, not []string, memory int64) (string, media.Original, error)
 }
 
@@ -113,7 +113,7 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 		}
 		var choices previews.Choices
 		if err == nil {
-			choices, err = dependencies.PreviewSettings.Choices(request.Context(), limits.Pace.AtOnce(here), searchFaces, media.PreviewQuality(request.URL.Query().Get("quality")))
+			choices, err = dependencies.PreviewSettings.Choices(request.Context(), limits.Pace.AtOnce(here), searchFaces, request.URL.Query().Get("numbers") == "true")
 		}
 		if err != nil {
 			writePreviewSettingsUnavailable(writer, request, dependencies, err)
