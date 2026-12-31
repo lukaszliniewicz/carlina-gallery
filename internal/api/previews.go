@@ -34,7 +34,7 @@ type PreviewSettings interface {
 	Remake(context.Context, settings.Actor) error
 	RetryFailed(context.Context, settings.Actor) error
 	TopUp(context.Context) (complete bool, err error)
-	Choices(ctx context.Context, atOnce int, searchFaces bool) (previews.Choices, error)
+	Choices(ctx context.Context, atOnce int, searchFaces bool, asked media.PreviewQuality) (previews.Choices, error)
 	PhotoToCompare(ctx context.Context, userID, assetID string, not []string, memory int64) (string, media.Original, error)
 }
 
@@ -113,7 +113,7 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 		}
 		var choices previews.Choices
 		if err == nil {
-			choices, err = dependencies.PreviewSettings.Choices(request.Context(), limits.Pace.AtOnce(here), searchFaces)
+			choices, err = dependencies.PreviewSettings.Choices(request.Context(), limits.Pace.AtOnce(here), searchFaces, media.PreviewQuality(request.URL.Query().Get("quality")))
 		}
 		if err != nil {
 			writePreviewSettingsUnavailable(writer, request, dependencies, err)
@@ -136,7 +136,7 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 		}
 		if !wanted.Valid() || wanted.LargeInAdvance == nil {
 			writeError(writer, request, http.StatusBadRequest, "invalid_preview_settings",
-				"format must be jpeg or jxl, quality compact, balanced or fine, and large_in_advance true or false")
+				"format must be jpeg or jxl, quality compact, balanced, fine or a number from q50 to q95, and large_in_advance true or false")
 			return
 		}
 		err := dependencies.PreviewSettings.Save(request.Context(), actor, wanted.PreviewEncoding, *wanted.LargeInAdvance)

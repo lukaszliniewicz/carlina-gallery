@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -68,6 +69,19 @@ var usualBytes = map[media.PreviewEncoding]map[media.PreviewSize]float64{
 	{Format: media.PreviewJXL, Quality: media.QualityFine}:      {media.PreviewSmall: 46e3, media.PreviewMedium: 95e3, media.PreviewLarge: 731e3},
 }
 
+// usual returns those averages also for a number between or beyond the measured ones. The
+// size of a file grows by about the same factor with each step.
+func usual(encoding media.PreviewEncoding, size media.PreviewSize) float64 {
+	encoding = encoding.For(size)
+	if encoding.Quality.OwnNumber() == 0 {
+		return usualBytes[encoding][size]
+	}
+	lower, upper, part := encoding.Between(size)
+	from := usualBytes[media.PreviewEncoding{Format: encoding.Format, Quality: lower}][size]
+	to := usualBytes[media.PreviewEncoding{Format: encoding.Format, Quality: upper}][size]
+	return from * math.Pow(to/from, part)
+}
+
 // The seconds for one photo at a time are those of an Intel Xeon E3-1245 v3 for JPEGs of
 // 12 and 24 megapixels.
 const (
@@ -121,12 +135,23 @@ func (choice Choice) makingSeconds() (seconds float64) {
 }
 
 // Choices says what each choice means. atOnce is how many photos are read at a time.
-func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFaces bool) (Choices, error) {
+// asked can be a quality with a number of its own. The one that applies is there anyway.
+func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFaces bool, asked media.PreviewQuality) (Choices, error) {
+	chosen, err := repository.Settings(ctx)
+	if err != nil {
+		return Choices{}, fmt.Errorf("what the choices for previews mean: %w", err)
+	}
+	qualities := slices.Clone(media.Qualities)
+	for _, own := range []media.PreviewQuality{chosen.Quality, asked} {
+		if own.OwnNumber() > 0 && !slices.Contains(qualities, own) {
+			qualities = append(qualities, own)
+		}
+	}
 	var found Choices
 	var slower float64
 	var there map[media.PreviewSize]int
 	scale, stored := map[media.PreviewSize]float64{}, map[media.PreviewSize]float64{}
-	err := pgx.BeginTxFunc(ctx, repository.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) (err error) {
+	err = pgx.BeginTxFunc(ctx, repository.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(transaction pgx.Tx) (err error) {
 		if there, err = readScale(ctx, transaction, scale, stored); err != nil {
 			return err
 		}
@@ -142,11 +167,11 @@ func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFac
 	found.Ready = there[media.PreviewMedium]
 	found.Measured = found.Ready >= enoughPhotos
 	for _, format := range media.PreviewFormats {
-		for _, quality := range media.Qualities {
+		for _, quality := range qualities {
 			for _, inAdvance := range []bool{false, true} {
 				choice := Choice{PreviewEncoding: media.PreviewEncoding{Format: format, Quality: quality}, LargeInAdvance: inAdvance}
 				choice.Score, choice.EncoderQuality = choice.PreviewEncoding.Score(), choice.PreviewEncoding.EncoderQuality()
-				bytes := func(size media.PreviewSize) float64 { return scale[size] * usualBytes[choice.For(size)][size] }
+				bytes := func(size media.PreviewSize) float64 { return scale[size] * usual(choice.PreviewEncoding, size) }
 				each := bytes(media.PreviewSmall) + bytes(media.PreviewMedium)
 				replaced := stored[media.PreviewSmall] + stored[media.PreviewMedium]
 				opens := bytes(media.PreviewLarge)/lineBytesPerSecond + screenSeconds
@@ -224,7 +249,7 @@ func readScale(ctx context.Context, transaction pgx.Tx, scale, stored map[media.
 		return nil, err
 	}
 	photos = map[media.PreviewSize]int{}
-	usual := map[media.PreviewSize]float64{}
+	expected := map[media.PreviewSize]float64{}
 	var size media.PreviewSize
 	var encoding media.PreviewEncoding
 	var count int
@@ -232,16 +257,16 @@ func readScale(ctx context.Context, transaction pgx.Tx, scale, stored map[media.
 	if _, err := pgx.ForEachRow(rows, []any{&size, &encoding.Format, &encoding.Quality, &count, &bytes}, func() error {
 		photos[size] += count
 		stored[size] += bytes
-		usual[size] += float64(count) * usualBytes[encoding][size]
+		expected[size] += float64(count) * usual(encoding, size)
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 	otherwise := 1.0
 	for _, size := range []media.PreviewSize{media.PreviewSmall, media.PreviewMedium, media.PreviewLarge} {
-		if usual[size] > 0 {
+		if expected[size] > 0 {
 			// Photos with many details have them in every size, and most have no large preview.
-			otherwise = blend(photos[size], stored[size]/usual[size], otherwise)
+			otherwise = blend(photos[size], stored[size]/expected[size], otherwise)
 		}
 		scale[size] = otherwise
 	}

@@ -719,6 +719,38 @@ func (f *fixture) encodings(t *testing.T, photo testsupport.Photo) map[media.Pre
 	return encodings
 }
 
+func TestPicturesWithANumberOfTheirOwn(t *testing.T) {
+	f := newFixture(t)
+	own := media.PreviewEncoding{Format: media.PreviewJXL, Quality: "q72"}
+	if err := f.previews.Save(t.Context(), f.administrator(t), own, true); err != nil {
+		t.Fatal(err)
+	}
+	photo := f.photo(t)
+	f.request(t, photo, true, PriorityNew)
+	f.make(t)
+	balanced := media.PreviewEncoding{Format: media.PreviewJXL, Quality: media.QualityBalanced}
+	want := map[media.PreviewSize]media.PreviewEncoding{media.PreviewSmall: balanced, media.PreviewMedium: balanced, media.PreviewLarge: own}
+	if got := f.encodings(t, photo); !maps.Equal(got, want) {
+		t.Errorf("encodings = %v, want %v", got, want)
+	}
+	if status, err := f.previews.Status(t.Context()); err != nil || status.Others != 0 || status.Waiting != 0 || status.Quality != "q72" {
+		t.Errorf("status = %+v, %v", status, err)
+	}
+	// The one that applies is among the choices, next to another that somebody tries.
+	choices, err := f.previews.Choices(t.Context(), 1, false, "q90")
+	if err != nil || len(choices.Choices) != 2*2*(len(media.Qualities)+2) {
+		t.Fatalf("choices = %+v, %v", choices, err)
+	}
+	if last := choices.Choices[len(choices.Choices)-1]; last.Quality != "q90" || last.EncoderQuality != 90 || last.Score != 0 || last.Bytes == 0 {
+		t.Errorf("the last choice = %+v", last)
+	}
+	for _, unknown := range []string{"q49", "q100", "72"} {
+		if _, err := f.pool.Exec(t.Context(), `UPDATE carlina.previews SET quality = $1`, unknown); err == nil {
+			t.Errorf("the database takes %q", unknown)
+		}
+	}
+}
+
 func TestAnotherFormatIsForNewPicturesUntilTheOthersAreMadeAgain(t *testing.T) {
 	f := newFixture(t)
 	actor := f.administrator(t)

@@ -476,7 +476,7 @@ type settingsInput struct {
 	RescanMinutes    *int                 `json:"rescan_minutes,omitempty" jsonschema:"how often the folders are looked through"`
 	Pace             importsettings.Pace  `json:"pace,omitempty" jsonschema:"full reads a photo for each processor, as far as the memory goes. background leaves most of the computer to other programs"`
 	PreviewFormat    media.PreviewFormat  `json:"preview_format,omitempty" jsonschema:"jpeg, or jxl, which takes less space. Who cannot read JPEG XL gets a JPEG that is made at that moment"`
-	PreviewQuality   media.PreviewQuality `json:"preview_quality,omitempty" jsonschema:"compact, balanced or fine"`
+	PreviewQuality   media.PreviewQuality `json:"preview_quality,omitempty" jsonschema:"compact, balanced or fine. Or a number of its own for the encoder, from q50 to q95"`
 	LargeInAdvance   *bool                `json:"large_previews_in_advance,omitempty" jsonschema:"or else a large one is made when somebody opens the photo"`
 	Faces            *bool                `json:"faces,omitempty" jsonschema:"search photos for faces. Somebody can choose a stronger model for it in the settings, after reading its terms"`
 	MapStyle         *string              `json:"map_style,omitempty" jsonschema:"address of a MapLibre style, such as https://tiles.openfreemap.org/styles/liberty, or empty for no map. Its server learns which areas people look at"`

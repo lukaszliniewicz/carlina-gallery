@@ -278,7 +278,7 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 		contents, photo := facePicture(t, "group.jpg")
 		size := photo.Bounds().Size()
 		for _, format := range PreviewFormats {
-			samples, err := renderer.RenderSamples(t.Context(), previewSource(contents, size.X, size.Y, imageformat.FormatJPEG), format)
+			samples, err := renderer.RenderSamples(t.Context(), previewSource(contents, size.X, size.Y, imageformat.FormatJPEG), format, []PreviewQuality{"q60", QualityCompact, QualityBalanced, "q80", QualityFine, "q95"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -290,7 +290,7 @@ func TestRenderPreviewsWithLibvips(t *testing.T) {
 				t.Error("the original without loss has metadata")
 			}
 			smaller := 0
-			for _, quality := range Qualities {
+			for _, quality := range []PreviewQuality{"q60", QualityCompact, QualityBalanced, "q80", QualityFine, "q95"} {
 				sample := samples.Pictures[quality]
 				if len(sample) <= smaller || len(sample) >= len(samples.Original) {
 					t.Errorf("%s as %s has %d bytes after %d", quality, format, len(sample), smaller)

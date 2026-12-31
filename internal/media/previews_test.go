@@ -189,17 +189,18 @@ func TestRenderPreviewsReadsTheOriginalOnce(t *testing.T) {
 func TestSamplesAreTheLargePreviewInEveryQuality(t *testing.T) {
 	t.Parallel()
 	for format, want := range map[PreviewFormat][]string{
-		PreviewJPEG: {"compact.jpg[jpegli=68]", "balanced.jpg[jpegli=79]", "fine.jpg[jpegli=88]"},
-		PreviewJXL:  {"compact.jxl[Q=67,effort=3,keep=none]", "balanced.jxl[Q=76,effort=3,keep=none]", "fine.jxl[Q=85,effort=3,keep=none]"},
+		PreviewJPEG: {"compact.jpg[jpegli=68]", "balanced.jpg[jpegli=79]", "fine.jpg[jpegli=88]", "q72.jpg[jpegli=72]"},
+		PreviewJXL:  {"compact.jxl[Q=67,effort=3,keep=none]", "balanced.jxl[Q=76,effort=3,keep=none]", "fine.jxl[Q=85,effort=3,keep=none]", "q72.jxl[Q=72,effort=3,keep=none]"},
 	} {
 		runner := &previewRunner{}
 		renderer, root := previewRenderer(t, runner)
-		samples, err := renderer.RenderSamples(t.Context(), previewSource([]byte("photo"), 6000, 4000, imageformat.FormatNEF), format)
+		qualities := append(slices.Clone(Qualities), "q72")
+		samples, err := renderer.RenderSamples(t.Context(), previewSource([]byte("photo"), 6000, 4000, imageformat.FormatNEF), format, qualities)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var got []string
-		for _, quality := range Qualities {
+		for _, quality := range qualities {
 			got = append(got, string(samples.Pictures[quality]))
 		}
 		if original := string(samples.Original); samples.Width != 2560 || samples.Height != 1706 || original != "original.png"+losslessPNG || !slices.Equal(got, want) {
@@ -240,9 +241,43 @@ func TestPreviewsAreWrittenAsChosen(t *testing.T) {
 			t.Errorf("%s: compact %v, balanced %v, fine %v", format, compact, balanced, fine)
 		}
 	}
-	for _, unknown := range []PreviewEncoding{{}, {"webp", QualityFine}, {PreviewJPEG, "libjpeg-85"}} {
+	for _, unknown := range []PreviewEncoding{
+		{}, {"webp", QualityFine}, {"webp", "q72"}, {PreviewJPEG, "libjpeg-85"},
+		{PreviewJPEG, "q49"}, {PreviewJPEG, "q96"}, {PreviewJPEG, "q072"}, {PreviewJPEG, "q+72"}, {PreviewJPEG, "72"}, {PreviewJPEG, "q7,effort=9"},
+	} {
 		if unknown.Valid() {
 			t.Errorf("%v is valid", unknown)
+		}
+	}
+}
+
+func TestAnOwnNumberIsForLargePreviewsAndNeverSpoilsTheGrid(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		format        PreviewFormat
+		quality       PreviewQuality
+		small, large  string
+		score         int
+		smallIsNumber bool
+	}{
+		{PreviewJPEG, "q50", "[jpegli=83]", "[jpegli=50]", 0, false},
+		{PreviewJPEG, "q68", "[jpegli=83]", "[jpegli=68]", 70, false},
+		{PreviewJPEG, "q74", "[jpegli=83]", "[jpegli=74]", 73, false},
+		{PreviewJPEG, "q82", "[jpegli=83]", "[jpegli=82]", 77, false},
+		{PreviewJPEG, "q88", "[jpegli=88]", "[jpegli=88]", 81, true},
+		{PreviewJXL, "q95", "[Q=95,effort=3,keep=none]", "[Q=95,effort=3,keep=none]", 0, true},
+	} {
+		encoding := PreviewEncoding{test.format, test.quality}
+		if !encoding.Valid() {
+			t.Errorf("%v is not valid", encoding)
+		}
+		small, large := encoding.options(PreviewSmall), encoding.options(PreviewLarge)
+		if small != test.small || large != test.large || encoding.Score() != test.score {
+			t.Errorf("%v: small %s, large %s, score %d, want %s, %s, %d", encoding, small, large, encoding.Score(), test.small, test.large, test.score)
+		}
+		// What is saved about a file has to say how it was made.
+		if own := encoding.For(PreviewSmall).Quality == test.quality; own != test.smallIsNumber {
+			t.Errorf("%v: the small one is saved as %s", encoding, encoding.For(PreviewSmall).Quality)
 		}
 	}
 }

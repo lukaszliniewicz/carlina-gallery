@@ -16,7 +16,7 @@ func TestWhatTheChoicesMeanForAGallery(t *testing.T) {
 	read := func(atOnce int) {
 		t.Helper()
 		var err error
-		if choices, err = f.previews.Choices(t.Context(), atOnce, false); err != nil {
+		if choices, err = f.previews.Choices(t.Context(), atOnce, false, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
