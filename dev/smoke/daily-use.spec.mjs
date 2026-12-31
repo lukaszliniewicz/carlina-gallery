@@ -605,7 +605,8 @@ test('make a folder, move folders and photos, and take everything back', async (
 
   // With a mouse, somebody can also drag it to a folder in the sidebar. A phone has no room for that.
   if (testInfo.project.name === 'desktop') {
-    await button(page, 'Back to the photos').click();
+    await expect(viewer).toBeHidden(); // The only photo had left the folder, and the viewer has closed.
+    await expect(tiles(page)).toHaveCount(1);
     const tree = page.getByRole('navigation', { name: 'Folders', exact: true });
     await tiles(page).first().dragTo(tree.getByRole('link', { name: /^Garden/ }));
     await says(page, '1 photo moved to “Garden”, together with 1 other file');
