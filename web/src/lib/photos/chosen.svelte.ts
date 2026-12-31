@@ -67,9 +67,16 @@ export class Chosen {
   /** What lets go of the photos that are chosen now. Those that somebody chooses before it is called stay. */
   release() {
     const { turn, everything } = this;
+    const exceptions = everything ? [...this.marked.keys()] : [];
     return () => {
-      if (!this.everything) for (const [id, since] of [...this.marked]) if (since <= turn) this.marked.delete(id);
-      if (this.everything ? everything : !this.count) this.clear();
+      if (!this.everything) {
+        for (const [id, since] of [...this.marked]) if (since <= turn) this.marked.delete(id);
+        if (!this.count) this.clear();
+      } else if (everything) {
+        const since = exceptions.filter((id) => this.has(id));
+        this.clear();
+        for (const id of since) this.marked.set(id, this.turn);
+      }
     };
   }
 

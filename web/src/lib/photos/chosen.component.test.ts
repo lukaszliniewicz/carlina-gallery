@@ -59,6 +59,13 @@ describe('chosen photos', () => {
     chosen.all();
     release();
     expect(chosen.everything).toBe(true);
+
+    // All but two of them, and one of these two is chosen since.
+    chosen.mark([one, two], false);
+    release = chosen.release();
+    chosen.mark([two], true);
+    release();
+    expect(chosen.which()).toEqual({ photos: [two.id] });
   });
 
   it('are asked for once when the page loads them already, and only the last one is chosen if that fails', async () => {
