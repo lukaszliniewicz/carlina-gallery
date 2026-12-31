@@ -42,6 +42,7 @@ describe('the file for Compose', () => {
   it('gives each folder a name of its own that the gallery shows', () => {
     expect(nameOf('/mnt/archive/', ['Pictures'])).toBe('archive');
     expect(nameOf('/mnt/Pictures', ['Pictures', 'Pictures 2'])).toBe('Pictures 3');
+    expect(nameOf('/mnt/Cafe\u0301', ['Caf\u00e9'])).toBe('Cafe\u0301 2'); // The same name, written in two ways
     expect(nameOf('/home/me/.photos', [])).toBe('photos');
     expect([nameOf('/', []), nameOf('D:\\', []), nameOf('/mnt/..', [])]).toEqual(['Photos', 'Photos', 'mnt']);
   });

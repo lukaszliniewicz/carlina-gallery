@@ -5,7 +5,8 @@ const quoted = (text: string) => `'${text.replaceAll("'", "''").replaceAll('$', 
 export function nameOf(path: string, taken: string[]): string {
   const name = path.split(/[/\\]/).findLast((part) => part && !/^[a-z]:$/i.test(part) && !/^\.+$/.test(part))?.replace(/^\.+/, '') ?? 'Photos';
   let free = name;
-  for (let n = 2; taken.includes(free); n += 1) free = `${name} ${n}`;
+  // The gallery shows an accent as one character with its letter, and a folder can have it as two.
+  for (let n = 2; taken.includes(free.normalize('NFC')); n += 1) free = `${name} ${n}`;
   return free;
 }
 
