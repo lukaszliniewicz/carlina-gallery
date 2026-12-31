@@ -4,6 +4,7 @@
   import { goto } from '$app/navigation';
   import { roughly } from '../arrivals/duration';
   import type { AuthenticatedSession } from '../auth';
+  import { keepTrying } from '../keep-trying';
   import { getMap, OPEN_FREE_MAP_STYLE, saveMap } from '../maps';
   import { session } from '../session.svelte';
   import { settingsRequest } from '../settings-api';
@@ -16,6 +17,8 @@
 
   type Pace = 'full' | 'background';
   type Limits = { pace: Pace; computer: { at_once: Record<Pace, number> } };
+  const parts = ['search', 'faces', 'map', 'pace'] as const;
+  type Part = (typeof parts)[number];
   type Model = { state: 'absent' | 'fetching' | 'ready'; bytes: number; problem: string; photos: number; seconds: number };
 
   const words = $derived(t.setup.more);
@@ -23,23 +26,33 @@
 
   let model = $state.raw<Model>();
   let limits = $state.raw<Limits>();
-  /** What applies at present. A part is missing if the gallery has not said so. */
-  const now: { search?: boolean; faces?: boolean; map?: boolean; pace?: Pace } = {};
+  /** What applies at present. A part is missing until the gallery has said so, and nobody can change it before. */
+  const now = $state<{ search?: boolean; faces?: boolean; map?: boolean; pace?: Pace }>({});
+  /** The parts that could not be loaded so far */
+  const late = $state<Partial<Record<Part, boolean>>>({});
   const wanted = $state<{ search: boolean; faces: boolean; map: boolean; pace: Pace }>({ search: false, faces: false, map: false, pace: 'full' });
-  let loaded = $state(false);
+  const asked = $derived(parts.every((part) => now[part] !== undefined || late[part]));
+  let left = false;
   let saving = $state(false);
   let failed = $state.raw<string[]>([]);
 
   const possible = $derived(!!model && model.problem !== 'not_possible');
 
-  onMount(async () => {
-    await Promise.allSettled([
-      settingsRequest<Model>('ai/search/own').then((found) => { model = found; now.search = wanted.search = found.state !== 'absent'; }),
-      settingsRequest<{ enabled: boolean }>('faces').then(({ enabled }) => { now.faces = wanted.faces = enabled; }),
-      getMap().then(({ style_url }) => { now.map = wanted.map = style_url !== ''; }),
-      settingsRequest<Limits>('importing').then((found) => { limits = found; now.pace = wanted.pace = found.pace; })
-    ]);
-    loaded = true;
+  onMount(() => {
+    const ask = <T>(part: Part, load: () => Promise<T>, show: (found: T) => void) => keepTrying(load, (found) => {
+      show(found);
+      late[part] = false;
+    }, () => (late[part] = true));
+    const stops = [
+      ask('search', () => settingsRequest<Model>('ai/search/own'), (found) => { model = found; now.search = wanted.search = found.state !== 'absent'; }),
+      ask('faces', () => settingsRequest<{ enabled: boolean }>('faces'), ({ enabled }) => { now.faces = wanted.faces = enabled; }),
+      ask('map', getMap, ({ style_url }) => { now.map = wanted.map = style_url !== ''; }),
+      ask('pace', () => settingsRequest<Limits>('importing'), (found) => { limits = found; now.pace = wanted.pace = found.pace; })
+    ];
+    return () => {
+      left = true;
+      for (const stop of stops) stop();
+    };
   });
 
   async function save(event: SubmitEvent) {
@@ -61,7 +74,7 @@
       }
     };
     const map = wanted.map && !now.map;
-    for (const key of ['search', 'faces', 'map', 'pace'] as const) {
+    for (const key of parts) {
       if (now[key] === undefined || now[key] === wanted[key]) continue;
       try {
         await changes[key]();
@@ -74,14 +87,17 @@
     saving = false;
     if (failed.length) return;
     leaveBehind('previews', 'search', 'faces');
+    if (left) return;
     // Only a page that is loaded anew may use another map server. Uploads would not survive that.
     if (map && !uploads.busy) location.assign('/');
     else await goto('/');
   }
 </script>
 
+{#snippet again(part: Part)}{#if late[part]} {t.common.tryingAgain}{/if}{/snippet}
+
 <form class="settings-form" onsubmit={save}>
-  <fieldset disabled={!loaded || saving}>
+  <fieldset disabled={!asked || saving}>
     <div class="with-more">
       <label class="choice">
         <input type="checkbox" bind:checked={wanted.search} disabled={!possible} />
@@ -90,7 +106,7 @@
           <small>
             {words.search}
             {#if model && !possible}{t.ai.own.problems.not_possible}
-            {:else if model?.photos}{t.ai.own.time(model.photos, roughly(model.seconds / 60))}{/if}
+            {:else if model?.photos}{t.ai.own.time(model.photos, roughly(model.seconds / 60))}{/if}{@render again('search')}
           </small>
         </span>
       </label>
@@ -101,14 +117,14 @@
     </div>
     <div class="with-more">
       <label class="choice">
-        <input type="checkbox" bind:checked={wanted.faces} />
-        <span><strong>{words.names.faces}</strong><small>{words.faces}</small></span>
+        <input type="checkbox" bind:checked={wanted.faces} disabled={now.faces === undefined} />
+        <span><strong>{words.names.faces}</strong><small>{words.faces}{@render again('faces')}</small></span>
       </label>
       <Explain about={words.names.faces}><p>{t.faceSettings.help}</p><p>{words.stronger}</p></Explain>
     </div>
     <label class="choice">
-      <input type="checkbox" bind:checked={wanted.map} />
-      <span><strong>{words.names.map}</strong><small>{words.map}</small></span>
+      <input type="checkbox" bind:checked={wanted.map} disabled={now.map === undefined} />
+      <span><strong>{words.names.map}</strong><small>{words.map}{@render again('map')}</small></span>
     </label>
     {#if limits}
       <div class="pace" role="radiogroup" aria-labelledby="{id}-pace">

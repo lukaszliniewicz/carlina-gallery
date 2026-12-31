@@ -22,8 +22,10 @@
   const number = $derived(ownNumber(previews.choice.quality) ?? chosen?.encoder_quality ?? 79);
   const behind = $derived(qualities.map((quality) => previews.meaningOf({ ...previews.choice, quality })?.encoder_quality));
 
+  // The page keeps asking what applies. Only another number opens this again after somebody has closed it.
+  const applied = $derived(ownNumber(previews.now?.quality));
   $effect(() => {
-    if (ownNumber(previews.now?.quality)) advanced = true;
+    if (applied) advanced = true;
   });
 </script>
 

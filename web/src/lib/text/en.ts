@@ -271,7 +271,7 @@ export const en = {
       explain: 'The gallery runs in a container and sees only the folders that you give it. That takes a small file on the server.',
       folder: 'Folder on the server',
       folderHelp: 'With its whole path. For Windows, that is for example C:\\Users\\me\\Pictures.',
-      file: 'Save this as compose.override.yaml, next to compose.yaml. If the file is there already, add only the last four lines to it.',
+      file: 'Save this as compose.override.yaml, next to compose.yaml. If the file is there already, add only the last four lines to it, under “volumes:” in the part for “gallery”. If that line is missing there, add it as well.',
       run: 'Then run this in the same place:',
       waits: 'The gallery starts anew then, which takes a moment. Your folder appears here by itself.',
       another: 'Give the gallery another folder',

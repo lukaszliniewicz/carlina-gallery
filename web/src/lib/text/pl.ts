@@ -259,7 +259,7 @@ export const pl: Text = {
       explain: 'Galeria działa w kontenerze i widzi tylko te foldery, które jej udostępnisz. Potrzebny jest do tego mały plik na serwerze.',
       folder: 'Folder na serwerze',
       folderHelp: 'Z całą ścieżką. W systemie Windows to na przykład C:\\Users\\ja\\Pictures.',
-      file: 'Zapisz to jako compose.override.yaml, obok pliku compose.yaml. Jeśli taki plik już jest, dopisz do niego tylko cztery ostatnie wiersze.',
+      file: 'Zapisz to jako compose.override.yaml, obok pliku compose.yaml. Jeśli taki plik już jest, dopisz do niego tylko cztery ostatnie wiersze, pod „volumes:” w części „gallery”. Jeśli brakuje tam tego wiersza, dodaj go także.',
       run: 'Potem uruchom to w tym samym miejscu:',
       waits: 'Galeria uruchomi się wtedy na nowo, co chwilę potrwa. Twój folder sam się tu pojawi.',
       another: 'Udostępnij galerii inny folder',
