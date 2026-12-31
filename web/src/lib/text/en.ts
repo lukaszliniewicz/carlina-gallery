@@ -21,6 +21,8 @@ export const en = {
     close: 'Close',
     explain: (about: string) => `More about this: ${about}`,
     save: 'Save',
+    copy: 'Copy',
+    copied: 'Copied',
     undo: 'Undo',
     open: 'Open',
     tryAgain: 'Try again',
@@ -217,6 +219,83 @@ export const en = {
     noLibraryHelp: 'Ask the person who runs this gallery for access.'
   },
 
+  /** The way through a new gallery */
+  setup: {
+    title: 'Setting up',
+    steps: { photos: 'Your photos', previews: 'How they look', more: 'What else it does' },
+    next: 'Go on',
+    later: 'Finish later',
+
+    photos: {
+      title: 'Where are your photos?',
+      help: 'They stay where they are, and the gallery shows them. You can add as many places as you like, now or later.',
+      nextcloud: { name: 'In Nextcloud', help: 'At home or with a provider' },
+      server: { name: 'In a folder on this server', help: 'Also on a drive or a network share that is connected to it' },
+      device: { name: 'On the device in front of you', help: 'You upload them, and the gallery keeps them itself' },
+      coming: 'These photos are coming in',
+      elsewhere: 'Are there more somewhere else?',
+      drop: 'Choose photos, or drop them anywhere on this page. They go on arriving while you look at the next steps.',
+      choose: 'Choose photos',
+      without: 'Go on without photos for now'
+    },
+
+    nextcloud: {
+      address: 'Address of your Nextcloud',
+      addressHelp: 'As in the browser. You can also paste the whole line from there.',
+      use: 'Use this Nextcloud',
+      look: 'Look for it on this server',
+      looking: 'Looking…',
+      found: 'There is a Nextcloud at this address. Is it yours?',
+      onlyPlain: 'Your Nextcloud answers only without encryption. If that is all right in your network, press the button again.',
+      notFound: 'There is none at the usual addresses of this server. Enter yours above.',
+      itself: 'The gallery runs in a container, and “localhost” is that container. Enter the address under which other devices in your network open this Nextcloud.',
+      onlyAtHome: 'An address with http:// only works in your own network. Use https:// for this one.',
+      at: (host: string) => `The gallery now works with the Nextcloud at ${host}.`,
+      account: 'Next, connect your account. Nextcloud opens in a window of its own and asks whether the gallery may have access.',
+      another: 'Use another Nextcloud',
+      behind: {
+        about: 'how the gallery works with Nextcloud',
+        access: 'You sign in to Nextcloud itself, so the gallery never sees your password. It gets one of its own, which you find in Nextcloud under “Security” and can withdraw there at any time.',
+        files: 'It reads your photos in the same way as the Nextcloud apps do. It changes files only in folders for which you allow that later.',
+        others: 'Other people connect their own accounts and choose their own folders.'
+      }
+    },
+
+    server: {
+      explain: 'The gallery runs in a container and sees only the folders that you give it. That takes a small file on the server.',
+      folder: 'Folder on the server',
+      folderHelp: 'With its whole path. For Windows, that is for example C:\\Users\\me\\Pictures.',
+      file: 'Save this as compose.override.yaml, next to compose.yaml. If the file is there already, add only the last four lines to it, under “volumes:” in the part for “gallery”. If that line is missing there, add it as well.',
+      run: 'Then run this in the same place:',
+      waits: 'The gallery starts anew then, which takes a moment. Your folder appears here by itself.',
+      another: 'Give the gallery another folder',
+      instructions: 'More about this, also for drives that you plug in now and then'
+    },
+
+    previews: {
+      title: 'How should your photos look?',
+      help: 'For quick pages, the gallery makes smaller copies of your photos. Your original files stay as they are. This is the best time to choose, because most of the copies are still to be made.'
+    },
+
+    more: {
+      title: 'What else should the gallery do?',
+      help: 'All of this can wait, and you can change it in the settings at any time.',
+      names: {
+        search: 'Find photos by what they show',
+        faces: 'Find people',
+        map: 'Show where photos were taken on a map',
+        pace: 'How much of this computer the gallery may take'
+      },
+      search: 'Look for “children on a beach”, without tags or names.',
+      faces: 'The gallery puts the faces of one person together, and you say who it is. Nothing of this leaves your server.',
+      map: 'Your browser gets the map from openfreemap.org, which learns which areas you look at. It gets no photos.',
+      stronger: 'It begins with a model that is there at once. A stronger one, with terms of its own, is in the settings.',
+      done: 'Show my photos',
+      problem: (names: string) => `This could not be saved: ${names}. Try again, or do it later in the settings.`,
+      anyway: 'Go to the photos'
+    }
+  },
+
   /** Nextcloud asks for permission in a window of its own. */
   nextcloudWindow: {
     opening: 'Opening Nextcloud…',
@@ -358,8 +437,6 @@ export const en = {
     address: 'Address',
     key: 'Key',
     other: 'The program needs an address and a key. It sends the key in the header “Authorization”, after the word “Bearer”.',
-    copy: 'Copy',
-    copied: 'Copied',
     finished: 'Done',
     never: 'Not used yet',
     used: (time: string, client?: string) => (client ? `Last used ${time} by ${client}` : `Last used ${time}`),

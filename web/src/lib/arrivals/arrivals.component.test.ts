@@ -1,11 +1,9 @@
 import { render, screen } from '@testing-library/svelte';
-import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer } from '../../test/fake-server';
 import { appRoutes, library, session as signedIn, uuid } from '../../test/fixtures';
 import { monthOfPhotos, summary } from '../../test/photos';
 import type { PublicConfig } from '../auth';
-import PhotoFolders from '../PhotoFolders.svelte';
 import Photos from '../photos/Photos.svelte';
 import { session } from '../session.svelte';
 import type { SourceStatus } from '../sources';
@@ -107,7 +105,7 @@ describe('photos on their way', () => {
   it('leads from an empty gallery to the choice of a folder', async () => {
     const { leave } = open([]);
     expect(await screen.findByText(/^Choose a folder on the server or in Nextcloud\./)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Add a folder with photos' }).getAttribute('href')).toBe('/settings/folders?first');
+    expect(screen.getByRole('link', { name: 'Add a folder with photos' }).getAttribute('href')).toBe('/setup');
     leave();
   });
 
@@ -121,38 +119,4 @@ describe('photos on their way', () => {
   it('tells a time that is easy to remember', () => {
     expect([1, 2.2, 13, 88, 100, 9.4 * 60, 40 * 60].map(roughly)).toEqual([undefined, '2 minutes', '15 minutes', '90 minutes', '2 hours', '9 hours', '2 days']);
   });
-});
-
-it('goes back to the photos after the first folder', async () => {
-  const server = fakeServer({
-    'GET /api/v1/sources': { sources: [] },
-    'GET /api/v1/sources/local-roots': { roots: [{ id: 'family', label: 'Family archive' }] },
-    'POST /api/v1/sources/local-roots/family/directories': { path: '/', directories: [] },
-    'POST /api/v1/sources': { created: true, binding: folder({ checked_at: undefined }) }
-  });
-  const onfirst = vi.fn();
-  render(PhotoFolders, { auth: signedIn({ user: { system_role: 'admin' } }), nextcloudEnabled: false, onfirst });
-  const person = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-  await person.click(await screen.findByRole('button', { name: 'Add all of it' }));
-  await vi.waitFor(() => expect(onfirst).toHaveBeenCalledOnce());
-  expect(server.calls('POST /api/v1/sources')).toHaveLength(1);
-});
-
-it('stays where somebody has gone while the first folder was being saved', async () => {
-  const { promise, resolve } = Promise.withResolvers<unknown>();
-  const server = fakeServer({
-    'GET /api/v1/sources': { sources: [] },
-    'GET /api/v1/sources/local-roots': { roots: [{ id: 'family', label: 'Family archive' }] },
-    'POST /api/v1/sources/local-roots/family/directories': { path: '/', directories: [] },
-    'POST /api/v1/sources': () => promise
-  });
-  const onfirst = vi.fn();
-  const page = render(PhotoFolders, { auth: signedIn({ user: { system_role: 'admin' } }), nextcloudEnabled: false, onfirst });
-  const person = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-  await person.click(await screen.findByRole('button', { name: 'Add all of it' }));
-  await vi.waitFor(() => expect(server.calls('POST /api/v1/sources')).toHaveLength(1));
-  page.unmount();
-  resolve({ created: true, binding: folder({ checked_at: undefined }) });
-  await vi.advanceTimersByTimeAsync(20);
-  expect(onfirst).not.toHaveBeenCalled();
 });

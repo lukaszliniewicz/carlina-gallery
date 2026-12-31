@@ -16,12 +16,15 @@
     intent,
     csrfToken = '',
     label,
+    main = false,
     oncompleted,
     disabled = false
   }: {
     intent: 'login' | 'link';
     csrfToken?: string;
     label: string;
+    /** Whether this is what the page is for. */
+    main?: boolean;
     oncompleted: (result: CompletedResult) => void;
     disabled?: boolean;
   } = $props();
@@ -204,7 +207,7 @@
 
 <div>
   <div class="actions">
-    <button class="secondary-action" type="button" onclick={begin} disabled={running || cancelling || disabled}>
+    <button class={main ? 'primary-action' : 'secondary-action'} type="button" onclick={begin} disabled={running || cancelling || disabled}>
       {running ? t.nextcloudWindow.waiting : label}
     </button>
     {#if running}<button class="quiet-action" type="button" onclick={() => void cancel()}>{t.common.cancel}</button>{/if}

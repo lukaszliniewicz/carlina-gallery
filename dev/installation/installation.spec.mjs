@@ -57,9 +57,24 @@ test('a new gallery takes an account, a library and a first photo', async ({ pag
   await page.getByLabel('Name of the library').fill('Family photos');
   await page.getByRole('button', { name: 'Create library' }).click();
 
-  await page.getByRole('button', { name: 'Upload', exact: true }).first().click();
+  // From here the setup leads on, without a look at the settings.
+  await expect(page.getByRole('heading', { name: 'Where are your photos?' })).toBeVisible();
+  await page.getByRole('button', { name: /^In a folder on this server/ }).click();
+  await page.getByLabel('Folder on the server').fill('/home/me/Pictures');
+  await expect(page.getByText("target: '/photos/Pictures'")).toBeVisible();
+  await page.getByRole('button', { name: /^On the device in front of you/ }).click();
+  await page.getByRole('button', { name: 'Choose photos', exact: true }).click();
   await page.getByRole('dialog').locator('input[type=file]').setInputFiles({ name: 'first-photo.png', mimeType: 'image/png', buffer: photo(1600, 1067) });
   await expect(page.getByRole('status').filter({ hasText: '1 photo uploaded' })).toBeVisible({ timeout: 90_000 });
+  await page.getByRole('link', { name: 'Go on', exact: true }).click();
+
+  await expect(page.getByRole('heading', { name: 'How should your photos look?' })).toBeVisible();
+  await page.getByRole('radio', { name: /^Finest/ }).check();
+  await page.getByRole('button', { name: 'Go on', exact: true }).click();
+
+  await expect(page.getByRole('heading', { name: 'What else should the gallery do?' })).toBeVisible();
+  await page.getByRole('checkbox', { name: /^Find people/ }).check();
+  await page.getByRole('button', { name: 'Show my photos', exact: true }).click();
   await expectPhoto(page);
 });
 

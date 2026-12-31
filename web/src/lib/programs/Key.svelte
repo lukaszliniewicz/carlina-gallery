@@ -1,6 +1,7 @@
 <!-- The key of a program, which the gallery shows only once, and what to do with it. -->
 <script lang="ts">
   import { t } from '../text';
+  import Copy from '../ui/Copy.svelte';
   import type { Program } from './api';
   import { instructions } from './choices';
 
@@ -9,16 +10,10 @@
   const address = `${location.origin}/mcp`;
   const clients = ['claude', 'opencode', 'codex', 'other'] as const;
   let client = $state<(typeof clients)[number]>('claude');
-  let copied = $state('');
 
   const known = $derived(instructions(address, program.key));
   const texts = $derived(client === 'other' ? [address, program.key] : [known[client].text]);
   const unprotected = location.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-
-  async function copy(text: string) {
-    await navigator.clipboard.writeText(text);
-    copied = text;
-  }
 
   let title = $state<HTMLElement>();
   $effect(() => title?.focus());
@@ -40,14 +35,9 @@
   {#each texts as text, index (text)}
     <div class="text">
       {#if client === 'other'}<b>{index ? t.programs.key : t.programs.address}</b>{/if}
-      <!-- A click chooses all of it, for browsers that do not let a page copy. -->
-      <pre><code>{text}</code></pre>
-      {#if navigator.clipboard}
-        <button class="secondary-action" type="button" onclick={() => copy(text)}>{copied === text ? t.programs.copied : t.programs.copy}</button>
-      {/if}
+      <Copy {text} />
     </div>
   {/each}
-  <span class="sr-only" role="status">{copied ? t.programs.copied : ''}</span>
   <div class="actions"><button class="primary-action" type="button" onclick={onclose}>{t.programs.finished}</button></div>
 </section>
 
@@ -64,21 +54,5 @@
     display: grid;
     justify-items: start;
     gap: 8px;
-  }
-
-  pre {
-    width: 100%;
-    margin: 0;
-    padding: 14px 16px;
-    border-radius: 8px;
-    background: var(--panel);
-    font: 15px/1.5 ui-monospace, 'Cascadia Mono', Menlo, monospace;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    user-select: all;
-  }
-
-  code {
-    font: inherit;
   }
 </style>
