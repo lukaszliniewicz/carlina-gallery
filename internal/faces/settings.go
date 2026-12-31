@@ -140,6 +140,8 @@ func (repository *Repository) DeleteAll(ctx context.Context, actor settings.Acto
 // libraries.
 type Status struct {
 	Enabled bool `json:"enabled"`
+	// Photos are all of them. Those that are not waiting are done, or failed.
+	Photos int `json:"photos"`
 	// Searched photos were seen by the current detector.
 	Searched int `json:"searched"`
 	// Waiting photos are searched in the background, or were and still need the
@@ -162,6 +164,8 @@ func (repository *Repository) Status(ctx context.Context) (Status, error) {
 	status := Status{Enabled: chosen.Enabled}
 	err = repository.pool.QueryRow(ctx, `
 		SELECT (
+			SELECT count(*) FROM carlina.assets WHERE state = 'active' AND current_revision_id IS NOT NULL
+		), (
 			SELECT count(*) FROM carlina.face_searches AS search
 			JOIN carlina.assets AS asset ON asset.current_revision_id = search.revision_id AND asset.state = 'active'
 			WHERE search.detector = $1
@@ -174,7 +178,7 @@ func (repository *Repository) Status(ctx context.Context) (Status, error) {
 			JOIN carlina.assets AS asset ON asset.current_revision_id = face.revision_id AND asset.state = 'active'
 			WHERE face.by_hand
 		)`, media.FaceDetector, media.CertainFace).
-		Scan(&status.Searched, &status.Faces, &status.ByHand)
+		Scan(&status.Photos, &status.Searched, &status.Faces, &status.ByHand)
 	if err != nil {
 		return Status{}, fmt.Errorf("count faces: %w", err)
 	}

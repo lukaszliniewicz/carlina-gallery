@@ -158,9 +158,11 @@ func (f *faceFixture) switchOn(t *testing.T, enabled bool) {
 	}
 }
 
+// expect leaves out how many photos there are, which has a test of its own.
 func (f *faceFixture) expect(t *testing.T, want faces.Status) {
 	t.Helper()
 	got, err := f.faces.Status(t.Context())
+	got.Photos = 0
 	if err != nil || got != want {
 		t.Fatalf("status = %+v, %v, want %+v", got, err, want)
 	}
@@ -261,6 +263,29 @@ func TestFacesOfANewPhotoAreFoundWhileItIsRead(t *testing.T) {
 	if files := f.cutOuts(t); len(files) != 2 || len(f.searched) != 1 {
 		t.Errorf("%d cut-outs, searched %d times", len(files), len(f.searched))
 	}
+}
+
+// A photo that was searched still waits for the vectors of its faces, so these two
+// numbers do not add up to all photos.
+func TestAPhotoCountsOnceWhileItsFacesWaitForVectors(t *testing.T) {
+	f := newFaceFixture(t)
+	count := func(photos, searched, waiting int) {
+		t.Helper()
+		if got, err := f.faces.Status(t.Context()); err != nil || got.Photos != photos || got.Searched != searched || got.Waiting != waiting {
+			t.Fatalf("status = %+v, %v, want %d photos, %d searched and %d waiting", got, err, photos, searched, waiting)
+		}
+	}
+	f.switchOn(t, true)
+	f.upload(t)
+	f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+	count(1, 1, 1)
+	trashed := f.unseenPhoto(t)
+	count(2, 1, 2)
+	f.SetTrashed(t, trashed.AssetID, true)
+	count(1, 1, 1)
+	f.maintain(t)
+	f.runAll(t)
+	count(1, 1, 0)
 }
 
 func TestAPhotoWithoutAFaceIsNotSearchedAgain(t *testing.T) {

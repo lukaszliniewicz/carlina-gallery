@@ -11,9 +11,9 @@ const folder = (number: number, path: string, now: Partial<SourceStatus>) => ({
   id: uuid(number), kind: 'local_readonly', root_path: path, root_label: 'Photos', library_name: library.library_name,
   status: { photos: 0, waiting: 0, failed: 0, checked_at: '2026-07-01T10:00:00Z', ...now }
 });
-const faces = { enabled: true, searched: 600, waiting: 400, failed: 2, model: { state: 'in_use', bytes: 1, fetched_bytes: 0, problem: '' } };
+const faces = { enabled: true, photos: 1000, waiting: 400, failed: 2, model: { state: 'in_use', bytes: 1, fetched_bytes: 0, problem: '' } };
 const model = { space_id: 's', name: 'SigLIP', works: true, fetching: false, ready: 30, waiting: 0, failed: 0 };
-const entry = { id: 'e', name: 'Holidays', writer: 'programs', state: 'waiting', photos: 40, done: 10, skipped: 0, failed: 0, working: [] };
+const entry = { id: 'e', name: 'Holidays', writer: 'programs', state: 'waiting', trial: null, photos: 40, done: 10, skipped: 0, failed: 0, working: [] };
 const answers = {
   'GET /api/v1/sources': { sources: [folder(401, 'archive', { photos: 1000, waiting: 9000 }), folder(402, 'phone', { photos: 7, waiting: 3, unavailable: { since: '2026-07-01T10:00:00Z', reason: 'not_reachable' } })] },
   'GET /api/v1/admin/settings/previews': { photos: 1007, waiting: 0, failed: 1 },
@@ -51,12 +51,33 @@ describe('progress', () => {
     server.on('GET /api/v1/admin/settings/faces', faces);
     await vi.advanceTimersByTimeAsync(5_100);
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-    server.on('GET /api/v1/admin/settings/faces', { ...faces, searched: 610, waiting: 390 });
+    server.on('GET /api/v1/admin/settings/faces', { ...faces, waiting: 390 });
     await vi.advanceTimersByTimeAsync(70_000);
     await waitFor(() => expect(part('Faces').textContent).toMatch(/610 of 1,000.*About \d+ minutes to go/));
     server.on('GET /api/v1/admin/settings/faces', status(503));
     await vi.advanceTimersByTimeAsync(5_100);
     expect(part('Faces').textContent).toContain('610 of 1,000');
+  });
+
+  it('says that the results of a trial wait for somebody', async () => {
+    const tried = { ...entry, trial: 10 };
+    fakeServer({ ...answers, 'GET /api/v1/queue': { entries: [tried, { ...tried, id: 'g', name: 'Sea', done: 9 }], writers: [] } });
+    render(Progress, { auth: session(), config });
+    const holidays = await waitFor(() => part('Descriptions: Holidays'));
+    expect(holidays.textContent).toContain('The trial is finished. Look at the results, and then let the other 30 photos follow.');
+    expect(holidays.textContent).not.toContain('Waiting for a connected program.');
+    expect(part('Descriptions: Sea').textContent).toContain('Waiting for a connected program.');
+  });
+
+  it('goes on with the rest while one part gets no answer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const server = fakeServer({ ...answers, 'GET /api/v1/admin/settings/previews': () => new Promise(() => {}) });
+    render(Progress, { auth: session(), config });
+    await waitFor(() => expect(part('Faces').textContent).toContain('600 of 1,000'));
+    server.on('GET /api/v1/admin/settings/faces', { ...faces, waiting: 390 });
+    await vi.advanceTimersByTimeAsync(5_100);
+    await waitFor(() => expect(part('Faces').textContent).toContain('610 of 1,000'));
   });
 
   it('asks only for what this person may know', async () => {

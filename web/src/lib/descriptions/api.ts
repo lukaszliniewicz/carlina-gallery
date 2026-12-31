@@ -47,6 +47,12 @@ export type Entry = Order & {
   may: { change: boolean };
 };
 
+/** The trial is over, and the other photos wait until somebody has looked at its results. */
+export function isTried({ trial, photos, done, skipped, failed }: Entry) {
+  const over = done + skipped + failed;
+  return trial !== null && over >= trial && over < photos;
+}
+
 export type Provider = { provider: string; name: string; models: string[]; allowed: Record<string, boolean> };
 
 export type Queue = { entries: Entry[]; writers: Provider[] };

@@ -2,7 +2,7 @@
 <script lang="ts">
   import { locale, t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
-  import { change, remove, type Entry } from './api';
+  import { change, isTried, remove, type Entry } from './api';
 
   let { entry, first, onchanged, onremoved }: {
     entry: Entry;
@@ -19,7 +19,7 @@
   const id = $props.id();
   const time = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
   const over = $derived(entry.done + entry.skipped + entry.failed);
-  const tried = $derived(entry.trial !== null && over >= entry.trial && over < entry.photos);
+  const tried = $derived(isTried(entry));
   const finished = $derived(entry.state === 'finished');
   const numbers = $derived([
     t.descriptions.progress(entry.done, entry.photos),

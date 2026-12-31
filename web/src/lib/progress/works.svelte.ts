@@ -1,10 +1,9 @@
 import { Pace } from '../arrivals/pace';
 import type { PublicConfig, AuthenticatedSession } from '../auth';
-import { queue } from '../descriptions/api';
+import { isTried, queue } from '../descriptions/api';
 import { ask } from '../request';
-import { settingsRequest } from '../settings-api';
 import { describeSource, momentOf } from '../source-status';
-import { listSources } from '../sources';
+import type { SourceBinding } from '../sources';
 import { t } from '../text';
 
 /** Something that the gallery does with many photos. */
@@ -28,25 +27,25 @@ export type Work = {
 };
 
 type Kind = 'photos' | 'previews' | 'faces' | 'search' | 'descriptions';
-type Faces = { enabled: boolean; searched: number; waiting: number; failed: number; model: { state: string; bytes: number; fetched_bytes: number; problem: string } };
+type Faces = { enabled: boolean; photos: number; waiting: number; failed: number; model: { state: string; bytes: number; fetched_bytes: number; problem: string } };
 type Search = { enabled: boolean; paused: boolean; models: { space_id: string; name: string; works: boolean; fetching: boolean; ready: number; waiting: number; failed: number }[] };
 
 /** What the gallery is doing, as far as this person may know. */
 export class Works {
   #found = $state<Partial<Record<Kind, Work[]>>>({});
-  /** Something has not been found out yet, because the server did not answer. */
-  problem = $state(false);
+  /** What has not been found out yet, because the server did not answer */
+  readonly #late = $state<Partial<Record<Kind, boolean>>>({});
   readonly #paces: Record<string, Pace> = {};
-  readonly #asks: Partial<Record<Kind, () => Promise<Work[]>>>;
+  readonly #asks: Partial<Record<Kind, (signal: AbortSignal) => Promise<Work[]>>>;
 
   constructor(person: AuthenticatedSession, config: PublicConfig) {
     const administrator = person.user.system_role === 'admin';
     const managed = person.memberships.filter(({ role }) => role === 'owner' || role === 'manager');
     this.#asks = {
-      ...(config.source_management_enabled && { photos: () => this.#photos() }),
-      ...(administrator && { previews: () => this.#previews(), faces: () => this.#faces() }),
-      ...(managed.length && { search: async () => (await Promise.all(managed.map((library) => this.#search(library)))).flat() }),
-      ...(person.memberships.some(({ role }) => role !== 'viewer') && { descriptions: () => this.#descriptions() })
+      ...(config.source_management_enabled && { photos: (signal) => this.#photos(signal) }),
+      ...(administrator && { previews: (signal) => this.#previews(signal), faces: (signal) => this.#faces(signal) }),
+      ...(managed.length && { search: async (signal) => (await Promise.all(managed.map((library) => this.#search(library, signal)))).flat() }),
+      ...(person.memberships.some(({ role }) => role !== 'viewer') && { descriptions: (signal) => this.#descriptions(signal) })
     };
   }
 
@@ -59,32 +58,35 @@ export class Works {
     return Object.keys(this.#asks).every((kind) => this.#found[kind as Kind]);
   }
 
-  /** Looks again and again until the returned function is called. */
+  get problem() {
+    return Object.values(this.#late).some(Boolean);
+  }
+
+  /** Looks again and again until the returned function is called. No part waits for another one. */
   follow(): () => void {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let left = false;
-    const look = async () => {
-      if (document.visibilityState !== 'hidden') {
-        await Promise.all(Object.entries(this.#asks).map(async ([kind, find]) => {
+    const under = new AbortController();
+    for (const [key, find] of Object.entries(this.#asks)) {
+      const kind = key as Kind;
+      const look = async () => {
+        if (document.visibilityState !== 'hidden') {
           // Without an answer, the last one stays.
-          const works = await find().catch(() => undefined);
-          if (works && !left) this.#found[kind as Kind] = works;
-        }));
-        this.problem = !this.known;
-      }
-      if (!left) timer = setTimeout(look, 5_000);
-    };
-    void look();
-    return () => {
-      left = true;
-      clearTimeout(timer);
-    };
+          const works = await find(under.signal).catch(() => this.#found[kind]);
+          if (under.signal.aborted) return;
+          this.#found[kind] = works;
+          this.#late[kind] = !works;
+        }
+        const timer = setTimeout(look, 5_000);
+        under.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+      };
+      void look();
+    }
+    return () => under.abort();
   }
 
   #left = (key: string, waiting: number, done: number) => (this.#paces[key] ??= new Pace()).left(waiting, done);
 
-  async #photos(): Promise<Work[]> {
-    return (await listSources()).sources.map((source) => {
+  async #photos(signal: AbortSignal): Promise<Work[]> {
+    return (await ask<{ sources: SourceBinding[] }>('/api/v1/sources', { signal })).sources.map((source) => {
       const { status, id } = source;
       const { name, place } = describeSource(source);
       const stopped = status.paused ? t.sources.paused : status.unavailable && t.sources.unavailableSince(momentOf(status.unavailable.since));
@@ -100,8 +102,8 @@ export class Works {
     });
   }
 
-  async #previews(): Promise<Work[]> {
-    const { photos, waiting, failed } = await settingsRequest<{ photos: number; waiting: number; failed: number }>('previews');
+  async #previews(signal: AbortSignal): Promise<Work[]> {
+    const { photos, waiting, failed } = await ask<{ photos: number; waiting: number; failed: number }>('/api/v1/admin/settings/previews', { signal });
     if (!photos) return [];
     return [{
       key: 'previews', title: t.settings.previews, to: '/settings/previews', done: photos - waiting, all: photos,
@@ -110,13 +112,13 @@ export class Works {
     }];
   }
 
-  async #faces(): Promise<Work[]> {
-    const { enabled, searched, waiting, failed, model } = await settingsRequest<Faces>('faces');
+  async #faces(signal: AbortSignal): Promise<Work[]> {
+    const { enabled, photos, waiting, failed, model } = await ask<Faces>('/api/v1/admin/settings/faces', { signal });
     if (!enabled) return [];
     const megabytes = (bytes: number) => Math.round(bytes / 1000 ** 2);
     return [{
-      key: 'faces', title: t.settings.faces, to: '/settings/faces', done: searched, all: searched + waiting,
-      minutes: this.#left('faces', waiting, searched + failed),
+      key: 'faces', title: t.settings.faces, to: '/settings/faces', done: photos - waiting, all: photos,
+      minutes: this.#left('faces', waiting, photos - waiting),
       says: model.state === 'fetching' && !model.problem ? t.ai.own.onTheWay(megabytes(model.fetched_bytes), megabytes(model.bytes))
         : waiting ? undefined : t.faceSettings.ready,
       stopped: model.problem ? t.progress.look : undefined,
@@ -124,8 +126,8 @@ export class Works {
     }];
   }
 
-  async #search({ library_id, library_name }: { library_id: string; library_name: string }): Promise<Work[]> {
-    const { enabled, paused, models } = await ask<Search>(`/api/v1/libraries/${library_id}/search`);
+  async #search({ library_id, library_name }: { library_id: string; library_name: string }, signal: AbortSignal): Promise<Work[]> {
+    const { enabled, paused, models } = await ask<Search>(`/api/v1/libraries/${library_id}/search`, { signal });
     if (!enabled) return [];
     // A second model is going to replace the first.
     return models.map(({ space_id, name, works, fetching, ready, waiting, failed }) => {
@@ -140,14 +142,15 @@ export class Works {
     });
   }
 
-  async #descriptions(): Promise<Work[]> {
-    return (await queue()).entries.filter(({ state }) => state !== 'finished').map((entry) => {
+  async #descriptions(signal: AbortSignal): Promise<Work[]> {
+    return (await queue(signal)).entries.filter(({ state }) => state !== 'finished').map((entry) => {
       const over = entry.done + entry.skipped + entry.failed;
+      const tried = isTried(entry);
       return {
         key: entry.id, title: t.progress.descriptions(entry.name), to: '/settings/descriptions', done: over, all: entry.photos,
         minutes: entry.state === 'running' ? entry.minutes_left : undefined,
-        says: entry.state === 'waiting' && entry.writer === 'programs' ? t.progress.program : undefined,
-        stopped: entry.problem ? t.descriptions.problems[entry.problem.code] : entry.state === 'paused' ? t.descriptions.paused : undefined,
+        says: !tried && entry.state === 'waiting' && entry.writer === 'programs' ? t.progress.program : undefined,
+        stopped: tried ? t.descriptions.tried(t.photos.count(entry.photos - over)) : entry.problem ? t.descriptions.problems[entry.problem.code] : entry.state === 'paused' ? t.descriptions.paused : undefined,
         failed: entry.failed ? t.descriptions.failed(entry.failed) : undefined
       };
     });
