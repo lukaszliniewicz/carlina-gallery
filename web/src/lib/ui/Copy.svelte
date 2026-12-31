@@ -7,8 +7,9 @@
   let copied = $state('');
 
   async function copy() {
-    await navigator.clipboard.writeText(text);
-    copied = text;
+    const written = text; // Somebody can go on typing meanwhile.
+    await navigator.clipboard.writeText(written);
+    copied = written;
   }
 </script>
 

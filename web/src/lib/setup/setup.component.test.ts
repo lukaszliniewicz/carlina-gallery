@@ -1,8 +1,10 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { createRawSnippet } from 'svelte';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
 import { config, library, session as signedIn, uuid } from '../../test/fixtures';
+import Layout from '../../routes/setup/+layout.svelte';
 import { session } from '../session.svelte';
 import Look from './Look.svelte';
 import More from './More.svelte';
@@ -24,6 +26,13 @@ beforeEach(() => {
   session.config = { ...config, source_management_enabled: true, browser_upload_enabled: true };
   session.signedIn(admin);
 });
+
+/** An answer that comes when the test wants it. */
+function later() {
+  let come = (_: unknown) => {};
+  const answer = new Promise((resolve) => (come = resolve));
+  return { answer, come };
+}
 
 function person() {
   vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -100,6 +109,41 @@ describe('where the photos are', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('An address with http:// only works in your own network. Use https:// for this one.'));
   });
 
+  it('says what another address means for accounts from before, and waits until it knows of them', async () => {
+    const server = fakeServer({ 'GET /api/v1/sources': { sources: [] }, 'GET /api/v1/admin/settings/nextcloud': status(503) });
+    const user = person();
+    render(Where, { auth: admin, next: '/' });
+    await user.click(await way('In Nextcloud'));
+    await user.type(await screen.findByRole('textbox', { name: 'Address of your Nextcloud' }), 'cloud.example.com{Enter}');
+    expect(await screen.findByText(/The gallery tries again by itself/)).toBeTruthy();
+    const use = screen.getByRole<HTMLButtonElement>('button', { name: 'Use this Nextcloud' });
+    expect(use.disabled).toBe(true);
+    server.on('GET /api/v1/admin/settings/nextcloud', { url: '', own_network: true, accounts: 3 });
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(await screen.findByText(/^3 accounts were connected before\..*Everyone then connects again\.$/)).toBeTruthy();
+    expect(use.disabled).toBe(false);
+    expect(screen.queryByText(/The gallery tries again by itself/)).toBeNull();
+  });
+
+  it('keeps no address for somebody who has closed this meanwhile', async () => {
+    const { answer, come } = later();
+    const server = fakeServer({
+      'GET /api/v1/sources': { sources: [] },
+      'GET /api/v1/admin/settings/nextcloud': { url: '', own_network: false, accounts: 0 },
+      'POST /api/v1/admin/settings/nextcloud/test': () => answer
+    });
+    const user = userEvent.setup();
+    render(Where, { auth: admin, next: '/' });
+    await user.click(await way('In Nextcloud'));
+    await user.type(await screen.findByRole('textbox', { name: 'Address of your Nextcloud' }), 'https://cloud.example.com');
+    await user.click(screen.getByRole('button', { name: 'Use this Nextcloud' }));
+    await waitFor(() => expect(server.calls('POST /api/v1/admin/settings/nextcloud/test')).toHaveLength(1));
+    await user.click(await way('In Nextcloud'));
+    come({ version: '33.0.2' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(server.calls('PUT /api/v1/admin/settings/nextcloud')).toHaveLength(0);
+  });
+
   it('says how the gallery gets a folder of the server, and shows it as soon as it is there', async () => {
     const server = fakeServer({
       'GET /api/v1/sources': { sources: [] },
@@ -153,6 +197,50 @@ describe('how the photos look', () => {
     await user.click(screen.getByRole('button', { name: 'Go on' }));
     await waitFor(() => expect(goto).toHaveBeenCalledWith('/setup/more'));
     expect(server.calls(`POST ${path}/remake`)).toHaveLength(2);
+  });
+
+  it('makes them again also if the answer to the choice got lost', async () => {
+    let now = usual;
+    const server = fakeServer({
+      [`GET ${path}`]: () => now, [`GET ${path}/choices`]: { photos: 0, ready: 0, measured: false, free_bytes: 1e12, choices: [] },
+      [`PUT ${path}`]: ({ body }: RecordedRequest) => {
+        now = { ...usual, ...(body as object), others: 40 };
+        return status(502);
+      },
+      [`POST ${path}/remake`]: { ...usual, format: 'jxl', waiting: 40 }
+    });
+    const user = person();
+    render(Look, { auth: admin, next: '/setup/more' });
+    const jxl = await screen.findByRole('radio', { name: /^JPEG XL/ });
+    await waitFor(() => expect(jxl.closest('fieldset')?.disabled).toBe(false));
+    await user.click(jxl);
+    await user.click(screen.getByRole('button', { name: 'Go on' }));
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(5_100);
+    await user.click(screen.getByRole('button', { name: 'Go on' }));
+    await waitFor(() => expect(goto).toHaveBeenCalledWith('/setup/more'));
+    expect(server.calls(`PUT ${path}`)).toHaveLength(1);
+    expect(server.calls(`POST ${path}/remake`)).toHaveLength(1);
+  });
+
+  it('does not take somebody along who has gone elsewhere meanwhile', async () => {
+    const { answer, come } = later();
+    const server = fakeServer({
+      [`GET ${path}`]: usual, [`GET ${path}/choices`]: { photos: 0, ready: 0, measured: false, free_bytes: 1e12, choices: [] }, [`PUT ${path}`]: () => answer,
+      [`POST ${path}/remake`]: { ...usual, format: 'jxl', waiting: 40 }
+    });
+    const user = userEvent.setup();
+    const { unmount } = render(Look, { auth: admin, next: '/setup/more' });
+    const jxl = await screen.findByRole('radio', { name: /^JPEG XL/ });
+    await waitFor(() => expect(jxl.closest('fieldset')?.disabled).toBe(false));
+    await user.click(jxl);
+    await user.click(screen.getByRole('button', { name: 'Go on' }));
+    unmount();
+    come({ ...usual, format: 'jxl', others: 40 });
+    // What they have chosen is done all the same.
+    await waitFor(() => expect(server.calls(`POST ${path}/remake`)).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(goto).not.toHaveBeenCalled();
   });
 
   it('leaves the previews of a large library as they are', async () => {
@@ -221,6 +309,39 @@ describe('what else the gallery does', () => {
     expect(localStorage.getItem('steps-behind')).toBe('previews search faces');
   });
 
+  it('lets nobody choose what it could not load, and asks again by itself', async () => {
+    const server = fakeServer({ ...routes, [`GET ${settings}/faces`]: status(503), 'GET /api/v1/maps/config': status(503), [`PUT ${settings}/faces`]: { enabled: true } });
+    const user = person();
+    render(More, { auth: admin });
+    await ready();
+    const box = (name: RegExp) => screen.getByRole<HTMLInputElement>('checkbox', { name });
+    expect(box(/^Find people.*The gallery tries again by itself/).disabled).toBe(true);
+    expect(box(/^Show where photos were taken.*The gallery tries again by itself/).disabled).toBe(true);
+    server.on(`GET ${settings}/faces`, { enabled: false });
+    await vi.advanceTimersByTimeAsync(5_100);
+    await waitFor(() => expect(box(/^Find people/).disabled).toBe(false));
+    expect(screen.queryByRole('checkbox', { name: /^Find people.*tries again/ })).toBeNull();
+    await user.click(box(/^Find people/));
+    await user.click(screen.getByRole('button', { name: 'Show my photos' }));
+    await waitFor(() => expect(goto).toHaveBeenCalledWith('/'));
+    expect(server.calls(`PUT ${settings}/faces`)).toHaveLength(1);
+  });
+
+  it('does not take somebody along who has gone elsewhere meanwhile', async () => {
+    const { answer, come } = later();
+    fakeServer({ ...routes, [`PUT ${settings}/faces`]: () => answer });
+    const user = userEvent.setup();
+    const { unmount } = render(More, { auth: admin });
+    await ready();
+    await user.click(screen.getByRole('checkbox', { name: /^Find people/ }));
+    await user.click(screen.getByRole('button', { name: 'Show my photos' }));
+    unmount();
+    come({ enabled: true });
+    await waitFor(() => expect(localStorage.getItem('steps-behind')).toBe('previews search faces'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(goto).not.toHaveBeenCalled();
+  });
+
   it('goes on although the gallery cannot say how something is, and leaves that alone', async () => {
     const server = fakeServer({ ...routes, [`GET ${settings}/ai/search/own`]: { state: 'absent', bytes: 0, problem: 'not_possible', photos: 0, seconds: 0 }, [`GET ${settings}/importing`]: status(503) });
     render(More, { auth: admin });
@@ -230,5 +351,25 @@ describe('what else the gallery does', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Show my photos' }));
     await waitFor(() => expect(goto).toHaveBeenCalledWith('/'));
     expect(server.requests.filter(({ method }) => method !== 'GET')).toHaveLength(0);
+  });
+});
+
+describe('the way through the steps', () => {
+  const open = (path: string) => {
+    window.history.replaceState({}, '', path);
+    onTestFinished(() => window.history.replaceState({}, '', '/'));
+    render(Layout, { children: createRawSnippet(() => ({ render: () => '<p>A step</p>' })) });
+  };
+
+  it('leads people to the only step that is theirs', async () => {
+    session.signedIn(signedIn({ user: { system_role: 'user' } }));
+    open('/setup/more');
+    await waitFor(() => expect(goto).toHaveBeenCalledWith('/setup', { replaceState: true }));
+  });
+
+  it('has all of them for whoever runs the gallery', async () => {
+    open('/setup/more');
+    expect(screen.getByRole('link', { current: 'step' }).getAttribute('href')).toBe('/setup/more');
+    expect(goto).not.toHaveBeenCalled();
   });
 });
