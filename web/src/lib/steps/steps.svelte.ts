@@ -25,11 +25,12 @@ function behind(): string[] {
 /** What the browser does not store is offered again when the gallery is opened anew. */
 let untilNextTime: Step[] = [];
 
-function leaveBehind(step: Step) {
+export function leaveBehind(...done: Step[]) {
   try {
-    localStorage.setItem(key, [...new Set([...behind(), step])].filter(Boolean).join(' '));
+    const before = behind();
+    localStorage.setItem(key, [...before, ...done.filter((step) => !before.includes(step))].filter(Boolean).join(' '));
   } catch {
-    untilNextTime = [...untilNextTime, step];
+    untilNextTime = [...untilNextTime, ...done];
   }
 }
 

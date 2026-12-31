@@ -155,7 +155,7 @@
       <p>{shown ? t.search.noneNamed(shown) : conditions.length ? t.search.noneHelp : arrivals?.some ? t.arrivals.firstHelp : arrivals?.outOfReach ? t.arrivals.outOfReach : mayAdd ? t.arrivals.choose : noneHelp}</p>
       {#if shown}<a class="primary-action" href={addressOf(page.url.pathname, conditions.map((label) => (label[0] === 'words' ? ['meaning', label[1]] : label)), page.url.searchParams.get('for'))}>{t.search.showing(shown)}</a>
       {:else if mayAdd && arrivals?.outOfReach}<a class="primary-action" href="/settings/folders">{t.arrivals.folders}</a>
-      {:else if mayAdd}<a class="primary-action" href="/settings/folders?first">{t.photos.addFolder}</a>{/if}
+      {:else if mayAdd}<a class="primary-action" href="/setup">{t.photos.addFolder}</a>{/if}
     </div>
   {:else}
     {#if help}<p class="help">{help}</p>{/if}

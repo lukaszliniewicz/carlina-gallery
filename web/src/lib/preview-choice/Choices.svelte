@@ -1,0 +1,120 @@
+<!-- How the previews look: the choices, what is behind them, what they mean here, and a comparison on a photo. -->
+<script lang="ts">
+  import type { AuthenticatedSession } from '../auth';
+  import { t } from '../text';
+  import Explain from '../ui/Explain.svelte';
+  import { formats, qualities, roughSize } from './api';
+  import type { Previews } from './choosing.svelte';
+  import Compare from './Compare.svelte';
+  import Meaning from './Meaning.svelte';
+
+  let { auth, previews }: { auth: AuthenticatedSession; previews: Previews } = $props();
+
+  let comparing = $state(false);
+  const meanings = $derived(previews.meanings);
+  /** What large previews in advance add to the rest of the choice */
+  const more = $derived((previews.meaningOf({ ...previews.choice, large_in_advance: true })?.bytes ?? 0) - (previews.meaningOf({ ...previews.choice, large_in_advance: false })?.bytes ?? 0));
+</script>
+
+<div class="choices" role="radiogroup" aria-labelledby="preview-quality">
+  <div class="heading">
+    <h3 id="preview-quality">{t.previewSettings.quality}</h3>
+    <Explain about={t.previewSettings.behind.quality}>
+      <p>{t.previewSettings.behind.score}</p>
+      {#if meanings}
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">{t.previewSettings.behind.name}</th>
+              <th scope="col">{t.previewSettings.behind.points}</th>
+              {#each formats as format (format)}<th scope="col">{t.previewSettings.formats[format].name}</th>{/each}
+            </tr>
+          </thead>
+          <tbody>
+            {#each qualities as quality (quality)}
+              <tr>
+                <th scope="row">{t.previewSettings.qualities[quality].name}</th>
+                <td>{previews.meaningOf({ format: 'jpeg', quality, large_in_advance: true })?.score}</td>
+                {#each formats as format (format)}<td>{previews.meaningOf({ format, quality, large_in_advance: true })?.encoder_quality}</td>{/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+      <p>{t.previewSettings.behind.average}</p>
+    </Explain>
+  </div>
+  {#each qualities as quality (quality)}
+    {@const { name, help } = t.previewSettings.qualities[quality]}
+    <label class="choice">
+      <input type="radio" name="quality" value={quality} bind:group={previews.choice.quality} />
+      <span><strong>{name}</strong><small>{help}</small></span>
+    </label>
+  {/each}
+</div>
+
+<div class="choices" role="radiogroup" aria-labelledby="preview-format">
+  <div class="heading">
+    <h3 id="preview-format">{t.previewSettings.format}</h3>
+    <Explain about={t.previewSettings.behind.format}>
+      <p>{t.previewSettings.behind.others}</p>
+      <p>{t.previewSettings.behind.encoder}</p>
+    </Explain>
+  </div>
+  {#each formats as format (format)}
+    {@const { name, help } = t.previewSettings.formats[format]}
+    <label class="choice">
+      <input type="radio" name="format" value={format} bind:group={previews.choice.format} />
+      <span><strong>{name}</strong><small>{help}</small></span>
+    </label>
+  {/each}
+</div>
+
+<div class="actions"><button class="secondary-action" type="button" onclick={() => (comparing = true)}>{t.previewSettings.compare.open}</button></div>
+
+<label class="choice">
+  <input type="checkbox" bind:checked={previews.choice.large_in_advance} />
+  <span>
+    <strong>{t.previewSettings.inAdvance}</strong>
+    <small>{t.previewSettings.inAdvanceHelp} {#if meanings && more > 0}{t.previewSettings.inAdvanceSpace(roughSize(more), meanings.photos)}{/if}</small>
+  </span>
+</label>
+
+{#if meanings}<Meaning {meanings} choice={previews.choice} now={previews.now} />{/if}
+{#if comparing}
+  <Compare {auth} chosen={previews.choice} onclose={() => (comparing = false)} onchoose={(chosen) => (previews.choice = { ...previews.choice, ...chosen })} />
+{/if}
+
+<style>
+  .choices {
+    display: grid;
+    gap: 14px;
+  }
+
+  h3 {
+    font-size: 16px;
+  }
+
+  .heading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 15px;
+  }
+
+  th {
+    font-weight: 600;
+    text-align: start;
+  }
+
+  th,
+  td {
+    padding: 6px 12px 6px 0;
+    border-bottom: 1px solid var(--line);
+  }
+</style>

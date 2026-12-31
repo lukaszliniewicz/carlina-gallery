@@ -1,5 +1,6 @@
 <!-- The person is signed in but has no library: an administrator creates the first one, anybody else has to ask. -->
 <script lang="ts">
+  import { goto } from '$app/navigation';
   import { APIError, canCreateInitialLibrary, createInitialLibrary, getSession } from '../auth';
   import { session } from '../session.svelte';
   import { t } from '../text';
@@ -19,7 +20,9 @@
     try {
       await createInitialLibrary(name.trim(), session.current.csrf_token);
       const updated = await getSession();
-      if (updated.authenticated) session.signedIn(updated);
+      if (!updated.authenticated) return;
+      session.signedIn(updated);
+      await goto('/setup');
     } catch (error) {
       problem = error instanceof APIError && error.status === 409 ? t.welcome.libraryTaken : t.welcome.libraryProblem;
     } finally {
@@ -45,7 +48,7 @@
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
     <div class="actions">
       {#if mayCreate}<button class="primary-action" type="submit" disabled={busy}>{busy ? t.welcome.creatingLibrary : t.welcome.createLibrary}</button>{/if}
-      {#if session.current?.user.system_role === 'admin'}<a class="secondary-action" href="/settings">{t.settings.title}</a>{/if}
+      {#if problem && session.current?.user.system_role === 'admin'}<a class="secondary-action" href="/settings">{t.settings.title}</a>{/if}
       <button class="quiet-action" type="button" onclick={leave}>{t.account.signOut}</button>
     </div>
   </form>

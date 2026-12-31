@@ -14,9 +14,10 @@ docker compose up --detach
 
 This makes the folder `carlina-gallery` with the file for Compose and the scripts for
 backups, and downloads the programs. After a few minutes, open <http://localhost:8088>, or
-the same port on a server in your home, and create your account.
+the same port on a server in your home, and create your account. The gallery then asks
+where your photos are, how they should look and what else it should do.
 
-Do this right away: whoever opens a new gallery first becomes its administrator. An
+Create it right away: whoever opens a new gallery first becomes its administrator. An
 hour after the start that is no longer possible. `docker compose restart gallery` then
 gives you another hour.
 
@@ -37,7 +38,8 @@ ssh -L 8088:127.0.0.1:8088 you@your-server
 ## Add your photo folders
 
 The gallery sees only the folders you give it, and with `:ro` at the end it can only
-read them. Create `compose.override.yaml` next to `compose.yaml`:
+read them. Create `compose.override.yaml` next to `compose.yaml`, as below. The setup also
+writes it for you, under **In a folder on this server**.
 
 ```yaml
 services:
@@ -47,8 +49,8 @@ services:
       - /mnt/archive/scans:/photos/Scans:ro
 ```
 
-Run `docker compose up --detach` again. You can now add them under **Folders with photos**
-in the settings, and leave out parts of them there under **Choose folders**: single folders,
+Run `docker compose up --detach` again. You can now add them in the setup, or later under
+**Folders with photos** in the settings, and leave out parts of them there under **Choose folders**: single folders,
 everything with a certain name, or with patterns and regular expressions under **Advanced**.
 
 For drives that you plug in now and then, give the gallery the folder in which they

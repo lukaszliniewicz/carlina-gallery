@@ -20,6 +20,8 @@ export const pl: Text = {
     close: 'Zamknij',
     explain: (about) => `Więcej na ten temat: ${about}`,
     save: 'Zapisz',
+    copy: 'Kopiuj',
+    copied: 'Skopiowano',
     undo: 'Cofnij',
     open: 'Otwórz',
     tryAgain: 'Spróbuj ponownie',
@@ -207,6 +209,82 @@ export const pl: Text = {
     noLibraryHelp: 'Poproś o dostęp osobę, która prowadzi tę galerię.'
   },
 
+  setup: {
+    title: 'Przygotowanie galerii',
+    steps: { photos: 'Twoje zdjęcia', previews: 'Ich wygląd', more: 'Co jeszcze potrafi' },
+    next: 'Dalej',
+    later: 'Dokończ później',
+
+    photos: {
+      title: 'Gdzie są Twoje zdjęcia?',
+      help: 'Zostaną na swoim miejscu, a galeria będzie je pokazywać. Możesz dodać dowolnie wiele miejsc, teraz albo później.',
+      nextcloud: { name: 'W Nextcloud', help: 'W domu albo u dostawcy' },
+      server: { name: 'W folderze na tym serwerze', help: 'Także na podłączonym do niego dysku lub zasobie sieciowym' },
+      device: { name: 'Na urządzeniu, którego teraz używasz', help: 'Prześlesz je, a galeria sama je przechowa' },
+      coming: 'Te zdjęcia już napływają',
+      elsewhere: 'Czy są jeszcze gdzie indziej?',
+      drop: 'Wybierz zdjęcia albo upuść je w dowolnym miejscu tej strony. Będą napływać także wtedy, gdy przejdziesz do następnych kroków.',
+      choose: 'Wybierz zdjęcia',
+      without: 'Na razie dalej bez zdjęć'
+    },
+
+    nextcloud: {
+      address: 'Adres Twojego Nextcloud',
+      addressHelp: 'Taki jak w przeglądarce. Możesz też wkleić stamtąd cały wiersz.',
+      use: 'Użyj tego Nextcloud',
+      look: 'Poszukaj go na tym serwerze',
+      looking: 'Szukanie…',
+      found: 'Pod tym adresem działa Nextcloud. Czy to Twój?',
+      onlyPlain: 'Twój Nextcloud odpowiada tylko bez szyfrowania. Jeśli w Twojej sieci to nie przeszkadza, naciśnij przycisk jeszcze raz.',
+      notFound: 'Pod zwykłymi adresami tego serwera go nie ma. Wpisz swój adres powyżej.',
+      itself: 'Galeria działa w kontenerze i „localhost” oznacza właśnie ten kontener. Wpisz adres, pod którym otwierają ten Nextcloud inne urządzenia w Twojej sieci.',
+      onlyAtHome: 'Adres z http:// działa tylko w Twojej własnej sieci. Tutaj użyj https://.',
+      at: (host) => `Galeria korzysta teraz z Nextcloud pod adresem ${host}.`,
+      account: 'Teraz połącz swoje konto. Nextcloud otworzy się w osobnym oknie i zapyta, czy galeria może mieć dostęp.',
+      another: 'Użyj innego Nextcloud',
+      behind: {
+        about: 'jak galeria współpracuje z Nextcloud',
+        access: 'Logujesz się w samym Nextcloud, więc galeria nigdy nie widzi Twojego hasła. Dostaje własne, które znajdziesz w Nextcloud na stronie „Bezpieczeństwo” i w każdej chwili możesz tam wycofać.',
+        files: 'Czyta zdjęcia w taki sam sposób jak aplikacje Nextcloud. Zmienia pliki tylko w tych folderach, dla których później na to pozwolisz.',
+        others: 'Inne osoby łączą własne konta i wybierają własne foldery.'
+      }
+    },
+
+    server: {
+      explain: 'Galeria działa w kontenerze i widzi tylko te foldery, które jej udostępnisz. Potrzebny jest do tego mały plik na serwerze.',
+      folder: 'Folder na serwerze',
+      folderHelp: 'Z całą ścieżką. W systemie Windows to na przykład C:\\Users\\ja\\Pictures.',
+      file: 'Zapisz to jako compose.override.yaml, obok pliku compose.yaml. Jeśli taki plik już jest, dopisz do niego tylko cztery ostatnie wiersze.',
+      run: 'Potem uruchom to w tym samym miejscu:',
+      waits: 'Galeria uruchomi się wtedy na nowo, co chwilę potrwa. Twój folder sam się tu pojawi.',
+      another: 'Udostępnij galerii inny folder',
+      instructions: 'Więcej na ten temat, także o dyskach podłączanych od czasu do czasu'
+    },
+
+    previews: {
+      title: 'Jak mają wyglądać Twoje zdjęcia?',
+      help: 'Aby strony otwierały się szybko, galeria tworzy mniejsze kopie zdjęć. Oryginalne pliki się nie zmieniają. Teraz jest najlepsza pora na wybór, bo większość kopii dopiero powstanie.'
+    },
+
+    more: {
+      title: 'Co jeszcze ma robić galeria?',
+      help: 'Wszystko to może poczekać, a w ustawieniach możesz to w każdej chwili zmienić.',
+      names: {
+        search: 'Znajdować zdjęcia po tym, co przedstawiają',
+        faces: 'Znajdować osoby',
+        map: 'Pokazywać na mapie, gdzie powstały zdjęcia',
+        pace: 'Ile tego komputera może zająć galeria'
+      },
+      search: 'Szukaj na przykład „dzieci na plaży”, bez tagów i nazw.',
+      faces: 'Galeria zbiera razem twarze jednej osoby, a Ty mówisz, kto to. Nic z tego nie opuszcza Twojego serwera.',
+      map: 'Przeglądarka pobiera mapę z openfreemap.org, więc ta usługa wie, jakie obszary oglądasz. Zdjęć nie dostaje.',
+      stronger: 'Zaczyna z modelem, który jest od razu na miejscu. Mocniejszy, z własnymi warunkami, jest w ustawieniach.',
+      done: 'Pokaż moje zdjęcia',
+      problem: (names) => `Nie udało się zapisać: ${names}. Spróbuj ponownie albo zrób to później w ustawieniach.`,
+      anyway: 'Przejdź do zdjęć'
+    }
+  },
+
   nextcloudWindow: {
     opening: 'Otwieranie Nextcloud…',
     waiting: 'Czekanie na Nextcloud…',
@@ -345,8 +423,6 @@ export const pl: Text = {
     address: 'Adres',
     key: 'Klucz',
     other: 'Program potrzebuje adresu i klucza. Klucz wysyła w nagłówku „Authorization”, po słowie „Bearer”.',
-    copy: 'Kopiuj',
-    copied: 'Skopiowano',
     finished: 'Gotowe',
     never: 'Jeszcze nieużywany',
     used: (time, client) => (client ? `Ostatnio używany: ${time}, ${client}` : `Ostatnio używany: ${time}`),
