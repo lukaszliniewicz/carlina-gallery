@@ -117,7 +117,6 @@ func TestTheLogNamesNoFolderWhenLeftoversStay(t *testing.T) {
 // oddPhoto is a source with two photos. The gallery itself has trouble with the
 // first one.
 type oddPhoto struct {
-	importQueue
 	importer
 	inputStore
 	waiting []jobs.Job
