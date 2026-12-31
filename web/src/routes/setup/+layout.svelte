@@ -1,6 +1,7 @@
 <!-- The way through a new gallery, with a page for each step. Without a sidebar, because there is nothing to see yet. -->
 <script lang="ts">
   import '#lib/settings/settings.css';
+  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { session } from '#lib/session.svelte.ts';
   import { t } from '#lib/text/index.ts';
@@ -15,6 +16,12 @@
   const addresses = { photos: '/setup', previews: '/setup/previews', more: '/setup/more' };
   const at = $derived(Math.max(0, steps.findIndex((step) => addresses[step] === page.url.pathname)));
   const { title, help } = $derived(t.setup[steps[at]]);
+
+  // The other steps would be empty for them.
+  const closed = $derived(steps.length === 1 && [addresses.previews, addresses.more].includes(page.url.pathname));
+  $effect(() => {
+    if (session.current && closed) void goto(addresses.photos, { replaceState: true });
+  });
 </script>
 
 <svelte:head><title>{title}</title></svelte:head>

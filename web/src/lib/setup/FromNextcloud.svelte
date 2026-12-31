@@ -3,6 +3,7 @@
   import { onMount, tick } from 'svelte';
   import AddFolder from '../AddFolder.svelte';
   import { listConnectors, type AuthenticatedSession, type ConnectorAccount } from '../auth';
+  import { keepTrying } from '../keep-trying';
   import NextcloudFlowAction from '../NextcloudFlowAction.svelte';
   import { session } from '../session.svelte';
   import { settingsProblem, settingsRequest } from '../settings-api';
@@ -20,7 +21,10 @@
   const id = $props.id();
 
   let accounts = $state.raw<ConnectorAccount[]>();
-  let server = $state.raw<Server & { accounts: number }>();
+  type SavedServer = Server & { accounts: number };
+  /** Without it, nobody can know whether another address would part people from their Nextcloud. */
+  let server = $state.raw<SavedServer>();
+  let late = $state(false);
   /** Another server is being chosen. That is only possible as long as nobody has an account from the present one. */
   let changing = $state(false);
   let address = $state('');
@@ -32,9 +36,17 @@
   const usable = $derived(accounts?.filter(({ state }) => state === 'active') ?? []);
   const unprotected = $derived(/^\s*http:/i.test(address));
 
+  let left = false;
   onMount(() => {
     if (enabled) void load();
-    if (administrator) settingsRequest<Server & { accounts: number }>('nextcloud').then((found) => { server = found; }, () => {});
+    const stop = administrator ? keepTrying(() => settingsRequest<SavedServer>('nextcloud'), (found) => {
+      server = found;
+      late = false;
+    }, () => (late = true)) : undefined;
+    return () => {
+      left = true;
+      stop?.();
+    };
   });
 
   async function load() {
@@ -44,7 +56,7 @@
   /** The gallery tries an address before it keeps it. */
   async function use(event: SubmitEvent) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || !server) return;
     note = '';
     problem = '';
     if (isItself(address)) {
@@ -54,6 +66,7 @@
     busy = 'use';
     try {
       const found = await findServer(addressesOf(address), auth.csrf_token);
+      if (left) return;
       // Whoever has not typed http:// should first read what that means.
       const surprise = found.url.startsWith('http:') && !unprotected;
       address = found.url;
@@ -104,6 +117,7 @@
 <div class="part" tabindex="-1" bind:this={part}>
   {#if (!enabled || changing) && administrator}
     <form class="settings-form" onsubmit={use}>
+      {#if server?.accounts}<p class="form-message notice">{t.nextcloudServer.turnsOnAgain(server.accounts)}</p>{/if}
       <fieldset disabled={busy !== ''}>
         <div class="field">
           <span class="heading">
@@ -121,12 +135,13 @@
           <small id="{id}-help">{words.addressHelp}</small>
         </div>
         <div class="actions">
-          <button class="primary-action" type="submit">{busy === 'use' ? t.nextcloudServer.testing : words.use}</button>
+          <button class="primary-action" type="submit" disabled={!server}>{busy === 'use' ? t.nextcloudServer.testing : words.use}</button>
           {#if usual.length}<button class="secondary-action" type="button" onclick={look}>{busy === 'look' ? words.looking : words.look}</button>{/if}
           {#if changing}<button class="quiet-action" type="button" onclick={() => { changing = false; problem = ''; }}>{t.common.cancel}</button>{/if}
         </div>
       </fieldset>
       <div class="settings-form" aria-live="polite">
+        {#if late}<p>{t.common.tryingAgain}</p>{/if}
         {#if note}<p>{note}</p>{/if}
         {#if unprotected}<p class="form-message">{t.nextcloudServer.notEncrypted}</p>{/if}
       </div>
