@@ -24,6 +24,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testsupport"
 )
@@ -174,6 +175,49 @@ func TestTheSameContentMakesNoNewVersion(t *testing.T) {
 	}
 	if waiting := number(t, g, `SELECT count(*) FROM carlina.source_objects WHERE handled_version IS DISTINCT FROM version`); waiting != 0 {
 		t.Fatalf("%d photos still wait", waiting)
+	}
+}
+
+// Somebody has copied a photo and given the copy another ending. The content is the
+// same, and each of the two photos has its own type all the same.
+func TestACopyWithAnotherEndingComesInAsWell(t *testing.T) {
+	g := newGallery(t)
+	want := map[string]string{"photo.nef": "image/x-carlina-nef", "copy.raw": "image/x-carlina-raw"}
+	for name := range want {
+		if err := os.WriteFile(filepath.Join(g.folder, name), []byte("MM\x00*a photo from a Nikon"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.save(t, "photo.jpg", "another one", 0)
+	g.scan(t)
+	for range 3 {
+		g.later(t)
+		g.fetch(t)
+		g.read(t)
+	}
+	g.wantFailures(t, map[string]string{})
+	if photos := g.photos(t); len(photos) != 3 || photos["photo.nef"] != photos["copy.raw"] {
+		t.Fatalf("the gallery shows %v, want all three photos", photos)
+	}
+	store, err := storage.NewLocalStore("library-test.originals", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser, err := catalog.NewBrowserCatalog(g.pool, []storage.ObjectStore{store}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, mediaType := range want {
+		var photo string
+		if err := g.pool.QueryRow(t.Context(), `
+			SELECT mapped.asset_id::text FROM carlina.source_assets AS mapped
+			JOIN carlina.source_objects AS file USING (source_object_id) WHERE file.name = $1`, name).Scan(&photo); err != nil {
+			t.Fatal(err)
+		}
+		original, _, err := browser.AuthorizeSourceOriginal(t.Context(), g.session.User.ID, photo, catalog.ByteRange{})
+		if err != nil || original.Delivery.MediaType != mediaType || original.Delivery.Filename != name {
+			t.Errorf("the original of %s is %+v, %v, want the type %s", name, original.Delivery, err, mediaType)
+		}
 	}
 }
 

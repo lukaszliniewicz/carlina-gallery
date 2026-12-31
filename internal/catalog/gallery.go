@@ -99,7 +99,7 @@ func (catalog *BrowserCatalog) OpenOriginal(ctx context.Context, userID, assetID
 	return catalog.openAuthorized(ctx, requested, true, `
 		SELECT store.backend_key, current_revision_blob.object_key,
 			current_revision_blob.sha256, current_revision_blob.byte_length,
-			current_revision_blob.media_type, revision.source_filename, `+access.PlaceWithheldSQL+`
+			revision.media_type, revision.source_filename, `+access.PlaceWithheldSQL+`
 	`+currentOriginalAuthorizationSQL, assetID, userID)
 }
 
