@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -132,6 +133,10 @@ func TestSamplesOfAPhotoInEveryQuality(t *testing.T) {
 		if _, mediaType, picture := show(second, "image/webp,*/*;q=0.8"); mediaType != "image/png" || picture != "PNG of compact jxl" {
 			t.Errorf("a browser without JPEG XL gets %s %q", mediaType, picture)
 		}
+		if status, _, picture := show(first.Samples[0].Address, "*/*"); status != http.StatusOK || picture != "compact jpeg" {
+			t.Errorf("the other format of the same photo: status=%d, %q", status, picture)
+		}
+		compare("jpeg")
 		if status, _, _ := show(first.Original.Address, "*/*"); status != http.StatusNotFound {
 			t.Errorf("the pictures before: status=%d", status)
 		}
@@ -166,13 +171,14 @@ func TestSamplesOfAPhotoInEveryQuality(t *testing.T) {
 
 func TestOnlyTheLastSamplesStayInMemory(t *testing.T) {
 	t.Parallel()
-	kept := &keptSamples{sets: map[string]*sampleSet{}}
+	kept := &keptSamples{sets: map[string]map[media.PreviewFormat]*sampleSet{}}
 	var freed atomic.Int32
 	const times = 5
-	for range times {
+	for photo := range times {
 		contents := make([]byte, 1<<20)
 		runtime.AddCleanup(&contents[0], func(int) { freed.Add(1) }, 0)
-		kept.keep("somebody", "a photo", map[string]samplePicture{"one": {"image/png", contents}})
+		// Another photo takes the place of the one before, in whatever format that was.
+		kept.keep("somebody", strconv.Itoa(photo), media.PreviewFormats[photo%2], map[string]samplePicture{"one": {"image/png", contents}})
 	}
 	for deadline := time.Now().Add(10 * time.Second); freed.Load() < times-1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		runtime.GC()

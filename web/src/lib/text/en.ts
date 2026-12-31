@@ -19,6 +19,7 @@ export const en = {
     toPhotos: 'Back to the photos',
     cancel: 'Cancel',
     close: 'Close',
+    explain: (about: string) => `More about this: ${about}`,
     save: 'Save',
     undo: 'Undo',
     open: 'Open',

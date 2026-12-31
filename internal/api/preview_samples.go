@@ -49,37 +49,47 @@ type sampleSet struct {
 	end      *time.Timer
 }
 
-// keptSamples has the last pictures of every person in memory.
+// keptSamples has the pictures of the last photo of every person in memory, in each
+// format that the person has asked for.
 type keptSamples struct {
 	mutex sync.Mutex
-	sets  map[string]*sampleSet // by the person
+	sets  map[string]map[media.PreviewFormat]*sampleSet // by the person
 }
 
-func (kept *keptSamples) keep(person, photo string, pictures map[string]samplePicture) {
+func (kept *keptSamples) keep(person, photo string, format media.PreviewFormat, pictures map[string]samplePicture) {
 	kept.mutex.Lock()
 	defer kept.mutex.Unlock()
-	if before := kept.sets[person]; before != nil {
-		before.end.Stop() // It would keep the pictures in memory for the rest of the hour.
+	sets := kept.sets[person]
+	if sets == nil {
+		sets = map[media.PreviewFormat]*sampleSet{}
+		kept.sets[person] = sets
+	}
+	for other, before := range sets {
+		if other == format || before.photo != photo {
+			before.end.Stop() // It would keep the pictures in memory for the rest of the hour.
+			delete(sets, other)
+		}
 	}
 	set := &sampleSet{photo: photo, pictures: pictures}
 	set.end = time.AfterFunc(samplesKept, func() {
 		kept.mutex.Lock()
 		defer kept.mutex.Unlock()
-		if kept.sets[person] == set {
-			delete(kept.sets, person)
+		if kept.sets[person][format] == set {
+			delete(kept.sets[person], format)
 		}
 	})
-	kept.sets[person] = set
+	sets[format] = set
 }
 
 func (kept *keptSamples) find(person, name string) (photo string, picture samplePicture, found bool) {
 	kept.mutex.Lock()
 	defer kept.mutex.Unlock()
-	if set := kept.sets[person]; set != nil {
-		photo = set.photo
-		picture, found = set.pictures[name]
+	for _, set := range kept.sets[person] {
+		if picture, found = set.pictures[name]; found {
+			return set.photo, picture, true
+		}
 	}
-	return photo, picture, found
+	return "", samplePicture{}, false
 }
 
 type shownSample struct {
@@ -97,7 +107,7 @@ type shownSamples struct {
 }
 
 func registerPreviewSampleRoutes(mux *routes, dependencies Dependencies) {
-	kept := &keptSamples{sets: map[string]*sampleSet{}}
+	kept := &keptSamples{sets: map[string]map[media.PreviewFormat]*sampleSet{}}
 	var making sync.Mutex // One photo at a time for the whole gallery.
 
 	mux.HandleFunc("POST "+samplesPath, func(writer http.ResponseWriter, request *http.Request) {
@@ -179,7 +189,7 @@ func registerPreviewSampleRoutes(mux *routes, dependencies Dependencies) {
 		for _, quality := range media.Qualities {
 			answer.Samples = append(answer.Samples, add(quality, "image/"+string(wanted.Format), made.Pictures[quality]))
 		}
-		kept.keep(session.User.ID, photo, pictures)
+		kept.keep(session.User.ID, photo, wanted.Format, pictures)
 		writeJSON(writer, http.StatusOK, answer)
 	})
 

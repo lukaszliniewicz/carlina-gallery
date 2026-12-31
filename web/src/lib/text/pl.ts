@@ -18,6 +18,7 @@ export const pl: Text = {
     toPhotos: 'Wróć do zdjęć',
     cancel: 'Anuluj',
     close: 'Zamknij',
+    explain: (about) => `Więcej na ten temat: ${about}`,
     save: 'Zapisz',
     undo: 'Cofnij',
     open: 'Otwórz',

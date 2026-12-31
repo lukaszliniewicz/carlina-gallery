@@ -88,6 +88,14 @@ func (encoding PreviewEncoding) For(size PreviewSize) PreviewEncoding {
 	return encoding
 }
 
+// Score is the average SSIMULACRA 2 score of large previews like this.
+func (encoding PreviewEncoding) Score() int {
+	return map[PreviewQuality]int{QualityCompact: 70, QualityBalanced: 75, QualityFine: 81}[encoding.Quality]
+}
+
+// EncoderQuality is the number for the program that writes large previews like this.
+func (encoding PreviewEncoding) EncoderQuality() int { return encoderQualities[encoding][PreviewLarge] }
+
 // options are those for scripts/pictures.c.
 func (encoding PreviewEncoding) options(size PreviewSize) string {
 	quality := encoderQualities[encoding.For(size)][size]

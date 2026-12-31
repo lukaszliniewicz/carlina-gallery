@@ -11,9 +11,9 @@ export type Choice = { format: Format; quality: Quality; large_in_advance: boole
 /**
  * What a choice means for this gallery on this computer. `more_bytes` is what it takes in addition to the previews that are
  * there, and `again_bytes` what it takes to make them all again. The first opening is the one for which the preview has to
- * be made.
+ * be made. `score` and `encoder_quality` are the numbers behind the name of a quality.
  */
-export type Meaning = Choice & { bytes: number; more_bytes: number; again_bytes: number; seconds: number; opens_ms: number; first_opens_ms: number };
+export type Meaning = Choice & { score: number; encoder_quality: number; bytes: number; more_bytes: number; again_bytes: number; seconds: number; opens_ms: number; first_opens_ms: number };
 
 /** `photos` counts those on their way as well, `ready` those that have their previews. */
 export type Meanings = { photos: number; ready: number; measured: boolean; free_bytes: number; choices: Meaning[] };
