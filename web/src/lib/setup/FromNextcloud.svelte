@@ -24,7 +24,7 @@
   type SavedServer = Server & { accounts: number };
   /** Without it, nobody can know whether another address would part people from their Nextcloud. */
   let server = $state.raw<SavedServer>();
-  let late = $state(false);
+  let late = $state<'gone' | 'problem'>();
   /** Another server is being chosen. That is only possible as long as nobody has an account from the present one. */
   let changing = $state(false);
   let address = $state('');
@@ -41,8 +41,8 @@
     if (enabled) void load();
     const stop = administrator ? keepTrying(() => settingsRequest<SavedServer>('nextcloud'), (found) => {
       server = found;
-      late = false;
-    }, () => (late = true)) : undefined;
+      late = undefined;
+    }, (why) => (late = why)) : undefined;
     return () => {
       left = true;
       stop?.();
@@ -141,7 +141,7 @@
         </div>
       </fieldset>
       <div class="settings-form" aria-live="polite">
-        {#if late}<p>{t.common.tryingAgain}</p>{/if}
+        {#if late}<p>{late === 'gone' ? t.common.loadProblem : t.common.tryingAgain}</p>{/if}
         {#if note}<p>{note}</p>{/if}
         {#if unprotected}<p class="form-message">{t.nextcloudServer.notEncrypted}</p>{/if}
       </div>

@@ -327,6 +327,13 @@ describe('what else the gallery does', () => {
     expect(server.calls(`PUT ${settings}/faces`)).toHaveLength(1);
   });
 
+  it('promises no other try for what this gallery does not have', async () => {
+    fakeServer({ ...routes, [`GET ${settings}/faces`]: status(404) });
+    render(More, { auth: admin });
+    await ready();
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /^Find people.*your server\. This could not be loaded\.$/ }).disabled).toBe(true);
+  });
+
   it('does not take somebody along who has gone elsewhere meanwhile', async () => {
     const { answer, come } = later();
     fakeServer({ ...routes, [`PUT ${settings}/faces`]: () => answer });
