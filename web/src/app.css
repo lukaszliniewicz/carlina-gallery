@@ -345,3 +345,8 @@
 :root:has([popover]:popover-open, form [role='listbox']) main *:not([popover], [popover] *) {
   pointer-events: none;
 }
+
+/* It would take that over from the page around it. */
+main [popover] {
+  pointer-events: auto;
+}

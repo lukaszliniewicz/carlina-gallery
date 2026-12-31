@@ -24,6 +24,8 @@ export type Meanings = { photos: number; ready: number; measured: boolean; free_
 
 export type Samples = {
   asset_id: string;
+  /** Another one when the file of the photo has changed */
+  version: string;
   width: number;
   height: number;
   original: { address: string; bytes: number };
