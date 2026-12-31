@@ -241,21 +241,21 @@ func ensureOriginalBlob(ctx context.Context, transaction pgx.Tx, original Manage
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("create original blob record: %w", err)
 	}
-	var objectKey, digest, mediaType, state string
+	// The same content can have another ending, as in ensureSourceContentBlob.
+	var objectKey, digest, state string
 	var bytes int64
 	if err := transaction.QueryRow(ctx, `
-		SELECT blob_id::text, object_key, sha256, byte_length, media_type, state
+		SELECT blob_id::text, object_key, sha256, byte_length, state
 		FROM carlina.blobs
 		WHERE library_id = $1::uuid AND store_id = $2::uuid
 		  AND purpose = 'original' AND sha256 = $3
 		FOR KEY SHARE
 	`, original.LibraryID, storeID, original.SHA256).Scan(
-		&blobID, &objectKey, &digest, &bytes, &mediaType, &state,
+		&blobID, &objectKey, &digest, &bytes, &state,
 	); err != nil {
 		return "", fmt.Errorf("read existing original blob record: %w", err)
 	}
-	if objectKey != original.ObjectKey || digest != original.SHA256 || bytes != original.Bytes ||
-		mediaType != original.MediaType || state != "available" {
+	if objectKey != original.ObjectKey || digest != original.SHA256 || bytes != original.Bytes || state != "available" {
 		return "", ErrConfigurationConflict
 	}
 	return blobID, nil

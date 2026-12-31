@@ -2,9 +2,11 @@ package workers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -12,7 +14,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	gallerysource "github.com/lukaszliniewicz/carlina-gallery/internal/source"
 )
 
 // lookedAt is a queue without jobs that counts how often somebody looks.
@@ -108,4 +112,88 @@ func TestTheLogNamesNoFolderWhenLeftoversStay(t *testing.T) {
 			t.Errorf("log = %q", text)
 		}
 	})
+}
+
+// oddPhoto is a source with two photos. The gallery itself has trouble with the
+// first one.
+type oddPhoto struct {
+	importQueue
+	importer
+	inputStore
+	waiting []jobs.Job
+	answers bool // whether the source answers
+	waits   []time.Duration
+	fetched []string
+}
+
+func (queue *oddPhoto) ClaimChoice(_ context.Context, _ string, choice jobs.Choice, _ string) (jobs.Job, bool, error) {
+	if len(queue.waiting) == 0 || slices.Contains(choice.NotSources, "folder") {
+		return jobs.Job{}, false, nil
+	}
+	job := queue.waiting[0]
+	queue.waiting = queue.waiting[1:]
+	return job, true, nil
+}
+
+func (queue *oddPhoto) DeferFor(_ context.Context, _ jobs.Lease, _ jobs.Failure, delay time.Duration) (jobs.Job, error) {
+	queue.waits = append(queue.waits, delay)
+	return jobs.Job{State: jobs.StateQueued}, nil
+}
+
+func (queue *oddPhoto) TopUpImports(context.Context) (bool, error) { return false, nil }
+func (queue *oddPhoto) Reclaim(context.Context) (int, error)       { return 0, nil }
+func (queue *oddPhoto) RemoveLeftovers(context.Context) error      { return nil }
+func (queue *oddPhoto) SourceAnswers(context.Context, string) bool { return queue.answers }
+
+func (queue *oddPhoto) OpenMaterialization(_ context.Context, _ jobs.Lease, id string) (gallerysource.MaterializationOriginal, error) {
+	return gallerysource.MaterializationOriginal{MaterializationID: id}, nil
+}
+
+func (queue *oddPhoto) Cache(_ context.Context, _ jobs.Lease, request catalog.SourceCacheRequest, _ io.ReadCloser) (catalog.SourceCacheResult, error) {
+	queue.fetched = append(queue.fetched, request.MaterializationID)
+	if request.MaterializationID == "odd" {
+		return catalog.SourceCacheResult{}, &fs.PathError{Op: "read", Path: "/home/somebody/photos", Err: syscall.EINVAL}
+	}
+	return catalog.SourceCacheResult{}, nil
+}
+
+func TestTroubleWithOnePhotoHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		answers bool
+		fetched int
+	}{{true, 2}, {false, 1}} {
+		job := func(id string, attempts int32) jobs.Job {
+			return jobs.Job{Kind: gallerysource.ImportJobKind, AttemptCount: attempts,
+				Payload: json.RawMessage(`{"source_id":"folder","materialization_id":"` + id + `"}`)}
+		}
+		synctest.Test(t, func(t *testing.T) {
+			queue := &oddPhoto{answers: test.answers, waiting: []jobs.Job{job("odd", 5)}}
+			worker, err := NewImports(queue, queue, queue, SourceOptions{WorkerID: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), outagePause/2)
+			defer cancel()
+			var log strings.Builder
+			urgent, done := make(chan struct{}), make(chan error)
+			go func() { done <- worker.Run(ctx, time.Second, urgent, false, &log) }()
+			synctest.Wait()
+			queue.waiting = append(queue.waiting, job("good", 1))
+			urgent <- struct{}{}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if len(queue.fetched) != test.fetched {
+				t.Errorf("the source answers: %t, and %v were fetched", test.answers, queue.fetched)
+			}
+			// It waits longer each time, so that it does not take the place of others.
+			if want := []time.Duration{5 * outagePause}; test.answers && !slices.Equal(queue.waits, want) {
+				t.Errorf("the photo waits %v, want %v", queue.waits, want)
+			}
+			if text := log.String(); test.answers && (!strings.Contains(text, "invalid argument") || strings.Contains(text, "somebody")) {
+				t.Errorf("log = %q", text)
+			}
+		})
+	}
 }

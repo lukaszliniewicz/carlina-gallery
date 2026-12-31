@@ -379,20 +379,21 @@ func ensureSourceContentBlob(ctx context.Context, transaction pgx.Tx, cached Cac
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("create source cache blob: %w", err)
 	}
-	var objectKey, digest, mediaType, state string
+	// The type is not compared. A copy of a photo can have another ending, and what
+	// counts is the type of each photo, which its revision has.
+	var objectKey, digest, state string
 	var bytes int64
 	if err := transaction.QueryRow(ctx, `
-		SELECT blob_id::text, object_key, sha256, byte_length, media_type, state
+		SELECT blob_id::text, object_key, sha256, byte_length, state
 		FROM carlina.blobs
 		WHERE library_id = $1::uuid AND store_id = $2::uuid
 		  AND purpose = $4 AND sha256 = $3
 		FOR KEY SHARE
 	`, cached.LibraryID, storeID, cached.SHA256, purpose).Scan(
-		&blobID, &objectKey, &digest, &bytes, &mediaType, &state); err != nil {
+		&blobID, &objectKey, &digest, &bytes, &state); err != nil {
 		return "", fmt.Errorf("read existing source cache blob: %w", err)
 	}
-	if objectKey != cached.ObjectKey || digest != cached.SHA256 || bytes != cached.Bytes ||
-		mediaType != cached.MediaType || state != "available" {
+	if objectKey != cached.ObjectKey || digest != cached.SHA256 || bytes != cached.Bytes || state != "available" {
 		return "", ErrConfigurationConflict
 	}
 	return blobID, nil

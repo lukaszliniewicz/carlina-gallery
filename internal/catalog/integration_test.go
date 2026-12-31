@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -83,6 +84,14 @@ func TestManagedLocalIngestAgainstPostgreSQL(t *testing.T) {
 	if err != nil || !duplicate.Created || duplicate.AssetID == first.AssetID || duplicate.BlobID != first.BlobID {
 		t.Fatalf("Ingest(duplicate bytes) = %+v, %v", duplicate, err)
 	}
+	// The same bytes are a NEF for one person and a DNG for the next.
+	for _, name := range []string{"photo.nef", "photo.dng"} {
+		again := request
+		again.IdempotencyKey, again.Filename, again.MediaType = "itest:"+suffix+":"+name, name, ""
+		if result, err := ingestor.Ingest(ctx, again, strings.NewReader("II*\x00a photo from a camera")); err != nil || !result.Created {
+			t.Fatalf("Ingest(%s) = %+v, %v", name, result, err)
+		}
+	}
 	conflicting := pngFixture(t, color.NRGBA{R: 10, G: 220, B: 50, A: 255})
 	if _, err := ingestor.Ingest(ctx, request, bytes.NewReader(conflicting)); !errors.Is(err, ErrIdempotencyConflict) {
 		t.Fatalf("Ingest(conflicting replay) error = %v", err)
@@ -101,7 +110,7 @@ func TestManagedLocalIngestAgainstPostgreSQL(t *testing.T) {
 	); err != nil {
 		t.Fatalf("read managed ingest effects: %v", err)
 	}
-	if assetCount != 2 || revisionCount != 2 || blobCount != 1 || ingestCount != 2 || jobCount != 2 {
+	if assetCount != 4 || revisionCount != 4 || blobCount != 2 || ingestCount != 4 || jobCount != 2 {
 		t.Fatalf("effect counts assets=%d revisions=%d blobs=%d ingests=%d jobs=%d",
 			assetCount, revisionCount, blobCount, ingestCount, jobCount)
 	}

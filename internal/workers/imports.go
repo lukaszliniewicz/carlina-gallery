@@ -21,6 +21,8 @@ const (
 	lanesPerSource = 2
 	// outagePause is how long a source is left alone that does not answer.
 	outagePause = time.Minute
+	// longestWait is the most that a photo waits which the gallery has trouble with.
+	longestWait = time.Hour
 	// inputsPerReclaim is the most that inputStore.Reclaim deletes at once.
 	inputsPerReclaim = 16
 )
@@ -65,6 +67,7 @@ type ImportWorker struct {
 	full      time.Time            // until when there is no space for originals
 	toppingUp chore
 	clearing  chore
+	trouble   string // the last one in the log
 }
 
 // chore is something that is due again and again.
@@ -87,6 +90,7 @@ type importResult struct {
 	sourceID     string
 	sourceSilent bool // the source does not answer
 	noSpace      bool
+	trouble      error // the gallery has a problem with this photo alone
 	err          error
 }
 
@@ -134,6 +138,10 @@ func (worker *ImportWorker) Run(ctx context.Context, poll time.Duration, urgent 
 			}
 			if result.noSpace {
 				worker.full = time.Now().Add(sourceInputRetryDelay)
+			}
+			if trouble := observability.Cause(result.trouble); trouble != "" && trouble != worker.trouble {
+				fmt.Fprintf(errorOutput, "a photo has to wait: %s\n", trouble) //nolint:errcheck
+				worker.trouble = trouble
 			}
 		case <-urgent:
 		case <-time.After(poll):
@@ -228,7 +236,7 @@ func (worker *ImportWorker) process(ctx context.Context, job jobs.Job, sourceID 
 	// The result is written down even when the worker is stopping.
 	endContext, cancelEnd := context.WithTimeout(context.WithoutCancel(observed), 30*time.Second)
 	defer cancelEnd()
-	ended, err := worker.end(endContext, job.CurrentLease(), etag, cause, ctx.Err() != nil, &result)
+	ended, err := worker.end(endContext, job, etag, cause, ctx.Err() != nil, &result)
 	switch {
 	case err != nil && !errors.Is(err, jobs.ErrLeaseLost):
 		result.err = fmt.Errorf("end import job: %w", err)
@@ -280,8 +288,9 @@ func sourceCacheRequest(original gallerysource.MaterializationOriginal) catalog.
 // end decides what an error means: the photo is not wanted any more, its file
 // cannot be imported, or it has to wait for better times. Only a file that is to
 // blame itself uses up attempts.
-func (worker *ImportWorker) end(ctx context.Context, lease jobs.Lease, etag string, cause error, stopping bool,
+func (worker *ImportWorker) end(ctx context.Context, job jobs.Job, etag string, cause error, stopping bool,
 	result *importResult) (jobs.Job, error) {
+	lease := job.CurrentLease()
 	var fault *gallerysource.ImportFault
 	switch {
 	case stopping:
@@ -308,8 +317,12 @@ func (worker *ImportWorker) end(ctx context.Context, lease jobs.Lease, etag stri
 		errors.Is(cause, storage.ErrObjectTooLarge), errors.Is(cause, catalog.ErrNotFound),
 		errors.Is(cause, catalog.ErrSourceAuthorityLost), errors.Is(cause, jobs.ErrCancellationRequested):
 		return worker.importer.CancelImport(ctx, lease)
+	case worker.importer.SourceAnswers(ctx, result.sourceID):
+		// The gallery itself has a problem. It may be with this photo only, so the
+		// others go on, and this one waits longer each time.
+		result.trouble = cause
+		return worker.wait(ctx, lease, "import.trouble", min(time.Duration(max(job.AttemptCount, 1))*outagePause, longestWait))
 	}
-	// The source does not answer, or the gallery itself has a problem.
 	result.sourceSilent = true
 	return worker.wait(ctx, lease, "source.unavailable", outagePause)
 }
