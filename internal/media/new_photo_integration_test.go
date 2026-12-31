@@ -87,7 +87,7 @@ func TestANewJPEGReadOnceIsLikeReadTwice(t *testing.T) {
 		{"small", previewJPEG(t, previewPhoto(image.NewNRGBA(image.Rect(0, 0, 60, 40)), previewRed, previewBlue)), 60, 40, true, false},
 		{"half of it", broken(plain, half), width, height, false, true},
 		{"half of a progressive one", broken(progressive, half), width, height, false, true},
-		{"a part erased", broken(plain, erased), width, height, false, true},
+		{"a part erased, which no decoder notices", broken(plain, erased), width, height, true, false},
 		{"a part of a progressive one erased", broken(progressive, erased), width, height, false, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
