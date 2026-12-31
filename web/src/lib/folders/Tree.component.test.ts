@@ -80,6 +80,83 @@ describe('folders in the sidebar', () => {
     expect(server.calls('GET /api/v1/folders/h')).toHaveLength(1);
   });
 
+  it('open around a folder that has moved while its page is open', async () => {
+    const server = fakeServer({ ...answers, 'GET /api/v1/folders/k': { id: 'k', name: 'Kraków', library, path: [above], photos: 10, ...rights, folders: [{ id: 'b', name: 'Beach', photos: 47 }] } });
+    const beach = { id: 'b', name: 'Beach', library, photos: 47, ...rights, folders: [] };
+    folders.here = { ...beach, path: [above, { id: 'h', name: 'Hel' }] };
+    render(Tree);
+    await waitFor(() => expect(within(row('Hel').closest('li')!).getByRole('link', { name: /^Beach/ })).toBeTruthy());
+    server.on('GET /api/v1/folders/a', { ...answers['GET /api/v1/folders/a'], folders: [{ id: 'h', name: 'Hel', photos: 3 }, { id: 'k', name: 'Kraków', photos: 57, has_folders: true }] });
+    folders.changes++;
+    folders.here = { ...beach, path: [above, { id: 'k', name: 'Kraków' }] };
+    await waitFor(() => expect(within(row('Kraków').closest('li')!).getByRole('link', { name: /^Beach/ })).toBeTruthy());
+    // Without a move, a folder that somebody closes stays closed.
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Folders in Kraków' }));
+    folders.here = { ...folders.here };
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole('link', { name: /^Beach/ })).toBeNull();
+  });
+
+  it('are up to date when somebody opens them again', async () => {
+    const server = fakeServer(answers);
+    const user = userEvent.setup();
+    render(Tree);
+    const [photos, hel] = [await screen.findByRole('button', { name: 'Folders in Photos' }), () => screen.findByRole('button', { name: 'Folders in Hel' })];
+    await user.click(photos);
+    await user.click(await hel());
+    expect((await screen.findByRole('link', { name: /^Beach/ })).textContent).toContain('47');
+    await user.click(photos);
+    let answer = (_: unknown) => {};
+    server.on('GET /api/v1/folders/h', () => new Promise((resolve) => (answer = resolve)));
+    await user.click(photos);
+    // What was there before shows at once.
+    expect(screen.getByRole('link', { name: /^Beach/ }).textContent).toContain('47');
+    await waitFor(() => expect(server.calls('GET /api/v1/folders/h')).toHaveLength(2));
+    answer({ ...answers['GET /api/v1/folders/h'], folders: [{ id: 'b', name: 'Beach', photos: 46 }] });
+    await waitFor(() => expect(screen.getByRole('link', { name: /^Beach/ }).textContent).toContain('46'));
+
+    // Without an answer, it stays.
+    await user.click(await hel());
+    server.on('GET /api/v1/folders/h', status(503));
+    await user.click(await hel());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole('link', { name: /^Beach/ })).toBeTruthy();
+    expect(message.text).toBeFalsy();
+  });
+
+  it('take exactly the photos that somebody began to drag, and leave those chosen that came later', async () => {
+    const photos = monthOfPhotos('2026-07', 3);
+    let answer = (_: unknown) => {};
+    const server = fakeServer({
+      ...answers, 'GET /api/v1/photos/months': { months: [summary('2026-07', photos)], undated: { photos: 0, width: 0 } }, 'GET /api/v1/photos': { photos, next: null },
+      'POST /api/v1/photos/changes': () => new Promise((resolve) => (answer = resolve)), 'POST /api/v1/previews/requests': status(204)
+    });
+    visit('/folders/h');
+    render(Tree);
+    render(FolderPage, { id: 'h' });
+    onTestFinished(() => void window.dispatchEvent(new Event('dragend')));
+    const user = userEvent.setup();
+    const ticks = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLElement>('.tile .tick')];
+      expect(found).toHaveLength(3);
+      return found;
+    });
+    await screen.findByRole('link', { name: /^Kraków/ });
+    const tiles = [...document.querySelectorAll<HTMLElement>('[data-photo]')];
+    const ids = tiles.map((tile) => tile.dataset.photo);
+    await user.click(ticks[0]);
+    await drag('dragstart', tiles[0]);
+    expect(carried.count).toBe(1);
+    // For example a stretch that was still loading
+    await fireEvent.click(ticks[1]);
+    await drag('drop', row('Kraków'));
+    await waitFor(() => expect(server.calls('POST /api/v1/photos/changes')).toHaveLength(1));
+    expect(server.calls('POST /api/v1/photos/changes')[0].body).toMatchObject({ photos: [ids[0]] });
+    answer({ id: 'c', changed: 1, refused: [], refused_total: 0 });
+    await waitFor(() => expect(message.text).toBe('1 photo moved to “Kraków”'));
+    expect(await screen.findByText('1 photo chosen')).toBeTruthy();
+  });
+
   it('take the photos that somebody drags there', async () => {
     const photos = monthOfPhotos('2026-07', 3);
     const server = fakeServer({

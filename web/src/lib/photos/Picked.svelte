@@ -43,8 +43,9 @@
   async function run(action: () => Promise<boolean>, gone = false) {
     if (busy) return;
     busy = true;
+    const release = chosen.release();
     try {
-      if ((await action()) && gone) chosen.clear();
+      if ((await action()) && gone) release();
     } finally {
       busy = false;
     }

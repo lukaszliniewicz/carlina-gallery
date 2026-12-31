@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, status } from '../../test/fake-server';
 import { monthOfPhotos, summary } from '../../test/photos';
 import { library, session as signedIn } from '../../test/fixtures';
+import { folders } from '../folders/doing.svelte';
 import { session } from '../session.svelte';
 import { t } from '../text';
 import { message } from '../ui/message.svelte';
@@ -95,6 +96,15 @@ describe('doing something with photos', () => {
     server.on('GET /api/v1/photos', { photos: photos.map((photo) => ({ ...photo, rating: 4 })), next: null });
     expect(await act(list, three, [{ rating: 4 }], t.done.date)).toBe(false);
     await vi.waitFor(() => expect(list.known(photos[0].id)?.rating).toBe(4));
+  });
+
+  it('has the folders counted again after a move that broke off', async () => {
+    server.on(changes, () => new Response('{"done":1000,"of":3000}\n', { headers: { 'Content-Type': 'application/x-ndjson' } }));
+    const before = folders.changes;
+    expect(await act(list, three, [{ rating: 4 }], t.done.date)).toBe(false);
+    expect(folders.changes).toBe(before);
+    expect(await act(list, three, [{ move: { to: 'k', number: true } }], t.done.date)).toBe(false);
+    expect(folders.changes).toBe(before + 1);
   });
 
   it('does not take an error at the end of a long change for its result', async () => {

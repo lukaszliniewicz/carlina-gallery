@@ -90,10 +90,14 @@
     if (!badge) return;
     const all = chosen.count > 0 && chosen.has(photo.id);
     flushSync(() => (dragged = all ? chosen.count : 1));
+    // The number beside the pointer says how many go. A stretch that is still loading comes too late for that.
+    const which = chosen.which();
+    const meant = chosen.meant();
+    const release = chosen.release();
     carried.start(event, dragged, badge, async ({ id, name, above }) => {
-      const target = all ? { which: () => chosen.which(), meant: () => chosen.meant() } : only(photo);
+      const target = all ? { which: () => which, meant: () => meant } : only(photo);
       const done = await act(list, { ...target, above }, [{ move: { to: id, number: true } }], (photos, along) => t.done.move(photos, name, along));
-      if (done && all) chosen.clear();
+      if (done && all) release();
     });
   }
 
