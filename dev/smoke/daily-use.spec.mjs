@@ -302,6 +302,14 @@ test('compare the qualities of previews on a photo, and choose one', async ({ pa
   await main.getByRole('radio', { name: /^Smaller files/ }).first().check();
   await expect(space).toHaveText(/ less than now$/);
 
+  // A click inside an explanation leaves it open, so that its text can be read to the end and copied.
+  await main.getByRole('button', { name: /what the three qualities mean/ }).click();
+  const explanation = main.getByRole('note', { name: /what the three qualities mean/i });
+  await explanation.getByRole('table').click();
+  await expect(explanation).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(explanation).toBeHidden();
+
   await button(page, 'Compare them on a photo').click();
   const both = page.getByRole('dialog', { name: 'One photo in two qualities', exact: true });
   const pictures = both.getByRole('group', { name: 'The photo in both qualities', exact: true }).getByRole('img');
