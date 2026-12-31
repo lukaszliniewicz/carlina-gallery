@@ -239,6 +239,9 @@ func (worker *MediaWorker) claim(ctx context.Context, waited bool) (job jobs.Job
 	if waited {
 		choices = []jobs.Choice{{NotKinds: []string{mediaInspectionJobKind}, LeastPriority: previews.PriorityNext}}
 	}
+	for index := range choices {
+		choices[index].Repeatable = true
+	}
 	for _, choice := range choices {
 		if job, found, err = worker.jobs.ClaimChoice(ctx, "media", choice, worker.options.WorkerID); err != nil {
 			return job, false, fmt.Errorf("claim media job: %w", err)
@@ -405,7 +408,8 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 				return worker.recordInspectionFailure(failureContext, lease, failure, summary)
 			})
 	}
-	defer releaseMediaSourceInput(&result, worker.catalog, sourceInput.Hold)
+	finished := false
+	defer func() { releaseMediaSourceInput(&result, worker.catalog, sourceInput.Hold, finished) }()
 	if sourceInput.DeferredJob != nil {
 		return countMediaFailure(*sourceInput.DeferredJob, summary)
 	}
@@ -420,6 +424,9 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	if err != nil {
 		if jobContext.Err() != nil {
 			return worker.recordInspectionInterruption(ctx, lease, summary)
+		}
+		if lost, err := worker.lostInput(jobContext, sourceInput.Hold, err); lost || err != nil {
+			return worker.recordInspectionFailure(ctx, lease, inputLost, summary)
 		}
 		if errors.Is(err, storage.ErrObjectNotFound) {
 			return worker.recordInspectionFailure(ctx, lease, jobs.Failure{
@@ -439,12 +446,13 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	var pictures previews.Finished
 	var found faces.Finished
 	searchFaces := worker.searchesFaces(jobContext)
+	wanted := worker.newPreviews(jobContext, target)
 	inspectContext, finishInspect := observability.Start(jobContext, observability.MediaInspect)
 	inspection, inspectErr := worker.inspector.Inspect(inspectContext, media.InspectionSource{
-		Reader: object.Reader, Bytes: target.Bytes, SHA256: target.SHA256, Format: target.SourceFormat, KeepPixels: searchFaces,
+		Reader: object.Reader, Bytes: target.Bytes, SHA256: target.SHA256, Format: target.SourceFormat, KeepPixels: searchFaces, Previews: wanted.Sizes,
 		Reserve: func(bytes int64) (func(), error) { return worker.reserveMemory(jobContext, job, bytes) },
 		Then: func(original media.Original) {
-			pictures, found = worker.useNewPhoto(jobContext, target, original, searchFaces)
+			pictures, found = worker.useNewPhoto(jobContext, wanted, original, searchFaces)
 		},
 	})
 	finishInspect(observability.OutcomeForError(inspectErr))
@@ -458,6 +466,9 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 	if inspectErr != nil {
 		if jobContext.Err() != nil {
 			return worker.recordInspectionInterruption(ctx, lease, summary)
+		}
+		if lost, err := worker.lostInput(jobContext, sourceInput.Hold, inspectErr); lost || err != nil {
+			return worker.recordInspectionFailure(ctx, lease, inputLost, summary)
 		}
 		code, message, retryable := media.ClassifyInspectionError(inspectErr)
 		summary.cause = media.Cause(inspectErr)
@@ -495,6 +506,7 @@ func (worker *MediaWorker) processInspection(ctx context.Context, job jobs.Job, 
 		return fmt.Errorf("complete media inspection returned state %q", completed.State)
 	}
 	summary.Succeeded++
+	finished = len(pictures.Pictures) > 0 && found.Searched == searchFaces // Otherwise a job makes them.
 	return nil
 }
 

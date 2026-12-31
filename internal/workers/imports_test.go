@@ -2,8 +2,12 @@ package workers
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"io/fs"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,6 +22,7 @@ type lookedAt struct {
 	inputStore
 	looks, cleared atomic.Int32
 	search         time.Duration // how long it takes to look for more photos
+	leftovers      error         // why the copies of before could not go
 }
 
 func (queue *lookedAt) ClaimChoice(context.Context, string, jobs.Choice, string) (jobs.Job, bool, error) {
@@ -34,6 +39,8 @@ func (queue *lookedAt) Reclaim(context.Context) (int, error) {
 	queue.cleared.Add(1)
 	return 0, nil
 }
+
+func (queue *lookedAt) RemoveLeftovers(context.Context) error { return queue.leftovers }
 
 func TestALongSearchForPhotosDoesNotDelayTheClearing(t *testing.T) {
 	t.Parallel()
@@ -79,6 +86,26 @@ func TestAnUrgentJobEndsThePauseOfTheImports(t *testing.T) {
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
+		}
+	})
+}
+
+func TestTheLogNamesNoFolderWhenLeftoversStay(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		queue := &lookedAt{leftovers: fmt.Errorf("remove source input: %w", &fs.PathError{Op: "unlinkat", Path: "/home/somebody/photos", Err: syscall.EACCES})}
+		worker, err := NewImports(queue, queue, queue, SourceOptions{WorkerID: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		var log strings.Builder
+		if err := worker.Run(ctx, time.Second, nil, false, &log); err != nil {
+			t.Fatal(err)
+		}
+		if text := log.String(); !strings.Contains(text, "permission denied") || strings.Contains(text, "somebody") {
+			t.Errorf("log = %q", text)
 		}
 	})
 }

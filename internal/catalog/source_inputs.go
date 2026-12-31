@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/importsettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
@@ -144,7 +145,7 @@ func (repository *Repository) ReserveSourceInput(
 	if !validSourceInputBackendKey(backendKey) || bytes <= 0 || repository == nil || repository.pool == nil {
 		return SourceInputReservation{}, ErrInvalidSourceInput
 	}
-	transaction, err := repository.pool.Begin(ctx)
+	transaction, err := repository.pool.BeginTx(ctx, database.Repeatable)
 	if err != nil {
 		return SourceInputReservation{}, fmt.Errorf("begin source input reservation: %w", err)
 	}
@@ -422,10 +423,20 @@ func (repository *Repository) HoldSourceInputTx(
 // ReleaseSourceInput drops one exact hold idempotently, including after its job
 // has become terminal. Only an actually deleted hold refreshes last_used_at.
 func (repository *Repository) ReleaseSourceInput(ctx context.Context, hold SourceInputHold) error {
+	return repository.releaseSourceInput(ctx, hold, 0)
+}
+
+// FinishSourceInput drops a hold when everything has been made that needs the original.
+// The input then goes at once, mostly before the system has written it to the disk.
+func (repository *Repository) FinishSourceInput(ctx context.Context, hold SourceInputHold) error {
+	return repository.releaseSourceInput(ctx, hold, sourceInputIdleSeconds)
+}
+
+func (repository *Repository) releaseSourceInput(ctx context.Context, hold SourceInputHold, idleSeconds int) error {
 	if !validSourceInputHoldWitness(hold) || repository == nil || repository.pool == nil {
 		return ErrInvalidSourceInput
 	}
-	transaction, err := repository.pool.Begin(ctx)
+	transaction, err := repository.pool.BeginTx(ctx, database.Repeatable)
 	if err != nil {
 		return fmt.Errorf("begin source input hold release: %w", err)
 	}
@@ -461,9 +472,9 @@ func (repository *Repository) ReleaseSourceInput(ctx context.Context, hold Sourc
 	} else {
 		if _, err := transaction.Exec(ctx, `
 			UPDATE carlina.source_input_reservations
-			SET last_used_at = clock_timestamp()
+			SET last_used_at = clock_timestamp() - make_interval(secs => $2)
 			WHERE input_id = $1::uuid AND state = 'ready'
-		`, hold.InputID); err != nil {
+		`, hold.InputID, idleSeconds); err != nil {
 			return fmt.Errorf("record released source input use: %w", err)
 		}
 	}
@@ -473,10 +484,53 @@ func (repository *Repository) ReleaseSourceInput(ctx context.Context, hold Sourc
 	return nil
 }
 
+// SourceInputLost is the failure of a job that found such an input.
+const SourceInputLost = "media.source_input_lost"
+
+// DiscardSourceInput gives up an input whose file is gone or damaged, as it can be after
+// a power cut. The next job that needs the original has it fetched again.
+func (repository *Repository) DiscardSourceInput(ctx context.Context, hold SourceInputHold) error {
+	if !validSourceInputHoldWitness(hold) || repository == nil || repository.pool == nil {
+		return ErrInvalidSourceInput
+	}
+	return pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		if _, err := lockSourceInputBudgetByInputTx(ctx, transaction, hold.InputID, false); errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("lock source input budget of a lost input: %w", err)
+		}
+		// Whoever looks for something to delete takes over a claim that is out of date.
+		if _, err := transaction.Exec(ctx, `
+			UPDATE carlina.source_input_reservations
+			SET state = 'reclaiming', reclaim_token = gen_random_uuid(), reclaim_expires_at = clock_timestamp()
+			WHERE input_id = $1::uuid AND state = 'ready'`, hold.InputID); err != nil {
+			return fmt.Errorf("discard lost source input: %w", err)
+		}
+		return nil
+	})
+}
+
+// unknownSourceInputs returns those of the IDs for which there is no reservation.
+func (repository *Repository) unknownSourceInputs(ctx context.Context, inputIDs []string) ([]string, error) {
+	rows, err := repository.pool.Query(ctx, `
+		SELECT input_id::text FROM unnest($1::uuid[]) AS file (input_id)
+		WHERE NOT EXISTS (SELECT FROM carlina.source_input_reservations AS reservation WHERE reservation.input_id = file.input_id)`, inputIDs)
+	if err != nil {
+		return nil, fmt.Errorf("find source inputs without a reservation: %w", err)
+	}
+	unknown, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("find source inputs without a reservation: %w", err)
+	}
+	return unknown, nil
+}
+
 // ClaimSourceInputReclamation assigns a short deletion token to expired staging,
 // idle ready inputs, or expired reclamation claims. Existing running producer
 // and consumer lease identities remain resource witnesses while their leases
 // are unexpired, including while cooperative cancellation is being acknowledged.
+// This transaction is on the disk when it returns, and with it everything that was
+// made of the inputs, so they can be deleted.
 func (repository *Repository) ClaimSourceInputReclamation(
 	ctx context.Context,
 	backendKey string,
@@ -642,7 +696,7 @@ func (repository *Repository) CompleteSourceInputReclamation(ctx context.Context
 	if !validSourceInputReclaimWitness(claim) || repository == nil || repository.pool == nil {
 		return ErrInvalidSourceInput
 	}
-	transaction, err := repository.pool.Begin(ctx)
+	transaction, err := repository.pool.BeginTx(ctx, database.Repeatable)
 	if err != nil {
 		return fmt.Errorf("begin source input reclamation completion: %w", err)
 	}

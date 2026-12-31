@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 )
@@ -81,7 +82,7 @@ func (repository *Repository) AcquireRevisionSourceInput(
 		!uuidPattern.MatchString(consumer.Token) || strings.TrimSpace(consumer.WorkerID) == "" {
 		return RevisionSourceInput{}, ErrInvalidSourceInput
 	}
-	transaction, err := repository.pool.Begin(ctx)
+	transaction, err := repository.pool.BeginTx(ctx, database.Repeatable)
 	if err != nil {
 		return RevisionSourceInput{}, fmt.Errorf("begin revision source input acquisition: %w", err)
 	}

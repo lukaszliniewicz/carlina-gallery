@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -42,7 +43,7 @@ type InspectionOptions struct {
 	MaximumBands              int
 	TemporaryRoot             string
 	// PicturesCommand and ICCProfile are those of the Renderer, for photos with
-	// KeepPixels.
+	// KeepPixels or Previews.
 	PicturesCommand string
 	ICCProfile      string
 }
@@ -57,6 +58,9 @@ type InspectionSource struct {
 	// KeepPixels saves work if Then looks for faces: these and the previews are then
 	// made from the pixels that were decoded for the check of the file.
 	KeepPixels bool
+	// Previews are those that Then makes. With them, a JPEG is read once for the check of
+	// the file and for its previews.
+	Previews []PreviewSize
 	// Reserve, if it is set, waits for the memory that a photo of this size needs, also
 	// for what Then does. Before that, the file is copied and its header is read.
 	Reserve func(bytes int64) (release func(), err error)
@@ -107,6 +111,14 @@ func ClassifyInspectionError(err error) (code, message string, retryable bool) {
 		return "media.timeout", "media inspection timed out", true
 	}
 	return "media.inspect_failed", "media inspection failed", true
+}
+
+const codeDiffers = "media.source_integrity"
+
+// DiffersFromChecksum says that the file of a photo is not what it was when it came in.
+func DiffersFromChecksum(err error) bool {
+	var failure *InspectionError
+	return errors.As(err, &failure) && failure.Code == codeDiffers
 }
 
 // VIPSInspector copies an object into a private bounded temporary file,
@@ -420,7 +432,7 @@ func copyVerifiedSource(ctx context.Context, path string, source InspectionSourc
 		return inspectFailure("media.source_too_large", "media source exceeds the configured byte limit", false)
 	}
 	if written != source.Bytes || hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(source.SHA256) {
-		return inspectFailure("media.source_integrity", "media source does not match its catalog checksum", false)
+		return inspectFailure(codeDiffers, "media source does not match its catalog checksum", false)
 	}
 	// This verified copy is disposable job scratch. Closing makes the writes
 	// visible to native readers; crash recovery reacquires the authoritative
@@ -430,6 +442,24 @@ func copyVerifiedSource(ctx context.Context, path string, source InspectionSourc
 	}
 	remove = false
 	return nil
+}
+
+// shrinkJPEG makes the picture for the previews, unless faces need all pixels. Even when
+// it leaves most of the pixels out, the decoder of a JPEG reads the whole file, so it
+// finds the same damage. Other decoders can take a smaller picture that lies in the file.
+// Without a result, decode finds out whether the photo or only its colours are to blame.
+func (inspector *VIPSInspector) shrinkJPEG(
+	ctx context.Context, directory string, source InspectionSource, photo photoFile, format imageformat.Format, size pictureSize,
+) *decodedOriginal {
+	if format != imageformat.FormatJPEG || source.KeepPixels || len(source.Previews) == 0 || inspector.options.ICCProfile == "" {
+		return nil
+	}
+	shrunk := &decodedOriginal{picture: filepath.Join(directory, "upright.v"), edge: longestEdge(source.Previews, size.width, size.height)}
+	if _, err := inspector.runner.Run(ctx, inspector.options.VIPSCommand,
+		uprightArguments(photo.spec(), shrunk.picture, inspector.options.ICCProfile, shrunk.edge)...); err != nil {
+		return nil
+	}
+	return shrunk
 }
 
 // decode runs something that needs every pixel, so that a damaged photo is found. release
@@ -442,6 +472,9 @@ func (inspector *VIPSInspector) decode(
 		if release, err = source.Reserve(PhotoMemory(format, size.width, size.height, size.plain)); err != nil {
 			return nil, nil, err
 		}
+	}
+	if decoded = inspector.shrinkJPEG(ctx, directory, source, photo, format, size); decoded != nil {
+		return decoded, release, nil
 	}
 	command, arguments := inspector.options.VIPSCommand, []string{"avg", photo.spec()}
 	if source.KeepPixels {

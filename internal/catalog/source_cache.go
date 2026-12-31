@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photos"
@@ -70,7 +71,7 @@ func (repository *Repository) attachSourceContent(ctx context.Context, lease job
 		return SourceCacheResult{}, ErrNotFound
 	}
 
-	transaction, err := repository.pool.Begin(ctx)
+	transaction, err := repository.pool.BeginTx(ctx, database.Repeatable)
 	if err != nil {
 		return SourceCacheResult{}, fmt.Errorf("begin source cache attachment: %w", err)
 	}

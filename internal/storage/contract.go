@@ -59,6 +59,11 @@ type ObjectStore interface {
 	ReadStagedPrefix(context.Context, StagedObject, int) ([]byte, error)
 	Commit(context.Context, StagedObject, string) (ObjectInfo, error)
 	Abort(context.Context, StagedObject) error
+	// Create writes a file whose key is new, such as that of a preview with a fresh ID.
+	// Until Sync has returned for that key, a power cut can empty the file or take it
+	// away, so nothing may count on it before. Several files need only one Sync.
+	Create(ctx context.Context, key string, contents io.Reader, maximumBytes int64) (ObjectInfo, error)
+	Sync(ctx context.Context, keys ...string) error
 	Stat(context.Context, string) (ObjectInfo, error)
 	Open(context.Context, string, int64, int64) (ReadResult, error)
 	Delete(context.Context, string) error

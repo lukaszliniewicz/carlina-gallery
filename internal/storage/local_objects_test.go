@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -103,6 +104,56 @@ func TestLocalStoreCommitIsIdempotentAndNeverOverwrites(t *testing.T) {
 	_ = result.Reader.Close()
 	if string(actual) != "same bytes" {
 		t.Fatalf("committed bytes = %q", actual)
+	}
+}
+
+func TestLocalStoreCreatesNewObjectsAndSyncsThemTogether(t *testing.T) {
+	t.Parallel()
+	store, err := NewLocalStore("previews.test", filepath.Join(t.TempDir(), "objects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{"previews/ab/one.jxl", "previews/ab/two.jxl", "previews/cd/three.jxl"}
+	for _, key := range keys {
+		created, err := store.Create(t.Context(), key, strings.NewReader(key), 100)
+		sum := sha256.Sum256([]byte(key))
+		if err != nil || created.Key != key || created.Bytes != int64(len(key)) || created.SHA256 != hex.EncodeToString(sum[:]) {
+			t.Fatalf("Create(%s) = %+v, %v", key, created, err)
+		}
+	}
+	if err := store.Sync(t.Context(), keys...); err != nil {
+		t.Fatalf("Sync() = %v", err)
+	}
+	if err := store.Sync(t.Context(), keys[0], "previews/ab/never-written.jxl"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Sync() of a file that is not there = %v", err)
+	}
+	if _, err := store.Create(t.Context(), keys[0], strings.NewReader("other"), 100); !errors.Is(err, ErrObjectConflict) {
+		t.Fatalf("Create() of a key that exists = %v, want a conflict", err)
+	}
+	// Neither what is too large nor what breaks off leaves a file.
+	if _, err := store.Create(t.Context(), "previews/ef/large.jxl", strings.NewReader("four"), 3); !errors.Is(err, ErrObjectTooLarge) {
+		t.Fatalf("Create() above the limit = %v", err)
+	}
+	broken := errors.New("broken")
+	if _, err := store.Create(t.Context(), "previews/ef/broken.jxl", io.MultiReader(strings.NewReader("half"), iotest.ErrReader(broken)), 100); !errors.Is(err, broken) {
+		t.Fatalf("Create() of something that breaks off = %v", err)
+	}
+	if left, err := os.ReadDir(filepath.Join(store.root, "previews", "ef")); err != nil || len(left) != 0 {
+		t.Fatalf("files left behind: %v, %v", left, err)
+	}
+	if opened, err := store.Open(t.Context(), keys[0], 0, -1); err != nil {
+		t.Fatal(err)
+	} else if contents, _ := io.ReadAll(opened.Reader); string(contents) != keys[0] {
+		t.Fatalf("contents = %q, want those of the first Create", contents)
+	} else {
+		_ = opened.Reader.Close()
+	}
+	readOnly, err := NewReadOnlyLocalStore(store.BackendKey(), store.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readOnly.Create(t.Context(), "previews/ab/four.jxl", strings.NewReader("x"), 1); !errors.Is(err, ErrReadOnlyStore) {
+		t.Fatalf("Create() in a read-only store = %v", err)
 	}
 }
 

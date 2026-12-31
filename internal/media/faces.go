@@ -105,19 +105,22 @@ type Face struct {
 // decodedOriginal is a photo that was decoded once for everything that is made of
 // it. Both files are upright, and in the format of libvips.
 type decodedOriginal struct {
-	// stored has every pixel in the colours of the original.
+	// stored has every pixel in the colours of the original. It is empty if only the
+	// previews need something.
 	stored string
-	// picture is in sRGB, and its longer side has up to faceSearchEdge pixels.
+	// picture is in sRGB, and its longer side has up to edge pixels.
 	picture string
+	edge    int
 }
 
 func decodeInto(directory string) *decodedOriginal {
-	return &decodedOriginal{stored: filepath.Join(directory, "decoded.v"), picture: filepath.Join(directory, "upright.v")}
+	return &decodedOriginal{stored: filepath.Join(directory, "decoded.v"), picture: filepath.Join(directory, "upright.v"),
+		edge: faceSearchEdge}
 }
 
 // arguments are those for scripts/pictures.c to decode a photo.
 func (decoded *decodedOriginal) arguments(profile, photo string) []string {
-	return []string{profile, photo, decoded.stored, "0", photo, decoded.picture, strconv.Itoa(faceSearchEdge)}
+	return []string{profile, photo, decoded.stored, "0", photo, decoded.picture, strconv.Itoa(decoded.edge)}
 }
 
 // FindFaces looks for the faces in a photo and hands them to use, also when there
@@ -129,7 +132,7 @@ func (renderer *Renderer) FindFaces(ctx context.Context, source Original, use fu
 	}
 	defer os.RemoveAll(directory)
 	decoded := source.decoded
-	if decoded == nil {
+	if decoded == nil || decoded.stored == "" {
 		decoded = decodeInto(directory)
 		if err := renderer.run(ctx, renderer.options.PicturesCommand, decoded.arguments(profilePath(directory), input)...); err != nil {
 			return err

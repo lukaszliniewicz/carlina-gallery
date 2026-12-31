@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/capturedate"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/faces"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/imageformat"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
@@ -137,7 +138,7 @@ func (repository *Repository) CompleteInspection(
 		return jobs.Job{}, fmt.Errorf("encode media inspection result: %w", err)
 	}
 
-	transaction, err := repository.pool.Begin(ctx)
+	transaction, err := repository.pool.BeginTx(ctx, database.Repeatable)
 	if err != nil {
 		return jobs.Job{}, fmt.Errorf("begin media inspection completion: %w", err)
 	}
@@ -348,7 +349,7 @@ func markInspectionFailedTx(ctx context.Context, transaction pgx.Tx, jobID, insp
 		reason = "too_many_pixels"
 	case "media.multiframe_unsupported":
 		reason = "unsupported"
-	case codeLeaseExpired:
+	case codeLeaseExpired, SourceInputLost:
 		reason = "interrupted"
 	}
 	if _, err := transaction.Exec(ctx, `

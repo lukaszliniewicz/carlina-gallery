@@ -50,6 +50,8 @@ type previewFixture struct {
 	fromCamera atomic.Bool
 	// before runs in place of rendering and may refuse it.
 	before func(context.Context) error
+	// verify makes the renderer compare the original with its checksum.
+	verify bool
 }
 
 func newPreviewFixture(t *testing.T) *previewFixture {
@@ -99,8 +101,12 @@ func (f *previewFixture) RenderPreviews(
 	if err := f.before(ctx); err != nil {
 		return err
 	}
-	if _, err := io.Copy(io.Discard, source.Reader); err != nil {
+	digest := sha256.New()
+	if _, err := io.Copy(digest, source.Reader); err != nil {
 		return err
+	}
+	if f.verify && hex.EncodeToString(digest.Sum(nil)) != source.SHA256 {
+		return &media.InspectionError{Code: "media.source_integrity", Message: "the original is damaged"}
 	}
 	for _, size := range sizes {
 		file := media.PreviewFile{Size: size, Width: 3, Height: 2, Reader: strings.NewReader(string(size) + encoding.Format.Ending())}
@@ -646,6 +652,149 @@ func TestPreviewWorkerWaitsForAnOriginalFromAFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.run(t, MediaSummary{Claimed: 1, Cancelled: 1})
+}
+
+// folderPhotoWithACopy adds a photo of a folder whose original has just been fetched. It
+// returns the ID of the temporary copy as well.
+func (f *previewFixture) folderPhotoWithACopy(t *testing.T) (testsupport.Photo, string) {
+	t.Helper()
+	f.photos++
+	content := folderOriginal(f.photos)
+	digest := sha256.Sum256(content)
+	photo := f.AddFolderPhoto(t, testsupport.Original{SHA256: hex.EncodeToString(digest[:]), Bytes: int64(len(content)), Width: 3, Height: 2})
+	if err := testsupport.SaveImportLimits(t.Context(), f.pool, 1<<20, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.catalog.RegisterSourceInputBudget(t.Context(), "photos"); err != nil {
+		t.Fatal(err)
+	}
+	return photo, f.fetch(t, photo, content)
+}
+
+func folderOriginal(number int) []byte {
+	return fmt.Appendf([]byte("\xff\xd8\xff\xe0"), "the original of photo %d in the folder", number)
+}
+
+// fetch does what the job does that fetches the original of a photo.
+func (f *previewFixture) fetch(t *testing.T, photo testsupport.Photo, content []byte) (inputID string) {
+	t.Helper()
+	job, found, err := f.queue.ClaimKind(t.Context(), "source", "source.input", "fetcher")
+	if err != nil || !found {
+		t.Fatalf("nobody asked for the original: %v", err)
+	}
+	digest := sha256.Sum256(content)
+	request := catalog.SourceInputRequest{RevisionID: photo.RevisionID, SHA256: hex.EncodeToString(digest[:])}
+	if err := f.pool.QueryRow(t.Context(), `
+		SELECT materialization.materialization_id::text, object.source_object_id::text, materialization.asset_id::text,
+			materialization.library_id::text, 'photos', materialization.source_version, object.content_length, object.media_type, object.name
+		FROM carlina.source_materializations AS materialization
+		JOIN carlina.source_objects AS object USING (source_object_id)
+		WHERE materialization.revision_id = $1::uuid`, photo.RevisionID).Scan(
+		&request.MaterializationID, &request.SourceObjectID, &request.AssetID, &request.LibraryID, &request.BackendKey,
+		&request.Version, &request.Bytes, &request.MediaType, &request.Filename,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.inputs(t).Reacquire(t.Context(), job.CurrentLease(), request, io.NopCloser(bytes.NewReader(content))); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pool.QueryRow(t.Context(), `SELECT input_id::text FROM carlina.source_revision_inputs WHERE revision_id = $1::uuid`,
+		photo.RevisionID).Scan(&inputID); err != nil {
+		t.Fatal(err)
+	}
+	return inputID
+}
+
+func (f *previewFixture) inputs(t *testing.T) *catalog.SourceInputMaterializer {
+	t.Helper()
+	materializer, err := catalog.NewSourceInputMaterializer(f.catalog, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return materializer
+}
+
+// Nobody forces the temporary copy of an original onto the disk. After a power cut it can
+// be gone, empty or wrong, although the database says that it is ready.
+func TestALostCopyOfAnOriginalIsFetchedAgain(t *testing.T) {
+	for name, lose := range map[string]func(path string) error{
+		"gone":  os.Remove,
+		"empty": func(path string) error { return os.Truncate(path, 0) },
+		"wrong": func(path string) error {
+			return os.WriteFile(path, bytes.ToUpper(folderOriginal(1)), 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPreviewFixture(t)
+			// The renderer of the fixture does not look at the bytes, the real one does.
+			f.verify = true
+			photo, inputID := f.folderPhotoWithACopy(t)
+			if err := lose(filepath.Join(f.root, "inputs", inputID, "original")); err != nil {
+				t.Fatal(err)
+			}
+			again := func() {
+				if _, err := f.pool.Exec(t.Context(), `UPDATE carlina.jobs SET available_at = now() WHERE kind = 'media.preview'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.request(t, photo)
+			f.run(t, MediaSummary{Claimed: 1, Retried: 1})
+			if job := f.job(t, photo); job.State != jobs.StateQueued || job.FailureCount != 1 || job.LastErrorCode != "media.source_input_lost" {
+				t.Fatalf("job = %+v", job)
+			}
+
+			// The next attempt asks for the original again and waits for it.
+			again()
+			f.run(t, MediaSummary{Claimed: 1, Retried: 1})
+			if job := f.job(t, photo); job.LastErrorCode != "media.input_pending" {
+				t.Fatalf("job = %+v", job)
+			}
+			if reclaimed, err := f.inputs(t).Reclaim(t.Context()); err != nil || reclaimed != 1 {
+				t.Fatalf("Reclaim() = %d, %v; want the lost copy", reclaimed, err)
+			}
+			if next := f.fetch(t, photo, folderOriginal(f.photos)); next == inputID {
+				t.Fatal("the new copy has the ID of the lost one")
+			}
+			again()
+			f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+			if set := f.set(t, photo); set.Small == nil {
+				t.Fatalf("previews = %+v", set)
+			}
+		})
+	}
+}
+
+// The copy of a new photo has served its purpose when the photo is read and has its
+// previews. Otherwise it stays for a while, because the next job needs it.
+func TestACopyThatNobodyNeedsAnyMoreGoesAtOnce(t *testing.T) {
+	for name, finished := range map[string]bool{"finished": true, "released": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newPreviewFixture(t)
+			photo, _ := f.folderPhotoWithACopy(t)
+			f.request(t, photo)
+			job, found, err := f.queue.ClaimKind(t.Context(), "media", "media.preview", "test")
+			if err != nil || !found {
+				t.Fatalf("claimed %t, %v", found, err)
+			}
+			input, err := f.catalog.AcquireRevisionSourceInput(t.Context(), job.CurrentLease(), photo.RevisionID)
+			if err != nil || input.Hold == nil {
+				t.Fatalf("input = %+v, %v", input, err)
+			}
+			want, release := 0, f.catalog.ReleaseSourceInput
+			if finished {
+				want, release = 1, f.catalog.FinishSourceInput
+			}
+			if reclaimed, err := f.inputs(t).Reclaim(t.Context()); err != nil || reclaimed != 0 {
+				t.Fatalf("Reclaim() of an input in use = %d, %v", reclaimed, err)
+			}
+			if err := release(t.Context(), *input.Hold); err != nil {
+				t.Fatal(err)
+			}
+			if reclaimed, err := f.inputs(t).Reclaim(t.Context()); err != nil || reclaimed != want {
+				t.Fatalf("Reclaim() = %d, %v; want %d", reclaimed, err, want)
+			}
+		})
+	}
 }
 
 func TestPreviewWorkerThatStopsKeepsTheAttempts(t *testing.T) {

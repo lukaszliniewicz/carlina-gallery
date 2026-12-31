@@ -13,7 +13,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -37,6 +40,8 @@ type LocalStore struct {
 	root       string
 	staging    string
 	readOnly   bool
+	// folders are those that are known to be on the disk themselves.
+	folders sync.Map
 }
 
 // NewLocalStore prepares a private root and returns a local object store.
@@ -187,31 +192,19 @@ func (store *LocalStore) stageObject(ctx context.Context, source io.Reader, maxi
 		return StagedObject{}, fmt.Errorf("protect staged object: %w", err)
 	}
 
-	hash := sha256.New()
-	boundedSource := contextReader{ctx: ctx, source: source}
-	reader := io.LimitReader(boundedSource, maximumBytes)
-	written, err := io.Copy(io.MultiWriter(file, hash), reader)
+	written, digest, err := writeObject(ctx, file, source, maximumBytes)
 	if err != nil {
-		return StagedObject{}, fmt.Errorf("write staged object: %w", err)
+		return StagedObject{}, err
 	}
-	if written == maximumBytes {
-		// Probe excess bytes in memory rather than writing outside the reserved
-		// disk bound. The input reservation accounts for maximumBytes exactly.
-		var probe [1]byte
-		if _, err := io.ReadFull(boundedSource, probe[:]); err == nil {
-			return StagedObject{}, ErrObjectTooLarge
-		} else if !errors.Is(err, io.EOF) {
-			return StagedObject{}, fmt.Errorf("probe staged object limit: %w", err)
+	// The contents have to be on the disk before Commit gives them their name. That of
+	// the stage does not matter: after a power cut, nobody asks for it.
+	if !temporaryInput(filepath.Base(stagePath)) {
+		if err := file.Sync(); err != nil {
+			return StagedObject{}, fmt.Errorf("sync staged object: %w", err)
 		}
-	}
-	if err := file.Sync(); err != nil {
-		return StagedObject{}, fmt.Errorf("sync staged object: %w", err)
 	}
 	if err := file.Close(); err != nil {
 		return StagedObject{}, fmt.Errorf("close staged object: %w", err)
-	}
-	if err := syncDirectory(store.staging); err != nil {
-		return StagedObject{}, fmt.Errorf("sync staging directory: %w", err)
 	}
 
 	committed = true
@@ -219,8 +212,116 @@ func (store *LocalStore) stageObject(ctx context.Context, source io.Reader, maxi
 		storeKey: store.backendKey,
 		token:    filepath.Base(stagePath),
 		Bytes:    written,
-		SHA256:   hex.EncodeToString(hash.Sum(nil)),
+		SHA256:   digest,
 	}, nil
+}
+
+// writeObject copies at most maximumBytes and returns how many there were, and their
+// checksum. More than that is ErrObjectTooLarge.
+func writeObject(ctx context.Context, file io.Writer, source io.Reader, maximumBytes int64) (int64, string, error) {
+	hash := sha256.New()
+	boundedSource := contextReader{ctx: ctx, source: source}
+	written, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(boundedSource, maximumBytes))
+	if err != nil {
+		return 0, "", fmt.Errorf("write object: %w", err)
+	}
+	if written == maximumBytes {
+		// Probe excess bytes in memory rather than writing outside the reserved
+		// disk bound. The input reservation accounts for maximumBytes exactly.
+		var probe [1]byte
+		if _, err := io.ReadFull(boundedSource, probe[:]); err == nil {
+			return 0, "", ErrObjectTooLarge
+		} else if !errors.Is(err, io.EOF) {
+			return 0, "", fmt.Errorf("probe object limit: %w", err)
+		}
+	}
+	return written, hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// Create is that of ObjectStore. The file has its name from the beginning, which is
+// harmless because nobody knows it yet.
+func (store *LocalStore) Create(ctx context.Context, key string, contents io.Reader, maximumBytes int64) (created ObjectInfo, err error) {
+	if err := store.requireWritable(); err != nil {
+		return ObjectInfo{}, err
+	}
+	if contents == nil || maximumBytes < 1 {
+		return ObjectInfo{}, fmt.Errorf("a new object needs contents and a limit")
+	}
+	if err := ctx.Err(); err != nil {
+		return ObjectInfo{}, err
+	}
+	key, objectPath, err := store.objectPath(key)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	if err := store.ensureObjectParent(objectPath); err != nil {
+		return ObjectInfo{}, err
+	}
+	file, err := os.OpenFile(objectPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return ObjectInfo{}, ErrObjectConflict
+	}
+	if err != nil {
+		return ObjectInfo{}, fmt.Errorf("create object %q: %w", key, err)
+	}
+	defer func() {
+		if err != nil {
+			_ = file.Close()
+			_ = os.Remove(objectPath)
+		}
+	}()
+	written, digest, err := writeObject(ctx, file, contents, maximumBytes)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	if err := file.Close(); err != nil {
+		return ObjectInfo{}, fmt.Errorf("close object %q: %w", key, err)
+	}
+	return ObjectInfo{Key: key, Bytes: written, SHA256: digest, Created: true}, nil
+}
+
+// syncsAtOnce is enough for the pictures of one photo. File systems with a journal,
+// such as ext4, write it once for all files that are waited for at the same time.
+const syncsAtOnce = 16
+
+// Sync is that of ObjectStore.
+func (store *LocalStore) Sync(ctx context.Context, keys ...string) error {
+	if err := store.requireWritable(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var files, folders errgroup.Group
+	files.SetLimit(syncsAtOnce)
+	folders.SetLimit(syncsAtOnce)
+	names := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		_, objectPath, err := store.objectPath(key)
+		if err != nil {
+			return errors.Join(err, files.Wait())
+		}
+		names[filepath.Dir(objectPath)] = struct{}{}
+		files.Go(func() error { return syncFile(objectPath) })
+	}
+	if err := files.Wait(); err != nil {
+		return fmt.Errorf("sync new objects: %w", err)
+	}
+	for folder := range names {
+		folders.Go(func() error { return syncDirectory(folder) })
+	}
+	if err := folders.Wait(); err != nil {
+		return fmt.Errorf("sync the folders of new objects: %w", err)
+	}
+	return nil
+}
+
+func syncFile(path string) error {
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Sync(), file.Close())
 }
 
 // ReadStagedPrefix returns at most maximumBytes for bounded media validation.
@@ -305,16 +406,14 @@ func (store *LocalStore) Commit(ctx context.Context, staged StagedObject, key st
 			return ObjectInfo{}, ErrObjectConflict
 		}
 	}
-	if created {
+	// Also if it was there already: whoever made it may not have come to this yet.
+	if !temporaryInput(staged.token) {
 		if err := syncDirectory(filepath.Dir(objectPath)); err != nil {
 			return ObjectInfo{}, fmt.Errorf("sync committed object directory: %w", err)
 		}
 	}
 	if err := os.Remove(stagePath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return ObjectInfo{}, fmt.Errorf("remove committed stage: %w", err)
-	}
-	if err := syncDirectory(store.staging); err != nil {
-		return ObjectInfo{}, fmt.Errorf("sync staging directory: %w", err)
 	}
 	committed, err := store.statPath(key, objectPath)
 	if err != nil {
@@ -340,7 +439,7 @@ func (store *LocalStore) Abort(ctx context.Context, staged StagedObject) error {
 	if err := os.Remove(stagePath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove staged object: %w", err)
 	}
-	return syncDirectory(store.staging)
+	return nil
 }
 
 // Stat reports committed object facts without reading its contents.
@@ -532,8 +631,10 @@ func (store *LocalStore) ensureObjectParent(objectPath string) error {
 		}
 		return fmt.Errorf("object parent escapes local store")
 	}
+	segments := strings.Split(relative, string(filepath.Separator))
 	current := store.root
-	for _, segment := range strings.Split(relative, string(filepath.Separator)) {
+	for _, segment := range segments {
+		parent := current
 		current = filepath.Join(current, segment)
 		info, err := os.Lstat(current)
 		if errors.Is(err, os.ErrNotExist) {
@@ -547,6 +648,15 @@ func (store *LocalStore) ensureObjectParent(objectPath string) error {
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return fmt.Errorf("object directory is not a private directory")
+		}
+		// A power cut must not take away a whole folder. Who finds one that is there
+		// already does not know whether another writer has come to this yet. The folders of
+		// temporary inputs do not matter, and there is one for each photo.
+		if _, onDisk := store.folders.Load(current); !onDisk && segments[0] != sourceInputNamespace {
+			if err := syncDirectory(parent); err != nil {
+				return fmt.Errorf("sync the parent of an object directory: %w", err)
+			}
+			store.folders.Store(current, struct{}{})
 		}
 	}
 	return nil

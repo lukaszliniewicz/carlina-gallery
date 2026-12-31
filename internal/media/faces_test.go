@@ -322,6 +322,82 @@ func TestFindFacesLooksAtTwoScales(t *testing.T) {
 	assertEmptyDirectory(t, root)
 }
 
+// Without faces, the check of a JPEG is what makes the picture for its previews. Other
+// photos are read completely first, and so is a JPEG that this does not work for.
+func TestAJPEGIsReadOnceForItsPreviews(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		format  imageformat.Format
+		shrinks bool
+		want    []string
+	}{
+		"JPEG":                         {imageformat.FormatJPEG, true, []string{"header", "thumbnail", "pictures"}},
+		"JPEG with unreadable colours": {imageformat.FormatJPEG, false, []string{"header", "thumbnail", "avg", "thumbnail"}},
+		"PNG":                          {imageformat.FormatPNG, true, []string{"header", "avg", "thumbnail", "pictures"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := previewSource([]byte("photo"), 1600, 2400, test.format)
+			fields := inspectionFieldFixture()
+			fields["width"], fields["height"] = "2400", "1600"
+			if test.format == imageformat.FormatPNG {
+				fields["vips-loader"] = "pngload"
+			}
+			var calls []string
+			var shrunk []string
+			run := commandRunnerFunc(func(ctx context.Context, command string, arguments ...string) ([]byte, error) {
+				switch {
+				case arguments[0] == "avg":
+					calls = append(calls, "avg")
+					return []byte("42\n"), nil
+				case arguments[0] == "thumbnail":
+					calls, shrunk = append(calls, "thumbnail"), arguments
+					if !test.shrinks {
+						return []byte("secret detail"), errors.New("exit status 1")
+					}
+					return nil, nil
+				case command == "test-pictures":
+					calls = append(calls, "pictures")
+					if arguments[1] != shrunk[2] {
+						t.Errorf("the previews are made from %s, want %s", filepath.Base(arguments[1]), filepath.Base(shrunk[2]))
+					}
+					return (&previewRunner{}).Run(ctx, command, arguments...)
+				}
+				calls = append(calls, "header")
+				return inspectionHeaderJSON(fields), nil
+			})
+			renderer, root := previewRenderer(t, run)
+			inspector, err := newVIPSInspector(InspectionOptions{
+				TemporaryRoot: t.TempDir(), PicturesCommand: "test-pictures", ICCProfile: renderer.options.ICCProfile, VIPSConcurrency: -1,
+			}, run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sizes := []PreviewSize{PreviewSmall, PreviewMedium}
+			used := false
+			if _, err := inspector.Inspect(t.Context(), InspectionSource{
+				Reader: source.Reader, Bytes: source.Bytes, SHA256: source.SHA256, Format: source.Format, Previews: sizes,
+				Then: func(original Original) {
+					used = true
+					err := renderer.RenderPreviews(t.Context(), original, sizes, balancedJPEG, func(PreviewFile) error { return nil })
+					if (err == nil) != test.shrinks {
+						t.Errorf("RenderPreviews() = %v", err)
+					}
+				},
+			}); err != nil {
+				t.Fatalf("the photo is not accepted: %v", err)
+			}
+			if !used || !slices.Equal(calls, test.want) {
+				t.Errorf("calls = %q, want %q", calls, test.want)
+			}
+			if shrunk[3] != "768" {
+				t.Errorf("the picture is made with %s pixels, want as many as the largest preview has", shrunk[3])
+			}
+			assertEmptyDirectory(t, root)
+		})
+	}
+}
+
 // A photo that is read for the first time is decoded once, for the check of the
 // file, its faces and its previews.
 func TestFacesAndPreviewsShareOneDecoding(t *testing.T) {

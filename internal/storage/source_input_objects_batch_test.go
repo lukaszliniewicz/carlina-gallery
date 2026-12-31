@@ -8,11 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestDeleteSourceInputsBatchSixteenSyncsSharedParentsAndPreservesSentinels(t *testing.T) {
+func TestDeleteSourceInputsRemovesSixteenAndNothingElse(t *testing.T) {
 	ctx := context.Background()
 	store := sourceInputBatchStore(t)
 	ids := make([]string, 16)
@@ -38,26 +39,21 @@ func TestDeleteSourceInputsBatchSixteenSyncsSharedParentsAndPreservesSentinels(t
 			t.Fatal(err)
 		}
 	}
-	var synced []string
-	if err := store.deleteSourceInputs(ctx, ids, func(directory string) error {
-		for _, inputID := range ids {
-			key, _ := SourceInputObjectKey(inputID)
-			_, objectPath, _ := store.objectPath(key)
-			if _, err := os.Lstat(filepath.Dir(objectPath)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("shared sync started before reservation directory removal: %v", err)
-			}
-			token, _ := sourceInputStageToken(inputID)
-			if _, err := os.Lstat(filepath.Join(store.staging, token)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("shared sync started before stage removal: %v", err)
-			}
-		}
-		synced = append(synced, directory)
-		return syncDirectory(directory)
-	}); err != nil {
+	if err := store.DeleteSourceInputs(ctx, ids); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{store.staging, filepath.Join(store.root, "inputs")}; !reflect.DeepEqual(synced, want) {
-		t.Fatalf("synced directories=%v, want shared parents once: %v", synced, want)
+	for _, inputID := range ids {
+		key, _ := SourceInputObjectKey(inputID)
+		_, objectPath, _ := store.objectPath(key)
+		token, _ := sourceInputStageToken(inputID)
+		for _, gone := range []string{filepath.Dir(objectPath), filepath.Join(store.staging, token)} {
+			if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s is still there: %v", filepath.Base(gone), err)
+			}
+		}
+	}
+	if left, err := store.SourceInputs(); err != nil || !reflect.DeepEqual(left, []string{otherID}) {
+		t.Fatalf("SourceInputs() = %v, %v; want only the other one", left, err)
 	}
 	for _, key := range []string{"originals/sentinel", "previews/sentinel"} {
 		assertSourceInputBatchBytes(t, store, key, "preserve")
@@ -89,12 +85,8 @@ func TestDeleteSourceInputsPrevalidatesEntireBatchBeforeMutation(t *testing.T) {
 		"path": {testInputID, "../originals"}, "whitespace": {testInputID, " " + testInputID},
 	} {
 		t.Run(name, func(t *testing.T) {
-			calls := 0
-			if err := store.deleteSourceInputs(context.Background(), ids, func(string) error { calls++; return nil }); err == nil {
+			if err := store.DeleteSourceInputs(context.Background(), ids); err == nil {
 				t.Fatal("invalid batch was accepted")
-			}
-			if calls != 0 {
-				t.Fatalf("invalid batch performed %d shared syncs", calls)
 			}
 			assertSourceInputBatchBytes(t, store, key, "input-bytes")
 			stagePath, err := store.stagePath(stage)
@@ -188,43 +180,6 @@ func TestDeleteSourceInputsMixedSymlinksRejectAndRetryWithoutFollowing(t *testin
 	}
 }
 
-func TestDeleteSourceInputsSyncFailuresRetryAfterChildRemoval(t *testing.T) {
-	for _, failedParent := range []string{"staging", "inputs"} {
-		t.Run(failedParent, func(t *testing.T) {
-			store := sourceInputBatchStore(t)
-			id := sourceInputBatchID(0)
-			_, path := writeSourceInputBatchObject(t, store, id)
-			injected := errors.New("injected shared-parent sync failure")
-			failedPath := store.staging
-			if failedParent == "inputs" {
-				failedPath = filepath.Join(store.root, "inputs")
-			}
-			err := store.deleteSourceInputs(context.Background(), []string{id}, func(directory string) error {
-				if directory == failedPath {
-					return injected
-				}
-				return syncDirectory(directory)
-			})
-			if !errors.Is(err, injected) {
-				t.Fatalf("sync failure=%v, want injected error", err)
-			}
-			if _, err := os.Lstat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("sync failed before child removal: %v", err)
-			}
-			var retried []string
-			if err := store.deleteSourceInputs(context.Background(), []string{id}, func(directory string) error {
-				retried = append(retried, directory)
-				return syncDirectory(directory)
-			}); err != nil {
-				t.Fatalf("retry shared sync after child was already removed: %v", err)
-			}
-			if want := []string{store.staging, filepath.Join(store.root, "inputs")}; !reflect.DeepEqual(retried, want) {
-				t.Fatalf("missing-child retry skipped parent durability: got %v want %v", retried, want)
-			}
-		})
-	}
-}
-
 func TestDeleteSourceInputsReadOnlyAndCancellationReturnErrors(t *testing.T) {
 	store := sourceInputBatchStore(t)
 	id := sourceInputBatchID(0)
@@ -242,37 +197,16 @@ func TestDeleteSourceInputsReadOnlyAndCancellationReturnErrors(t *testing.T) {
 		t.Fatalf("cancelled batch=%v", err)
 	}
 	assertSourceInputBatchBytes(t, store, key, "input-bytes")
-	ctx, cancel = context.WithCancel(context.Background())
-	defer cancel()
-	calls := 0
-	err = store.deleteSourceInputs(ctx, []string{id}, func(directory string) error {
-		calls++
-		if err := syncDirectory(directory); err != nil {
-			return err
-		}
-		cancel()
-		return nil
-	})
-	if !errors.Is(err, context.Canceled) || calls != 1 {
-		t.Fatalf("cancellation after staging sync=%v calls=%d, want cancellation before namespace sync", err, calls)
-	}
 	if err := store.DeleteSourceInputs(context.Background(), []string{id}); err != nil {
-		t.Fatalf("retry cancelled partially removed batch=%v", err)
+		t.Fatalf("retry of the cancelled batch=%v", err)
 	}
 }
 
 func TestDeleteSourceInputsMissingNamespaceAndNamespaceSymlink(t *testing.T) {
 	store := sourceInputBatchStore(t)
 	ids := []string{sourceInputBatchID(0)}
-	var synced []string
-	if err := store.deleteSourceInputs(context.Background(), ids, func(directory string) error {
-		synced = append(synced, directory)
-		return syncDirectory(directory)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(synced, []string{store.staging}) {
-		t.Fatalf("missing namespace syncs=%v, want staging only", synced)
+	if err := store.DeleteSourceInputs(context.Background(), ids); err != nil {
+		t.Fatalf("nothing to delete: %v", err)
 	}
 	outside := t.TempDir()
 	original := filepath.Join(outside, "original")
@@ -288,6 +222,28 @@ func TestDeleteSourceInputsMissingNamespaceAndNamespaceSymlink(t *testing.T) {
 	}
 	if content, err := os.ReadFile(original); err != nil || string(content) != "preserve outside" {
 		t.Fatalf("namespace cleanup affected unrelated bytes=%q error=%v", content, err)
+	}
+}
+
+// A power cut can leave files of which the database knows nothing any more.
+func TestSourceInputsFindsEveryFileOfAnInput(t *testing.T) {
+	store := sourceInputBatchStore(t)
+	if found, err := store.SourceInputs(); err != nil || len(found) != 0 {
+		t.Fatalf("SourceInputs() of a new store = %v, %v", found, err)
+	}
+	finished, begun := sourceInputBatchID(1), sourceInputBatchID(2)
+	writeSourceInputBatchObject(t, store, finished)
+	if _, err := store.StageSourceInput(context.Background(), begun, strings.NewReader("half"), 4); err != nil {
+		t.Fatal(err)
+	}
+	stageBytes(t, store, []byte("an upload")) // Something else that is being written.
+	if err := os.Mkdir(filepath.Join(store.root, "inputs", "not-ours"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	found, err := store.SourceInputs()
+	slices.Sort(found)
+	if err != nil || !slices.Equal(found, []string{finished, begun}) {
+		t.Fatalf("SourceInputs() = %v, %v; want %v", found, err, []string{finished, begun})
 	}
 }
 
