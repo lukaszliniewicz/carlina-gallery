@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/nextcloud"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photochanges"
@@ -387,6 +388,30 @@ func TestAPhotoThatStopsTheWorkerIsGivenUp(t *testing.T) {
 		}
 		g.exec(t, `UPDATE carlina.jobs SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE state = 'running'`)
 		if _, err := photos.ReapExpiredInspections(t.Context(), 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.wantFailures(t, map[string]string{"photo.jpg": "interrupted"})
+}
+
+// Five times, the temporary copy of a photo was lost. The photo is not to blame.
+func TestAPhotoWhoseCopyIsLostIsNotCalledBroken(t *testing.T) {
+	g := newGallery(t)
+	photos, err := catalog.NewWithJobs(g.pool, g.queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.save(t, "photo.jpg", "server", 0)
+	g.scan(t)
+	g.fetch(t)
+	for range 5 {
+		g.later(t)
+		job, found, err := g.queue.Claim(t.Context(), "media", "unlucky")
+		if err != nil || !found {
+			t.Fatalf("claim the inspection: found=%t, %v", found, err)
+		}
+		if _, err := photos.FailInspection(t.Context(), job.CurrentLease(), media.InspectionVersion,
+			jobs.Failure{Code: catalog.SourceInputLost, Message: "lost", Retryable: true}); err != nil {
 			t.Fatal(err)
 		}
 	}

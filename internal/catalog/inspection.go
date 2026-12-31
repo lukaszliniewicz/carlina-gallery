@@ -349,7 +349,7 @@ func markInspectionFailedTx(ctx context.Context, transaction pgx.Tx, jobID, insp
 		reason = "too_many_pixels"
 	case "media.multiframe_unsupported":
 		reason = "unsupported"
-	case codeLeaseExpired:
+	case codeLeaseExpired, SourceInputLost:
 		reason = "interrupted"
 	}
 	if _, err := transaction.Exec(ctx, `

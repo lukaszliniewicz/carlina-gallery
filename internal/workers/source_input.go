@@ -38,7 +38,7 @@ func releaseMediaSourceInput(result *error, repository *catalog.Repository, hold
 // inputLost uses up an attempt, so that a disk that damages everything does not keep a
 // photo busy for ever.
 var inputLost = jobs.Failure{
-	Code: "media.source_input_lost", Message: "the temporary copy of the original was lost", Retryable: true,
+	Code: catalog.SourceInputLost, Message: "the temporary copy of the original was lost", Retryable: true,
 }
 
 // lostInput says whether an error means that the temporary copy of an original is gone or

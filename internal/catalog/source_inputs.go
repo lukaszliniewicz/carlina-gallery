@@ -484,6 +484,9 @@ func (repository *Repository) releaseSourceInput(ctx context.Context, hold Sourc
 	return nil
 }
 
+// SourceInputLost is the failure of a job that found such an input.
+const SourceInputLost = "media.source_input_lost"
+
 // DiscardSourceInput gives up an input whose file is gone or damaged, as it can be after
 // a power cut. The next job that needs the original has it fetched again.
 func (repository *Repository) DiscardSourceInput(ctx context.Context, hold SourceInputHold) error {

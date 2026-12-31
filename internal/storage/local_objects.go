@@ -403,7 +403,8 @@ func (store *LocalStore) Commit(ctx context.Context, staged StagedObject, key st
 			return ObjectInfo{}, ErrObjectConflict
 		}
 	}
-	if created && !temporaryInput(staged.token) {
+	// Also if it was there already: whoever made it may not have come to this yet.
+	if !temporaryInput(staged.token) {
 		if err := syncDirectory(filepath.Dir(objectPath)); err != nil {
 			return ObjectInfo{}, fmt.Errorf("sync committed object directory: %w", err)
 		}
