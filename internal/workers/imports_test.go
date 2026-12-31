@@ -160,10 +160,16 @@ func TestTroubleWithOnePhotoHoldsUpNoOther(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		answers bool
+		before  string // why the photo has waited last
 		fetched int
-	}{{true, 2}, {false, 1}} {
+		wait    time.Duration
+	}{
+		{true, "", 2, outagePause},
+		{true, importTrouble, 2, 5 * outagePause}, // It does not take the place of others for ever.
+		{false, "", 1, outagePause},
+	} {
 		job := func(id string, attempts int32) jobs.Job {
-			return jobs.Job{Kind: gallerysource.ImportJobKind, AttemptCount: attempts,
+			return jobs.Job{Kind: gallerysource.ImportJobKind, AttemptCount: attempts, LastErrorCode: test.before,
 				Payload: json.RawMessage(`{"source_id":"folder","materialization_id":"` + id + `"}`)}
 		}
 		synctest.Test(t, func(t *testing.T) {
@@ -186,9 +192,8 @@ func TestTroubleWithOnePhotoHoldsUpNoOther(t *testing.T) {
 			if len(queue.fetched) != test.fetched {
 				t.Errorf("the source answers: %t, and %v were fetched", test.answers, queue.fetched)
 			}
-			// It waits longer each time, so that it does not take the place of others.
-			if want := []time.Duration{5 * outagePause}; test.answers && !slices.Equal(queue.waits, want) {
-				t.Errorf("the photo waits %v, want %v", queue.waits, want)
+			if want := []time.Duration{test.wait}; !slices.Equal(queue.waits, want) {
+				t.Errorf("after %q, the photo waits %v, want %v", test.before, queue.waits, want)
 			}
 			if text := log.String(); test.answers && (!strings.Contains(text, "invalid argument") || strings.Contains(text, "somebody")) {
 				t.Errorf("log = %q", text)

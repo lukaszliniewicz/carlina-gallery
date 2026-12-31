@@ -23,6 +23,8 @@ const (
 	outagePause = time.Minute
 	// longestWait is the most that a photo waits which the gallery has trouble with.
 	longestWait = time.Hour
+	// importTrouble is the reason in the job of such a photo.
+	importTrouble = "import.trouble"
 	// inputsPerReclaim is the most that inputStore.Reclaim deletes at once.
 	inputsPerReclaim = 16
 )
@@ -319,9 +321,14 @@ func (worker *ImportWorker) end(ctx context.Context, job jobs.Job, etag string, 
 		return worker.importer.CancelImport(ctx, lease)
 	case worker.importer.SourceAnswers(ctx, result.sourceID):
 		// The gallery itself has a problem. It may be with this photo only, so the
-		// others go on, and this one waits longer each time.
+		// others go on, and this one waits longer each time. An attempt can also have
+		// ended for want of space, so the first trouble says nothing about their number.
 		result.trouble = cause
-		return worker.wait(ctx, lease, "import.trouble", min(time.Duration(max(job.AttemptCount, 1))*outagePause, longestWait))
+		delay := outagePause
+		if job.LastErrorCode == importTrouble {
+			delay = min(time.Duration(job.AttemptCount)*outagePause, longestWait)
+		}
+		return worker.wait(ctx, lease, importTrouble, delay)
 	}
 	result.sourceSilent = true
 	return worker.wait(ctx, lease, "source.unavailable", outagePause)
