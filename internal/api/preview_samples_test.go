@@ -48,7 +48,7 @@ func (stub *samplesOfAPhoto) PhotoToCompare(_ context.Context, _, assetID string
 	if stub.photo == "" || memory < 1 {
 		return "", media.Original{}, previews.ErrNotFound
 	}
-	return stub.photo, media.Original{Bytes: 8, Width: 6000, Height: 4000, Format: imageformat.FormatNEF}, nil
+	return stub.photo, media.Original{SHA256: "of the original", Bytes: 8, Width: 6000, Height: 4000, Format: imageformat.FormatNEF}, nil
 }
 
 func (stub *samplesOfAPhoto) OpenOriginal(_ context.Context, _, assetID string, _ catalog.ByteRange) (catalog.Delivery, error) {
@@ -135,7 +135,7 @@ func TestSamplesOfAPhotoInEveryQuality(t *testing.T) {
 		}
 
 		first := compare("jpeg")
-		if first.AssetID != stub.photo || first.Width != 2560 || first.Height != 1707 || first.Original.Bytes != 8 || !stub.closed || !slices.Equal(stub.not, []string{authTestUUID(21)}) {
+		if first.AssetID != stub.photo || first.Version != "of the original" || first.Width != 2560 || first.Height != 1707 || first.Original.Bytes != 8 || !stub.closed || !slices.Equal(stub.not, []string{authTestUUID(21)}) {
 			t.Errorf("samples = %+v, original closed %t, not %v", first, stub.closed, stub.not)
 		}
 		for index, quality := range media.Qualities {
