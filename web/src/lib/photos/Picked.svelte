@@ -265,7 +265,14 @@
     gap: 2px;
   }
 
-  @media (max-width: 1380px) {
+  /* On a phone, the actions could not leave a container for the lower edge. */
+  @media (min-width: 701px) {
+    .picked {
+      container-type: inline-size;
+    }
+  }
+
+  @container (max-width: 1172px) {
     .actions button:not(.wordy) {
       padding: 0;
     }

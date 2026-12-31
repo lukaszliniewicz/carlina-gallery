@@ -51,6 +51,12 @@
     if (isSource) return keepTrying(sourceFolders, (found) => (several = found.length > 1), () => {});
   });
 
+  // The folders in the sidebar open around this one.
+  $effect(() => {
+    folders.here = folder;
+    return () => (folders.here = undefined);
+  });
+
   const within = $derived(`?inside=${id}`);
   const all = $derived(folder ? allIn(folder) : 0);
   const empty = $derived(folder !== undefined && !all);
@@ -82,7 +88,7 @@
         </nav>
       {/if}
       {#if folder.folders.length}
-        <FolderList folders={folder.folders} />
+        <FolderList folders={folder.folders} above={folder.may_receive ? [...folder.path.map((one) => one.id), folder.id] : undefined} />
         {#if all}<a class="all" href="/?folder={id}">{t.folders.all(all)}</a>{/if}
       {/if}
     </div>
@@ -90,7 +96,7 @@
 {/snippet}
 
 {#if folder?.photos}
-  <Photos question={questionIn(within)} {within} title={folder.name} above={inside} before={back} {end} />
+  <Photos question={questionIn(within)} {within} title={folder.name} movable={folder.may_receive} above={inside} before={back} {end} />
 {:else if folder}
   <Bar title={folder.name} before={back} children={end} />
   <main>

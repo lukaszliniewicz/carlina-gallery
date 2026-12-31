@@ -2,7 +2,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { onMount, tick, untrack, type Snippet } from 'svelte';
+  import { flushSync, onMount, tick, untrack, type Snippet } from 'svelte';
   import AlbumForm from '../albums/AlbumForm.svelte';
   import { arrange, type Album } from '../albums/api';
   import type { Arrivals } from '../arrivals/arrivals.svelte';
@@ -17,7 +17,9 @@
   import Viewer from '../viewer/Viewer.svelte';
   import Toast from '../ui/Toast.svelte';
   import { message } from '../ui/message.svelte';
+  import { act, only } from './actions';
   import type { Photo, Question } from './api';
+  import { carried } from './carried.svelte';
   import { suggestions } from './changes';
   import { Chosen } from './chosen.svelte';
   import { monthName } from './dates';
@@ -25,7 +27,7 @@
   import Picked from './Picked.svelte';
   import Timeline from './Timeline.svelte';
 
-  let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, above, arrivals, album, person, collect, before, end, oncount }: {
+  let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, above, arrivals, album, person, collect, movable = false, before, end, oncount }: {
     question?: Question;
     /** The same question in the address of an opened photo, so that its arrows lead through these photos. */
     within?: string;
@@ -47,6 +49,8 @@
     person?: Person;
     /** The album for which photos are being chosen here. Nothing else can be done with them then. */
     collect?: Album;
+    /** Somebody can drag the photos to another folder. */
+    movable?: boolean;
     /** How many photos there are now, when that has changed. */
     oncount?: (photos: number) => void;
     /** In the bar, in front of the title and at its end. */
@@ -76,6 +80,21 @@
       message.say(t.done.problem);
     }
     await list.refresh(list.months?.map(({ month }) => month));
+  }
+
+  let dragged = $state(0);
+  let badge = $state<HTMLElement>();
+
+  /** Drags the chosen photos, or only this one if it is not among them. */
+  function carry(photo: Photo, event: DragEvent) {
+    if (!badge) return;
+    const all = chosen.count > 0 && chosen.has(photo.id);
+    flushSync(() => (dragged = all ? chosen.count : 1));
+    carried.start(event, dragged, badge, async ({ id, name, above }) => {
+      const target = all ? { which: () => chosen.which(), meant: () => chosen.meant() } : only(photo);
+      const done = await act(list, { ...target, above }, [{ move: { to: id, number: true } }], (photos, along) => t.done.move(photos, name, along));
+      if (done && all) chosen.clear();
+    });
   }
 
   const mostCommon = (names: string[]) => Object.values(Object.groupBy(names, (name) => name))
@@ -161,12 +180,13 @@
     {#if help}<p class="help">{help}</p>{/if}
     {#if arrivals?.many}<Arriving {arrivals} />{/if}
     {#if arrivals && !arrivals.looking && list.total}<Next />{/if}
-    <Timeline bind:this={timeline} {list} {chosen} choosing={!!collect} {hrefOf} onopen={open} onpick={placing ? place : undefined} bind:month />
+    <Timeline bind:this={timeline} {list} {chosen} choosing={!!collect} {hrefOf} onopen={open} onpick={placing ? place : undefined} oncarry={movable ? carry : undefined} bind:month />
   {/if}
 </main>
 {#if keeping}
   <AlbumForm selection={question.selection} near={mostCommon(list.present.map(({ library }) => library))} onsaved={({ id }) => void goto(`/albums/${id}`)} onclose={() => (keeping = false)} />
 {/if}
+{#if movable}<div class="badge" bind:this={badge} aria-hidden="true">{t.photos.count(dragged)}</div>{/if}
 {#if !opened}<Toast />{/if}
 {#if opened}<Viewer {list} id={opened} bind:shown={seen} onstay={(photo) => open(photo, true)} onclose={() => history.back()} />{/if}
 
@@ -179,6 +199,17 @@
     max-width: 70ch;
     padding: 4px 8px 14px;
     color: var(--quiet);
+  }
+
+  /* The browser takes a picture of it, which follows the pointer. */
+  .badge {
+    position: fixed;
+    top: -100px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    color: var(--on-thistle);
+    background: var(--thistle);
+    font-weight: 600;
   }
 
   .none {

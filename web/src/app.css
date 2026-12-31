@@ -30,6 +30,7 @@
   --bar: 68px;
   /* The distance of a page from the sidebar. */
   --start: 8px;
+  --inset: 0px;
 }
 
 :root[data-side='narrow'] {
@@ -40,6 +41,12 @@
   --places: 84px;
   --column: 248px;
   --start: 32px;
+}
+
+:root[data-column='folders'] {
+  --column: 296px;
+  --start: 8px;
+  --inset: 12px;
 }
 
 :root[data-theme='light'] {
@@ -67,6 +74,7 @@
   :root[data-column] {
     --places: 0px;
     --column: 0px;
+    --inset: 0px;
     --bar: 60px;
   }
 }

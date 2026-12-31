@@ -15,6 +15,7 @@
   .page {
     min-height: 100dvh;
     margin-left: var(--side);
+    padding-left: var(--inset);
   }
 
   @media (max-width: 700px) {

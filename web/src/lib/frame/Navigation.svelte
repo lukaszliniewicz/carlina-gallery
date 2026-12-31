@@ -1,10 +1,12 @@
 <!--
-  The sidebar with the places of the gallery. The settings have a list of their own beside them, and where there is no room
-  for both, that list takes their place. A phone has the places at its lower edge.
+  The sidebar with the places of the gallery. The settings and the folders have a list of their own beside them, and where
+  there is no room for both, that list takes their place. A phone has the places at its lower edge.
 -->
 <script lang="ts">
+  import { MediaQuery } from 'svelte/reactivity';
   import { page } from '$app/state';
   import { isNarrow, setNarrow } from '../appearance';
+  import Tree from '../folders/Tree.svelte';
   import { session } from '../session.svelte';
   import SettingsList from '../settings/SettingsList.svelte';
   import { t } from '../text';
@@ -23,7 +25,9 @@
   ]);
   /** An album is still among the albums. */
   const here = $derived(`/${page.url.pathname.split('/')[1]}`);
-  const column = $derived(here === '/settings');
+  const column = $derived(here === '/settings' || here === '/folders' ? here.slice(1) : undefined);
+  /** Its pages show the lists themselves. */
+  const phone = new MediaQuery('(max-width: 700px)');
   let narrow = $state(isNarrow());
   /** Where somebody was before the list took the place of the others. */
   let before = $state('/');
@@ -33,7 +37,7 @@
       before = page.url.pathname + page.url.search;
       return;
     }
-    document.documentElement.dataset.column = '';
+    document.documentElement.dataset.column = column;
     return () => delete document.documentElement.dataset.column;
   });
 
@@ -51,10 +55,10 @@
     {/each}
     <button class="place width" type="button" onclick={toggle}><Icon name="side" />{narrow ? t.pages.wider : t.pages.narrower}</button>
   </nav>
-  {#if column}
+  {#if column && !phone.current}
     <div class="list">
       <a class="back" href={before}><Icon name="back" />{t.pages.back}</a>
-      <SettingsList />
+      {#if column === 'settings'}<SettingsList />{:else}<Tree />{/if}
     </div>
   {/if}
 </div>
@@ -127,6 +131,8 @@
   }
 
   .list {
+    display: flex;
+    flex-direction: column;
     width: var(--column);
     overflow-y: auto;
     padding: 14px 12px 24px;
@@ -199,12 +205,11 @@
       padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
     }
 
-    /* These are in the person's own menu, or on the page itself. A phone has room for five. */
+    /* These are in the person's own menu. A phone has room for five. */
     .home,
     .trash,
     .settings,
-    .many .folder,
-    .list {
+    .many .folder {
       display: none;
     }
 

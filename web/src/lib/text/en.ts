@@ -654,6 +654,8 @@ export const en = {
   },
 
   folders: {
+    /** While somebody drags photos */
+    carry: 'Let go above a folder. The files themselves move there, so other programs find them there too.',
     kinds: { nextcloud: 'in Nextcloud', server: 'on the server' },
     none: 'No folder is connected',
     noneHelp: 'The gallery can show the photos of folders that you already have, in Nextcloud or on the server. The files stay where they are.',

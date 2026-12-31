@@ -1,5 +1,6 @@
 import { APIError } from '../auth';
 import { BrokenOff, Stopped } from '../request';
+import { folders } from '../folders/doing.svelte';
 import { t } from '../text';
 import { message, type Action } from '../ui/message.svelte';
 import { session } from '../session.svelte';
@@ -86,6 +87,7 @@ export async function act(
     return false;
   }
   void refreshLists([...months]);
+  if (changed && changes.some((change) => 'move' in change || 'trash' in change || 'restore' in change)) folders.changes++;
 
   const words: string[] = [];
   if (changed && said) words.push(said(t.photos.count(changed), along));
@@ -119,6 +121,7 @@ async function goBack(steps: Back[], months: string[]): Promise<boolean> {
     complete = false;
   }
   message.say(complete ? t.done.undone : t.done.undoProblem);
+  folders.changes++;
   await refreshLists(months);
   return complete;
 }

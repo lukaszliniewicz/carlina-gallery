@@ -17,7 +17,7 @@
   import { t } from '../text';
   import { frameFor, whereabouts, type Day } from './wall';
 
-  let { list, chosen, choosing: always = false, hrefOf, onopen, onpick, month = $bindable() }: {
+  let { list, chosen, choosing: always = false, hrefOf, onopen, onpick, oncarry, month = $bindable() }: {
     list: PhotoList;
     chosen: Chosen;
     /** A click chooses a photo from the start, and does not open it. */
@@ -26,6 +26,8 @@
     onopen: (photo: Photo) => void;
     /** Does something else with a photo than to choose it, while photos are chosen. */
     onpick?: (photo: Photo) => void;
+    /** Begins to drag photos to another folder. */
+    oncarry?: (photo: Photo, event: DragEvent) => void;
     /** The month at the top of the screen. */
     month?: string;
   } = $props();
@@ -205,7 +207,7 @@
               ><Icon name="tick" /></button>{dayName(day.date, day.width)}{#if day.width > 250}<span>{whereabouts(day)}</span>{/if}
             </h2>{/if}
             {#each day.tiles as tile (tile.photo.id)}
-              <Tile {tile} href={hrefOf(tile.photo)} stop={tile.photo.id === stop} chosen={chosen.has(tile.photo.id)} {choosing} {onopen} onpick={pick} />
+              <Tile {tile} href={hrefOf(tile.photo)} stop={tile.photo.id === stop} chosen={chosen.has(tile.photo.id)} {choosing} {onopen} onpick={pick} {oncarry} />
             {/each}
           </section>
         {/each}

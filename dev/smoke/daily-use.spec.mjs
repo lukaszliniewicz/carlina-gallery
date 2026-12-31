@@ -603,6 +603,20 @@ test('make a folder, move folders and photos, and take everything back', async (
   await says(page, 'Everything is as it was before.');
   expect(there()).toEqual(renamed);
 
+  // With a mouse, somebody can also drag it to a folder in the sidebar. A phone has no room for that.
+  if (testInfo.project.name === 'desktop') {
+    await button(page, 'Back to the photos').click();
+    const tree = page.getByRole('navigation', { name: 'Folders', exact: true });
+    await tiles(page).first().dragTo(tree.getByRole('link', { name: /^Garden/ }));
+    await says(page, '1 photo moved to “Garden”, together with 1 other file');
+    expect(there()).toEqual(['Red rose.png', 'Red rose.png.xmp', ...roses('list.txt')]);
+    await button(page, 'Undo').click();
+    await says(page, 'Everything is as it was before.');
+    expect(there()).toEqual(renamed);
+    await expect(tiles(page)).toHaveCount(1);
+    await page.screenshot({ path: testInfo.outputPath('tree.png') });
+  }
+
   await openGarden();
   await main.getByRole('link', { name: new RegExp(`^${summer}`) }).click();
   await choose('Move to the trash');
