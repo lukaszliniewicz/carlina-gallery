@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -39,6 +40,8 @@ type LocalStore struct {
 	root       string
 	staging    string
 	readOnly   bool
+	// folders are those that are known to be on the disk themselves.
+	folders sync.Map
 }
 
 // NewLocalStore prepares a private root and returns a local object store.
@@ -638,13 +641,6 @@ func (store *LocalStore) ensureObjectParent(objectPath string) error {
 			if err := os.Mkdir(current, 0o750); err != nil && !errors.Is(err, os.ErrExist) {
 				return fmt.Errorf("create object directory: %w", err)
 			}
-			// A power cut must not take away a whole folder. Those of temporary inputs do
-			// not matter, and there is one for each photo.
-			if segments[0] != sourceInputNamespace {
-				if err := syncDirectory(parent); err != nil {
-					return fmt.Errorf("sync the parent of a new object directory: %w", err)
-				}
-			}
 			info, err = os.Lstat(current)
 		}
 		if err != nil {
@@ -652,6 +648,15 @@ func (store *LocalStore) ensureObjectParent(objectPath string) error {
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return fmt.Errorf("object directory is not a private directory")
+		}
+		// A power cut must not take away a whole folder. Who finds one that is there
+		// already does not know whether another writer has come to this yet. The folders of
+		// temporary inputs do not matter, and there is one for each photo.
+		if _, onDisk := store.folders.Load(current); !onDisk && segments[0] != sourceInputNamespace {
+			if err := syncDirectory(parent); err != nil {
+				return fmt.Errorf("sync the parent of an object directory: %w", err)
+			}
+			store.folders.Store(current, struct{}{})
 		}
 	}
 	return nil

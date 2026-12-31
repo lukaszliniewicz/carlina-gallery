@@ -94,7 +94,7 @@ type importResult struct {
 // do if once is set. It looks for more after each poll, and as soon as one is urgent.
 func (worker *ImportWorker) Run(ctx context.Context, poll time.Duration, urgent <-chan struct{}, once bool, errorOutput io.Writer) error {
 	if err := worker.inputs.RemoveLeftovers(ctx); err != nil && ctx.Err() == nil {
-		fmt.Fprintf(errorOutput, "temporary copies from before are still there: %v\n", err) //nolint:errcheck
+		fmt.Fprintf(errorOutput, "temporary copies from before are still there: %s\n", observability.Cause(err)) //nolint:errcheck
 	}
 	results := make(chan importResult)
 	var failure error
@@ -174,7 +174,7 @@ func (chore *chore) do(ctx context.Context, errorOutput io.Writer, work func() (
 	chore.next = time.Now().Add(pause)
 	complaint := ""
 	if err != nil && ctx.Err() == nil {
-		complaint = err.Error()
+		complaint = observability.Cause(err)
 	}
 	if complaint != "" && complaint != chore.complaint {
 		fmt.Fprintf(errorOutput, "the upkeep of imports failed: %s\n", complaint) //nolint:errcheck
