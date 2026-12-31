@@ -12,9 +12,9 @@ const usual = { format: 'jpeg', quality: 'balanced', large_in_advance: false, wa
 const meanings = (more: Partial<Meanings> = {}): Meanings => ({
   photos: 100_000, ready: 100_000, measured: false, free_bytes: 200e9,
   choices: [
-    { format: 'jpeg', quality: 'balanced', large_in_advance: false, bytes: 15.2e9, more_bytes: 0, again_bytes: 18e9, seconds: 70_000, opens_ms: 330, first_opens_ms: 1350 },
-    { format: 'jpeg', quality: 'balanced', large_in_advance: true, bytes: 75.4e9, more_bytes: 60.2e9, again_bytes: 75.4e9, seconds: 130_000, opens_ms: 330, first_opens_ms: 330 },
-    { format: 'jxl', quality: 'balanced', large_in_advance: false, bytes: 12.1e9, more_bytes: 0, again_bytes: 14e9, seconds: 70_000, opens_ms: 310, first_opens_ms: 1350 }
+    { format: 'jpeg', quality: 'balanced', large_in_advance: false, score: 75, encoder_quality: 79, bytes: 15.2e9, more_bytes: 0, again_bytes: 18e9, seconds: 70_000, opens_ms: 330, first_opens_ms: 1350 },
+    { format: 'jpeg', quality: 'balanced', large_in_advance: true, score: 75, encoder_quality: 79, bytes: 75.4e9, more_bytes: 60.2e9, again_bytes: 75.4e9, seconds: 130_000, opens_ms: 330, first_opens_ms: 330 },
+    { format: 'jxl', quality: 'balanced', large_in_advance: false, score: 75, encoder_quality: 76, bytes: 12.1e9, more_bytes: 0, again_bytes: 14e9, seconds: 70_000, opens_ms: 310, first_opens_ms: 1350 }
   ],
   ...more
 });
@@ -172,66 +172,125 @@ describe('preview settings', () => {
 });
 
 describe('comparing previews on a photo', () => {
-  const samples = (asset_id: string) => ({
-    asset_id, width: 2560, height: 1707, original: { address: `/${asset_id}/original`, bytes: 9e6 },
-    samples: [{ quality: 'compact', address: `/${asset_id}/compact`, bytes: 402_000 }, { quality: 'balanced', address: `/${asset_id}/balanced`, bytes: 554_000 }]
+  const sizes = { compact: 402_000, balanced: 554_000, fine: 780_000 };
+  const samples = (asset_id: string, format: string, version = '1') => ({
+    asset_id, version, width: 2560, height: 1707, original: { address: `/${asset_id}/original`, bytes: 9e6 },
+    samples: Object.entries(sizes).map(([quality, bytes]) => ({ quality, address: `/${asset_id}/${format}/${quality}`, bytes }))
   });
+  type Wanted = { format: string; asset_id?: string; not?: string[] };
   const none = status(404, { error: { code: 'no_photos', message: '' } });
-  const visible = () => screen.getByRole('img').getAttribute('src');
+  const visible = () => screen.getAllByRole('img').map((picture) => picture.getAttribute('src')).sort();
+  const side = (name: 'left' | 'right') => screen.getByRole<HTMLSelectElement>('combobox', { name: `Picture on the ${name}` });
 
-  it('shows one after the other in the same place, and the same photo in another format', async () => {
-    const { server, user } = await show();
-    server.on(`POST ${path}/samples`, samples('a'));
-    await user.click(screen.getByRole('button', { name: 'Compare them on a photo' }));
-    const part = await screen.findByRole('group', { name: 'Part of the photo at full size' });
-    expect(within(part).getByRole('img').getAttribute('alt')).toBe('Original');
-    await user.click(screen.getByRole('radio', { name: /Smaller files.*402 kB/ }));
-    expect(visible()).toBe('/a/compact');
+  async function compare(answer: (wanted: Wanted) => unknown, current?: Partial<typeof usual>) {
+    const shown = await show(current);
+    shown.server.on(`POST ${path}/samples`, ({ body }: RecordedRequest) => answer(body as Wanted));
+    await shown.user.click(screen.getByRole('button', { name: 'Compare them on a photo' }));
+    return { ...shown, asked: () => shown.server.calls(`POST ${path}/samples`).map((request) => request.body) };
+  }
 
-    await user.click(screen.getByRole('radio', { name: /^JPEG XL/ }));
-    await waitFor(() => expect(server.calls(`POST ${path}/samples`)).toHaveLength(2));
-    expect(server.calls(`POST ${path}/samples`).map((request) => request.body)).toEqual([{ format: 'jpeg' }, { format: 'jxl', asset_id: 'a' }]);
-    expect(visible()).toBe('/a/compact');
+  it('shows the present choice beside the original, and has both formats after asking once for each', async () => {
+    const { user, asked } = await compare(({ format, asset_id = 'a' }) => samples(asset_id, format), { quality: 'fine' });
+    await waitFor(() => expect(visible()).toEqual(['/a/jpeg/fine', '/a/original']));
+    await waitFor(() => expect(asked()).toEqual([{ format: 'jpeg' }, { format: 'jxl', asset_id: 'a' }]));
+
+    await user.selectOptions(side('left'), 'jxl compact');
+    expect(visible()).toEqual(['/a/jpeg/fine', '/a/jxl/compact']);
+    await user.click(screen.getByRole('button', { name: 'Side by side' }));
+    expect(screen.queryByRole('slider')).toBeNull();
+    expect(visible()).toEqual(['/a/jpeg/fine', '/a/jxl/compact']);
+    expect(asked()).toHaveLength(2);
   });
 
-  it('waits for the pictures of one format before it asks for another', async () => {
-    const { server, user } = await show();
-    const { promise, resolve } = Promise.withResolvers<void>();
-    let making = false;
-    server.on(`POST ${path}/samples`, async ({ body }: RecordedRequest) => {
-      if (making) return status(409, { error: { code: 'busy', message: '' } });
-      const { format } = body as { format: string };
-      making = format === 'jpeg';
-      if (making) await promise;
-      making = false;
-      return samples(format);
-    });
-    await user.click(screen.getByRole('button', { name: 'Compare them on a photo' }));
-    await user.click(screen.getByRole('radio', { name: /^JPEG XL/ }));
-    resolve();
-    await screen.findByRole('group', { name: 'Part of the photo at full size' });
-    expect(visible()).toBe('/jxl/original');
-    expect(screen.queryByRole('alert')).toBeNull();
+  it('changes places instead of showing one picture twice', async () => {
+    const { user } = await compare(({ format, asset_id = 'a' }) => samples(asset_id, format));
+    await waitFor(() => expect(visible()).toEqual(['/a/jpeg/balanced', '/a/original']));
+    await user.selectOptions(side('left'), 'jpeg balanced');
+    expect([side('left').value, side('right').value]).toEqual(['jpeg balanced', 'original']);
+  });
+
+  it('takes over a picture as the choice, which is saved as usual', async () => {
+    const { server, user, asked } = await compare(({ format, asset_id = 'a' }) => samples(asset_id, format));
+    await waitFor(() => expect(asked()).toHaveLength(2));
+    await user.selectOptions(side('right'), 'jxl balanced');
+    await user.click(screen.getByRole('button', { name: 'Use this one' }));
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: /^JPEG XL/ }).checked).toBe(true);
+    expect(server.calls(`PUT ${path}`)).toHaveLength(0);
+    await user.click(save());
+    await screen.findByText(/^Saved/);
+    expect(server.calls(`PUT ${path}`)[0].body).toMatchObject({ format: 'jxl', quality: 'balanced' });
+  });
+
+  it('moves the line with the keyboard', async () => {
+    const { user } = await compare(({ format, asset_id = 'a' }) => samples(asset_id, format));
+    const line = await screen.findByRole('slider', { name: 'Line between the two pictures' });
+    line.focus();
+    await user.keyboard('{ArrowRight}{ArrowRight}{ArrowLeft}');
+    expect(line.getAttribute('aria-valuenow')).toBe('52');
   });
 
   it('goes from photo to photo, and starts again after the last one', async () => {
-    const { server, user } = await show();
-    server.on(`POST ${path}/samples`, ({ body }: RecordedRequest) => {
-      const { not = [] } = body as { not?: string[] };
-      return not.includes('b') ? none : samples(not.includes('a') ? 'b' : 'a');
-    });
-    await user.click(screen.getByRole('button', { name: 'Compare them on a photo' }));
+    const { user } = await compare(({ format, asset_id, not = [] }) =>
+      asset_id ? samples(asset_id, format) : not.includes('b') ? none : samples(not.includes('a') ? 'b' : 'a', format));
     const another = await screen.findByRole('button', { name: 'Take another photo' });
     await user.click(another);
-    await waitFor(() => expect(visible()).toBe('/b/original'));
-    await user.click(another);
-    await waitFor(() => expect(visible()).toBe('/a/original'));
+    await waitFor(() => expect(visible()).toEqual(['/b/jpeg/balanced', '/b/original']));
+    await user.click(screen.getByRole('button', { name: 'Take another photo' }));
+    await waitFor(() => expect(visible()).toEqual(['/a/jpeg/balanced', '/a/original']));
+  });
+
+  it('starts again when the file has changed between the two formats', async () => {
+    let version = 1;
+    const { asked } = await compare(({ format, asset_id = 'a' }) => {
+      if (format === 'jxl' && version === 1) version = 2;
+      return samples(asset_id, format, String(version));
+    });
+    await waitFor(() => expect(asked()).toEqual([
+      { format: 'jpeg' }, { format: 'jxl', asset_id: 'a' }, { format: 'jpeg', asset_id: 'a' }, { format: 'jxl', asset_id: 'a' }
+    ]));
+    await waitFor(() => expect(side('left').querySelector<HTMLOptionElement>('[value="jxl fine"]')?.disabled).toBe(false));
+  });
+
+  it('asks for nothing more once it is closed', async () => {
+    let finish = () => {};
+    const slow = new Promise<void>((resolve) => (finish = resolve));
+    const { user, asked } = await compare(async ({ format, asset_id = 'a' }) => {
+      if (format === 'jxl') await slow;
+      return samples(asset_id, format);
+    });
+    await waitFor(() => expect(asked()).toHaveLength(2));
+    await user.click(await screen.findByRole('button', { name: 'Take another photo' }));
+    screen.getByRole('dialog').dispatchEvent(new Event('close'));
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(asked()).toHaveLength(2);
+  });
+
+  it('reaches 100% and at most 200% also on a screen with small pixels', async () => {
+    vi.stubGlobal('devicePixelRatio', 4);
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(1000);
+    const { user } = await compare(({ format, asset_id = 'a' }) => samples(asset_id, format));
+    const pressed = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-pressed');
+    await waitFor(() => expect(visible()).toHaveLength(2));
+    await user.click(screen.getByRole('button', { name: '200%' }));
+    expect(pressed('200%')).toBe('true');
+    screen.getByRole('group', { name: 'The photo in both qualities' }).focus();
+    await user.keyboard('++++');
+    expect(pressed('200%')).toBe('true');
+    await user.click(screen.getByRole('button', { name: '100%' }));
+    expect(pressed('100%')).toBe('true');
   });
 
   it('says so if there is no photo yet', async () => {
-    const { server, user } = await show();
-    server.on(`POST ${path}/samples`, none);
-    await user.click(screen.getByRole('button', { name: 'Compare them on a photo' }));
+    await compare(() => none);
     expect((await screen.findByRole('alert')).textContent).toBe('There is no photo here yet.');
+  });
+
+  it('explains what is behind the names, and how much space large previews add', async () => {
+    const { user } = await show();
+    expect(await screen.findByText(/For your 100,000 photos, that is about 60 GB more\./)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: /what the three qualities mean/ }));
+    const row = screen.getByRole('row', { name: /^Balanced/ });
+    expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['75', '79', '']);
   });
 });

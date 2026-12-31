@@ -27,6 +27,9 @@ type Choices struct {
 type Choice struct {
 	media.PreviewEncoding
 	LargeInAdvance bool `json:"large_in_advance"`
+	// Score and EncoderQuality are for people who want to know what is behind a name.
+	Score          int `json:"score"`
+	EncoderQuality int `json:"encoder_quality"`
 	// Bytes and Seconds are for the previews of all photos, and MoreBytes is what these take
 	// in addition to those that are there.
 	Bytes     int64 `json:"bytes"`
@@ -142,6 +145,7 @@ func (repository *Repository) Choices(ctx context.Context, atOnce int, searchFac
 		for _, quality := range media.Qualities {
 			for _, inAdvance := range []bool{false, true} {
 				choice := Choice{PreviewEncoding: media.PreviewEncoding{Format: format, Quality: quality}, LargeInAdvance: inAdvance}
+				choice.Score, choice.EncoderQuality = choice.PreviewEncoding.Score(), choice.PreviewEncoding.EncoderQuality()
 				bytes := func(size media.PreviewSize) float64 { return scale[size] * usualBytes[choice.For(size)][size] }
 				each := bytes(media.PreviewSmall) + bytes(media.PreviewMedium)
 				replaced := stored[media.PreviewSmall] + stored[media.PreviewMedium]

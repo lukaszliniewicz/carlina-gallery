@@ -302,16 +302,35 @@ test('compare the qualities of previews on a photo, and choose one', async ({ pa
   await main.getByRole('radio', { name: /^Smaller files/ }).first().check();
   await expect(space).toHaveText(/ less than now$/);
 
+  // A click inside an explanation leaves it open, so that its text can be read to the end and copied.
+  await main.getByRole('button', { name: /what the three qualities mean/ }).click();
+  const explanation = main.getByRole('note', { name: /what the three qualities mean/i });
+  await explanation.getByRole('table').click();
+  await expect(explanation).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(explanation).toBeHidden();
+
   await button(page, 'Compare them on a photo').click();
-  const part = page.getByRole('group', { name: 'Part of the photo at full size', exact: true });
-  await expect(part).toBeVisible();
-  await picturesOf(part.locator('img'));
-  expect(await part.locator('img').evaluateAll((images) => new Set(images.map((image) => `${image.naturalWidth}x${image.naturalHeight}`)).size)).toBe(1);
-  await expect(part.locator('img.shown')).toHaveAttribute('alt', 'Original');
-  await main.getByRole('group', { name: 'Show', exact: true }).getByRole('radio', { name: /^Finest/ }).check();
-  await expect(part.locator('img.shown')).toHaveAttribute('alt', 'Finest');
+  const both = page.getByRole('dialog', { name: 'One photo in two qualities', exact: true });
+  const pictures = both.getByRole('group', { name: 'The photo in both qualities', exact: true }).getByRole('img');
+  await expect(pictures).toHaveCount(2);
+  await picturesOf(pictures);
+  expect(await pictures.evaluateAll((images) => new Set(images.map((image) => `${image.naturalWidth}x${image.naturalHeight}`)).size)).toBe(1);
+  await expect(both.getByRole('combobox', { name: 'Picture on the left', exact: true })).toHaveValue('original');
+  const right = both.getByRole('combobox', { name: 'Picture on the right', exact: true });
+  await expect(right).toHaveValue('jxl compact');
+  // The other format follows by itself.
+  await expect(right.locator('option[value="jpeg fine"]')).toBeEnabled();
+  await right.selectOption('jpeg fine');
+  await both.getByRole('button', { name: 'Side by side', exact: true }).click();
+  await expect(both.getByRole('img', { name: 'Finest, JPEG', exact: true })).toBeVisible();
+  await picturesOf(pictures);
   await fits(page);
-  await page.screenshot({ path: testInfo.outputPath('compare.png'), fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath('compare.png') });
+  await both.getByRole('button', { name: 'Use this one', exact: true }).click();
+  await expect(both).toBeHidden();
+  await expect(main.getByRole('radio', { name: /^Finest/ })).toBeChecked();
+  await expect(main.getByRole('radio', { name: /^JPEG(?! XL)/ })).toBeChecked();
 
   await button(page, 'Save').click();
   await says(page, 'Saved. The gallery makes new previews in this way.');
