@@ -31,6 +31,7 @@
     }, () => {});
   });
 
+  /** Where the open folder was, because it can also move */
   let last: string | undefined;
   $effect(() => {
     const folder = folders.here;
@@ -38,8 +39,9 @@
     untrack(() => {
       inside.set(folder.id, folder.folders);
       // Somebody may close it again afterwards.
-      if (folder.id === last) return;
-      last = folder.id;
+      const place = [...folder.path, folder].map(({ id }) => id).join('/');
+      if (place === last) return;
+      last = place;
       for (const { id } of folder.path) open(id);
       if (folder.folders.length) opened.add(folder.id);
     });
@@ -51,7 +53,8 @@
 
   /** From the top, because a folder that was open may be in the trash by now, or in another place. */
   const refresh = (list: Subfolder[]): Promise<unknown> =>
-    Promise.all(list.filter(({ id, has_folders }) => has_folders && opened.has(id)).map(async ({ id }) => refresh((await load(id)) ?? [])));
+    Promise.all(list.filter(({ id, has_folders }) => has_folders && opened.has(id)).map(({ id }) => renew(id)));
+  const renew = async (id: string): Promise<unknown> => refresh((await load(id)) ?? []);
 
   async function load(id: string) {
     asked.get(id)?.abort();
@@ -64,16 +67,18 @@
       return found;
     } catch (error) {
       if (request.signal.aborted) return;
+      const gone = error instanceof APIError && error.status === 404;
+      if (!gone && inside.has(id)) return; // What was in it before says more than nothing.
       opened.delete(id);
       inside.delete(id);
-      if (!(error instanceof APIError && error.status === 404)) message.say(t.common.loadProblem);
+      if (!gone) message.say(t.common.loadProblem);
     }
   }
 
   function open(id: string) {
     if (opened.has(id)) return;
     opened.add(id);
-    if (!inside.has(id)) void load(id);
+    void renew(id); // Something may have changed while it was closed.
   }
 
   const toggle = (id: string) => (opened.has(id) ? opened.delete(id) : open(id));
