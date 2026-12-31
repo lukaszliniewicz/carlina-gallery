@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -32,7 +33,7 @@ const (
 
 // PreviewSamples makes the pictures with which people compare the qualities.
 type PreviewSamples interface {
-	Make(context.Context, media.Original, media.PreviewFormat) (media.Samples, error)
+	Make(context.Context, media.Original, media.PreviewFormat, []media.PreviewQuality) (media.Samples, error)
 	// PNG converts a JPEG XL without loss.
 	PNG(ctx context.Context, sample []byte) ([]byte, error)
 }
@@ -118,20 +119,27 @@ func registerPreviewSampleRoutes(mux *routes, dependencies Dependencies) {
 			return
 		}
 		var wanted struct {
-			Format  media.PreviewFormat `json:"format"`
-			AssetID string              `json:"asset_id"`
-			Not     []string            `json:"not"`
+			Format media.PreviewFormat `json:"format"`
+			// Quality is one with a number of its own, next to those with a name.
+			Quality media.PreviewQuality `json:"quality"`
+			AssetID string               `json:"asset_id"`
+			Not     []string             `json:"not"`
 		}
 		if !decodeIdentityJSONWithLimit(writer, request, &wanted, 64<<10) {
 			return
 		}
+		qualities := media.Qualities
+		if wanted.Quality != "" {
+			qualities = append(slices.Clone(qualities), wanted.Quality)
+		}
 		valid := (media.PreviewEncoding{Format: wanted.Format, Quality: media.QualityBalanced}).Valid() &&
+			(wanted.Quality == "" || wanted.Quality.OwnNumber() > 0) &&
 			(wanted.AssetID == "" || galleryUUIDPattern.MatchString(wanted.AssetID)) && len(wanted.Not) <= maximumSamplesNot
 		for _, assetID := range wanted.Not {
 			valid = valid && galleryUUIDPattern.MatchString(assetID)
 		}
 		if !valid {
-			writeError(writer, request, http.StatusBadRequest, "invalid_preview_samples", "format must be jpeg or jxl, and asset_id and not must name photos")
+			writeError(writer, request, http.StatusBadRequest, "invalid_preview_samples", "format must be jpeg or jxl, quality a number such as q72 or nothing, and asset_id and not must name photos")
 			return
 		}
 		if !making.TryLock() {
@@ -161,7 +169,7 @@ func registerPreviewSampleRoutes(mux *routes, dependencies Dependencies) {
 			var opened catalog.Delivery
 			if opened, err = openGalleryOriginal(one, dependencies, session, catalog.ByteRange{}); err == nil {
 				original.Reader = opened.Reader
-				made, err = dependencies.PreviewSamples.Make(ctx, original, wanted.Format)
+				made, err = dependencies.PreviewSamples.Make(ctx, original, wanted.Format, qualities)
 				opened.Reader.Close() //nolint:errcheck // Only read.
 				break
 			}
@@ -187,7 +195,7 @@ func registerPreviewSampleRoutes(mux *routes, dependencies Dependencies) {
 			return shownSample{Quality: quality, Address: samplesPath + "/" + name, Bytes: len(contents)}
 		}
 		answer := shownSamples{AssetID: photo, Version: original.SHA256, Width: made.Width, Height: made.Height, Original: add("", "image/png", made.Original)}
-		for _, quality := range media.Qualities {
+		for _, quality := range qualities {
 			answer.Samples = append(answer.Samples, add(quality, "image/"+string(wanted.Format), made.Pictures[quality]))
 		}
 		kept.keep(session.User.ID, photo, wanted.Format, pictures)

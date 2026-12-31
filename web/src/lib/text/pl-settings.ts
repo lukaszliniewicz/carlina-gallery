@@ -338,6 +338,17 @@ export const polishSettingsTexts: typeof settingsTexts = {
       balanced: { name: 'Złoty środek', help: 'Większość osób nie zauważy różnicy, nawet w pełnym rozmiarze.' },
       fine: { name: 'Najlepsza jakość', help: 'Dla dużych ekranów i uważnego oka. Pliki są większe.' }
     },
+    own: {
+      open: 'Zaawansowane',
+      name: 'Własna liczba',
+      help: 'Trafia do programu, który zapisuje duże podglądy. Im jest wyższa, tym bliżej im do oryginału i tym większe są pliki. Małe obrazy na osi czasu nigdy nie wyglądają gorzej niż przy wyborze „Złoty środek”.',
+      number: 'Liczba określająca jakość',
+      named: (value) => `Jakość ${value}`,
+      score: (points) => `To wynik około ${points}.`,
+      each: (size) => `Duży podgląd zajmuje około ${size}.`,
+      unmeasured: 'Tak daleko nikt nie mierzył wyniku. Porównaj na zdjęciu, jak to wygląda.',
+      behind: ([compact, balanced, fine], format) => `W plikach ${format} „Mniejsze pliki” to ${compact}, „Złoty środek” to ${balanced}, a „Najlepsza jakość” to ${fine}.`
+    },
     format: 'Jaki rodzaj plików',
     formats: {
       jpeg: { name: 'JPEG', help: 'Pokaże go każda przeglądarka i każdy program.' },

@@ -6,7 +6,7 @@
   import { fit, keepInside, zoom, type Box, type Point } from '../photos/zoom';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
-  import { formats, makeSamples, qualities, type Format, type Quality, type Samples } from './api';
+  import { formats, makeSamples, ownNumber, qualities, type Format, type Quality, type Samples } from './api';
 
   type Side = 'left' | 'right';
   type Choice = { format: Format; quality: Quality };
@@ -22,7 +22,10 @@
   const words = $derived(t.previewSettings.compare);
   const id = $props.id();
   const keyOf = ({ format, quality }: Choice) => `${format} ${quality}`;
-  const all = formats.flatMap((format) => qualities.map((quality) => ({ format, quality })));
+  // svelte-ignore state_referenced_locally
+  const own = ownNumber(chosen.quality) ? chosen.quality : undefined;
+  const offered: Quality[] = own ? [...qualities, own] : [...qualities];
+  const all = formats.flatMap((format) => offered.map((quality) => ({ format, quality })));
 
   let dialog = $state<HTMLDialogElement>();
   let photo = $state.raw<{ id: string; width: number; height: number }>();
@@ -46,14 +49,14 @@
   /** Where the line is, as a part of the width. */
   let line = $state(0.5);
   /** Where somebody has put the photo. "Whole" stays whole when the window changes. */
-  let own = $state.raw<Box | 'whole'>();
+  let put = $state.raw<Box | 'whole'>();
   const room = $derived({ width: beside ? width / 2 : width, height });
   /** In pixels of the page, with one pixel of the preview on one pixel of the screen. */
   const size = $derived.by(() => {
     const density = window.devicePixelRatio || 1;
     return { width: (photo?.width ?? 1) / density, height: (photo?.height ?? 1) / density } as Parameters<typeof fit>[0];
   });
-  const box = $derived(own === 'whole' ? fit(size, room) : own ? keepInside(own, room) : sized());
+  const box = $derived(put === 'whole' ? fit(size, room) : put ? keepInside(put, room) : sized());
   const percent = $derived(Math.round((box.width / size.width) * 100));
 
   /** At first the middle of the photo at its real size. */
@@ -62,15 +65,15 @@
   }
 
   /** Keeps what is in the middle there. */
-  const enlarge = (factor: number, at: Point = { x: room.width / 2, y: room.height / 2 }) => (own = zoom(box, factor, at, size, room));
+  const enlarge = (factor: number, at: Point = { x: room.width / 2, y: room.height / 2 }) => (put = zoom(box, factor, at, size, room));
   function move(x: number, y: number) {
     const to = keepInside({ ...box, left: box.left + x, top: box.top + y }, room);
-    if (to.left !== box.left || to.top !== box.top) own = to;
+    if (to.left !== box.left || to.top !== box.top) put = to;
   }
 
   /** Nothing comes of it if somebody has closed this, or wants another photo, before it had its turn. */
   function make(turn: number, format: Format, photo: { asset_id?: string; not?: string[] }) {
-    const made = last.then(() => (turn === request ? makeSamples(auth.csrf_token, format, photo) : undefined));
+    const made = last.then(() => (turn === request ? makeSamples(auth.csrf_token, format, { ...photo, quality: own }) : undefined));
     last = made.catch(() => undefined);
     return made;
   }
@@ -83,7 +86,7 @@
       original: (!another && pictures.original) || made.original,
       ...Object.fromEntries(made.samples.map(({ quality, ...picture }) => [keyOf({ format, quality }), picture]))
     };
-    if (another) own = undefined;
+    if (another) put = undefined;
   }
 
   /** Both formats of a photo, first the one that somebody looks at. */
@@ -145,7 +148,7 @@
 
   const nameOf = (key: string) => {
     const choice = all.find((one) => keyOf(one) === key);
-    return choice ? words.name(t.previewSettings.qualities[choice.quality].name, t.previewSettings.formats[choice.format].name) : words.original;
+    return choice ? words.name(t.previewSettings.qualities[choice.quality]?.name ?? t.previewSettings.own.named(ownNumber(choice.quality) ?? 0), t.previewSettings.formats[choice.format].name) : words.original;
   };
 
   function use(side: Side) {
@@ -221,11 +224,11 @@
   <header>
     <h2 {id}>{words.title}</h2>
     <div class="ways" role="group" aria-label={words.arrangement}>
-      <button type="button" aria-pressed={!beside} onclick={() => { beside = false; own = undefined; }}>{words.line}</button>
-      <button type="button" aria-pressed={beside} onclick={() => { beside = true; own = undefined; }}>{words.beside}</button>
+      <button type="button" aria-pressed={!beside} onclick={() => { beside = false; put = undefined; }}>{words.line}</button>
+      <button type="button" aria-pressed={beside} onclick={() => { beside = true; put = undefined; }}>{words.beside}</button>
     </div>
     <div class="ways" role="group" aria-label={words.size}>
-      <button type="button" aria-pressed={Math.abs(box.width - fit(size, room).width) < 1} onclick={() => (own = 'whole')}>{words.whole}</button>
+      <button type="button" aria-pressed={Math.abs(box.width - fit(size, room).width) < 1} onclick={() => (put = 'whole')}>{words.whole}</button>
       {#each [1, 2] as share (share)}
         <button type="button" aria-pressed={percent === share * 100} onclick={() => enlarge((share * size.width) / box.width)}>{share * 100}%</button>
       {/each}
@@ -266,7 +269,7 @@
           <option value="original">{words.original}</option>
           {#each formats as format (format)}
             <optgroup label={t.previewSettings.formats[format].name}>
-              {#each qualities as quality (quality)}
+              {#each offered as quality (quality)}
                 {@const key = keyOf({ format, quality })}
                 {@const picture = pictures[key]}
                 <option value={key} disabled={!picture && shown[side] !== key}>{picture ? words.option(nameOf(key), fileSize(picture.bytes)) : nameOf(key)}</option>

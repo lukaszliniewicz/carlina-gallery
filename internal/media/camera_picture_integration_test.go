@@ -100,7 +100,7 @@ func TestCameraPicturesWithLibvips(t *testing.T) {
 			previews("previews made again", original)
 
 			original.Reader = bytes.NewReader(test.contents)
-			samples, err := NewSampleMaker(NewConverter(0)).Make(t.Context(), original, PreviewJPEG)
+			samples, err := NewSampleMaker(NewConverter(0)).Make(t.Context(), original, PreviewJPEG, Qualities)
 			if err != nil {
 				t.Fatalf("%v: %s", err, Cause(err))
 			}

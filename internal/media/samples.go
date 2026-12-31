@@ -11,7 +11,7 @@ import (
 // little.
 const losslessPNG = "[compression=1,filter=sub,keep=none]"
 
-// Samples are what the large preview of one photo looks like in every quality.
+// Samples are what the large preview of one photo looks like in several qualities.
 type Samples struct {
 	Width, Height int
 	// Original is the same picture without loss, as a PNG.
@@ -19,8 +19,8 @@ type Samples struct {
 	Pictures map[PreviewQuality][]byte
 }
 
-// RenderSamples writes the large preview of a photo in every quality of a format.
-func (renderer *Renderer) RenderSamples(ctx context.Context, source Original, format PreviewFormat) (Samples, error) {
+// RenderSamples writes the large preview of a photo in several qualities of a format.
+func (renderer *Renderer) RenderSamples(ctx context.Context, source Original, format PreviewFormat, qualities []PreviewQuality) (Samples, error) {
 	directory, input, err := renderer.prepare(ctx, source)
 	if err != nil {
 		return Samples{}, err
@@ -33,7 +33,7 @@ func (renderer *Renderer) RenderSamples(ctx context.Context, source Original, fo
 	}
 	path := func(quality PreviewQuality) string { return filepath.Join(directory, string(quality)+format.Ending()) }
 	wanted := []string{"", picture, original + losslessPNG, strconv.Itoa(edge)}
-	for _, quality := range Qualities {
+	for _, quality := range qualities {
 		wanted = append(wanted, picture, path(quality)+PreviewEncoding{format, quality}.options(PreviewLarge), strconv.Itoa(edge))
 	}
 	printed, err := renderer.output(ctx, renderer.options.PicturesCommand, wanted...)
@@ -48,7 +48,7 @@ func (renderer *Renderer) RenderSamples(ctx context.Context, source Original, fo
 	if samples.Original, err = os.ReadFile(original); err != nil {
 		return Samples{}, previewStorageFailure()
 	}
-	for _, quality := range Qualities {
+	for _, quality := range qualities {
 		if samples.Pictures[quality], err = os.ReadFile(path(quality)); err != nil {
 			return Samples{}, previewStorageFailure()
 		}
@@ -61,12 +61,12 @@ type SampleMaker struct{ converter *Converter }
 
 func NewSampleMaker(converter *Converter) SampleMaker { return SampleMaker{converter} }
 
-func (maker SampleMaker) Make(ctx context.Context, source Original, format PreviewFormat) (Samples, error) {
+func (maker SampleMaker) Make(ctx context.Context, source Original, format PreviewFormat, qualities []PreviewQuality) (Samples, error) {
 	renderer, err := NewRenderer(RendererOptions{PicturesCommand: PicturesProgram})
 	if err != nil {
 		return Samples{}, err
 	}
-	return renderer.RenderSamples(ctx, source, format)
+	return renderer.RenderSamples(ctx, source, format, qualities)
 }
 
 // PNG converts a sample for a browser that cannot read JPEG XL, without loss, because a

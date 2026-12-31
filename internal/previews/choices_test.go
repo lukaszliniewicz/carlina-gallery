@@ -1,6 +1,7 @@
 package previews
 
 import (
+	"math"
 	"testing"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
@@ -37,6 +38,31 @@ func TestTheUsualSizesAreComplete(t *testing.T) {
 				if usualBytes[encoding.For(size)][size] == 0 {
 					t.Errorf("%s as %s in %s: no number", size, format, quality)
 				}
+			}
+		}
+	}
+}
+
+// Next to a measured quality, the estimate must not jump.
+func TestTheSizeForAnOwnNumberLiesBetweenItsNeighbours(t *testing.T) {
+	t.Parallel()
+	for _, format := range media.PreviewFormats {
+		for _, quality := range media.Qualities {
+			named := media.PreviewEncoding{Format: format, Quality: quality}
+			own := media.PreviewEncoding{Format: format, Quality: media.OwnQuality(named.EncoderQuality())}
+			if one, other := usual(named, media.PreviewLarge), usual(own, media.PreviewLarge); math.Abs(one-other) > 1 {
+				t.Errorf("%v takes %.0f, and %v %.0f", named, one, own, other)
+			}
+		}
+		for _, size := range []media.PreviewSize{media.PreviewSmall, media.PreviewMedium, media.PreviewLarge} {
+			before := 0.0
+			for number := media.LowestQuality; number <= media.HighestQuality; number++ {
+				own := media.PreviewEncoding{Format: format, Quality: media.OwnQuality(number)}
+				bytes := usual(own, size)
+				if bytes < before || size == media.PreviewLarge && bytes == before {
+					t.Errorf("%s, %v takes %.0f, and one less %.0f", size, own, bytes, before)
+				}
+				before = bytes
 			}
 		}
 	}

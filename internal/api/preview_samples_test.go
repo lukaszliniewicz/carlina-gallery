@@ -66,7 +66,7 @@ type closeNotice struct {
 
 func (notice closeNotice) Close() error { *notice.closed = true; return nil }
 
-func (stub *samplesOfAPhoto) Make(_ context.Context, original media.Original, format media.PreviewFormat) (media.Samples, error) {
+func (stub *samplesOfAPhoto) Make(_ context.Context, original media.Original, format media.PreviewFormat, qualities []media.PreviewQuality) (media.Samples, error) {
 	if stub.started != nil {
 		close(stub.started)
 		<-stub.mayContinue
@@ -75,9 +75,11 @@ func (stub *samplesOfAPhoto) Make(_ context.Context, original media.Original, fo
 	if err != nil || string(contents) != "original" || original.Format != imageformat.FormatNEF {
 		return media.Samples{}, errors.New("another photo")
 	}
-	return media.Samples{Width: 2560, Height: 1707, Original: []byte("lossless"), Pictures: map[media.PreviewQuality][]byte{
-		media.QualityCompact: []byte("compact " + format), media.QualityBalanced: []byte("balanced " + format), media.QualityFine: []byte("fine " + format),
-	}}, stub.makeErr
+	pictures := map[media.PreviewQuality][]byte{}
+	for _, quality := range qualities {
+		pictures[quality] = []byte(string(quality) + " " + string(format))
+	}
+	return media.Samples{Width: 2560, Height: 1707, Original: []byte("lossless"), Pictures: pictures}, stub.makeErr
 }
 
 func (stub *samplesOfAPhoto) PNG(_ context.Context, sample []byte) ([]byte, error) {
@@ -86,6 +88,27 @@ func (stub *samplesOfAPhoto) PNG(_ context.Context, sample []byte) ([]byte, erro
 
 func samplesHandler(stub *samplesOfAPhoto, who *stubIdentityService, log io.Writer) http.Handler {
 	return New(Dependencies{Identity: who, Gallery: stub, PreviewSettings: stub, PreviewSamples: stub, Logger: slog.New(slog.NewTextHandler(log, nil))})
+}
+
+func TestSamplesWithANumberOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	handler := samplesHandler(&samplesOfAPhoto{photo: authTestUUID(20)}, authenticatedStub(identity.SystemRoleAdmin), io.Discard)
+	for quality, want := range map[string]int{"q72": http.StatusOK, "fine": http.StatusBadRequest, "q49": http.StatusBadRequest, "q72,strip": http.StatusBadRequest} {
+		response := serve(handler, authenticatedRequest(http.MethodPost, samplesPath, `{"format":"jxl","quality":"`+quality+`"}`, true))
+		if response.Code != want {
+			t.Errorf("%s: status=%d body=%s", quality, response.Code, response.Body)
+		}
+		if response.Code != http.StatusOK {
+			continue
+		}
+		var made shownSamples
+		if err := json.Unmarshal(response.Body.Bytes(), &made); err != nil || len(made.Samples) != 4 || made.Samples[3].Quality != "q72" || made.Samples[3].Bytes != len("q72 jxl") {
+			t.Errorf("samples = %+v, %v", made, err)
+		}
+	}
+	if len(media.Qualities) != 3 {
+		t.Errorf("the own number has become a name: %v", media.Qualities)
+	}
 }
 
 func TestSamplesOfAPhotoInEveryQuality(t *testing.T) {

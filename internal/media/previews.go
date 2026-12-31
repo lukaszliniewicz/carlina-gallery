@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,19 +41,38 @@ func (format PreviewFormat) Ending() string {
 	return ".jpg"
 }
 
-// PreviewQuality is how much of a photo is left in its previews.
+// PreviewQuality is how much of a photo is left in its previews: one of those with a
+// name, or "q" and a number for the program that writes the large ones, such as "q72".
 type PreviewQuality string
 
 const (
 	QualityCompact  PreviewQuality = "compact"
 	QualityBalanced PreviewQuality = "balanced"
 	QualityFine     PreviewQuality = "fine"
+
+	// Below the first number, everybody sees blocks. Above the second, the files grow
+	// and nobody sees why.
+	LowestQuality  = 50
+	HighestQuality = 95
 )
+
+// OwnQuality is the quality with this number.
+func OwnQuality(number int) PreviewQuality { return PreviewQuality("q" + strconv.Itoa(number)) }
+
+// OwnNumber is the number that somebody has chosen in place of a name, or 0.
+func (quality PreviewQuality) OwnNumber() int {
+	text, own := strings.CutPrefix(string(quality), "q")
+	number, err := strconv.Atoi(text)
+	if !own || err != nil || number < LowestQuality || number > HighestQuality || len(text) != 2 {
+		return 0
+	}
+	return number
+}
 
 // The formats and qualities that people can choose.
 var (
 	PreviewFormats = []PreviewFormat{PreviewJPEG, PreviewJXL}
-	Qualities      = []PreviewQuality{QualityCompact, QualityBalanced, QualityFine}
+	Qualities      = []PreviewQuality{QualityCompact, QualityBalanced, QualityFine} // those with a name
 )
 
 // PreviewEncoding is how previews are written.
@@ -76,29 +96,67 @@ var encoderQualities = map[PreviewEncoding]map[PreviewSize]int{
 	{PreviewJXL, QualityCompact}:   {PreviewLarge: 67},
 }
 
+// scores are the averages for the large ones.
+var scores = map[PreviewQuality]int{QualityCompact: 70, QualityBalanced: 75, QualityFine: 81}
+
 // Valid says whether the gallery can write previews like this.
-func (encoding PreviewEncoding) Valid() bool { return encoderQualities[encoding] != nil }
+func (encoding PreviewEncoding) Valid() bool {
+	return slices.Contains(PreviewFormats, encoding.Format) && encoding.EncoderQuality() > 0
+}
 
 // For returns how the previews of one size are written. The smaller ones are never
-// compact.
+// worse than balanced.
 func (encoding PreviewEncoding) For(size PreviewSize) PreviewEncoding {
-	if size != PreviewLarge && encoding.Quality == QualityCompact {
-		encoding.Quality = QualityBalanced
+	balanced := PreviewEncoding{encoding.Format, QualityBalanced}
+	own := encoding.Quality.OwnNumber()
+	if size != PreviewLarge && (encoding.Quality == QualityCompact || own > 0 && own < encoderQualities[balanced][size]) {
+		return balanced
 	}
 	return encoding
 }
 
-// Score is the average SSIMULACRA 2 score of large previews like this.
+// Score is the average SSIMULACRA 2 score of large previews like this, or 0 if it was not
+// measured. For a number between two that were, it is estimated.
 func (encoding PreviewEncoding) Score() int {
-	return map[PreviewQuality]int{QualityCompact: 70, QualityBalanced: 75, QualityFine: 81}[encoding.Quality]
+	own := encoding.Quality.OwnNumber()
+	if own == 0 {
+		return scores[encoding.Quality]
+	}
+	lower, upper, part := encoding.Between(PreviewLarge)
+	if part < 0 || part > 1 {
+		return 0
+	}
+	return int(math.Round(float64(scores[lower]) + part*float64(scores[upper]-scores[lower])))
+}
+
+// Between returns the two names next to an own number, and where it is from the first (0)
+// to the second (1). Beyond both ends of the names it is less than 0 or more than 1.
+func (encoding PreviewEncoding) Between(size PreviewSize) (lower, upper PreviewQuality, part float64) {
+	number := func(quality PreviewQuality) float64 {
+		return float64(encoderQualities[PreviewEncoding{encoding.Format, quality}][size])
+	}
+	own := float64(encoding.Quality.OwnNumber())
+	lower, upper = QualityBalanced, QualityFine
+	if size == PreviewLarge && own < number(QualityBalanced) {
+		lower, upper = QualityCompact, QualityBalanced
+	}
+	return lower, upper, (own - number(lower)) / (number(upper) - number(lower))
 }
 
 // EncoderQuality is the number for the program that writes large previews like this.
-func (encoding PreviewEncoding) EncoderQuality() int { return encoderQualities[encoding][PreviewLarge] }
+func (encoding PreviewEncoding) EncoderQuality() int { return encoding.encoderQuality(PreviewLarge) }
+
+func (encoding PreviewEncoding) encoderQuality(size PreviewSize) int {
+	encoding = encoding.For(size)
+	if own := encoding.Quality.OwnNumber(); own > 0 {
+		return own
+	}
+	return encoderQualities[encoding][size]
+}
 
 // options are those for scripts/pictures.c.
 func (encoding PreviewEncoding) options(size PreviewSize) string {
-	quality := encoderQualities[encoding.For(size)][size]
+	quality := encoding.encoderQuality(size)
 	if encoding.Format == PreviewJXL {
 		return fmt.Sprintf("[Q=%d,effort=3,keep=none]", quality)
 	}

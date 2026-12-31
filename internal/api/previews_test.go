@@ -91,7 +91,7 @@ func (stub *stubPreviews) TopUp(context.Context) (bool, error) {
 	return false, nil
 }
 
-func (stub *stubPreviews) Choices(_ context.Context, atOnce int, searchFaces bool) (previews.Choices, error) {
+func (stub *stubPreviews) Choices(_ context.Context, atOnce int, searchFaces, _ bool) (previews.Choices, error) {
 	stub.calls = append(stub.calls, fmt.Sprintf("choices with %d at once, faces %t", atOnce, searchFaces))
 	return previews.Choices{Photos: 9, Ready: 7, Choices: []previews.Choice{{PreviewEncoding: stub.status.PreviewEncoding, LargeInAdvance: true, Bytes: 6, Seconds: 5, OpensMS: 4, FirstOpensMS: 3}}}, stub.err
 }

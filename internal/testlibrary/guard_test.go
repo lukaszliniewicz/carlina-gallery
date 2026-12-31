@@ -205,7 +205,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		}, 1},
 		// These read every vector, which takes 20,000 pages.
 		{"what the choices for previews mean", 11000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
-			choices, err := previews.New(pool, nil).Choices(ctx, 4, true)
+			choices, err := previews.New(pool, nil).Choices(ctx, 4, true, true)
 			return choices.Ready, err
 		}, 99_600},
 		{"a photo to compare previews", 22000, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {
