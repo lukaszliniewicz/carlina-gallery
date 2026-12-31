@@ -174,6 +174,20 @@ describe('preview settings', () => {
     expect(screen.getByRole('slider').closest('details')?.open).toBe(true);
   });
 
+  it('keeps the own number closed for somebody who has closed it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { server } = await show({ quality: 'q84' });
+    const details = await waitFor(() => screen.getByRole('slider').closest('details')!);
+    await waitFor(() => expect(details.open).toBe(true));
+    details.open = false;
+    await fireEvent(details, new Event('toggle'));
+    const before = server.calls(`GET ${path}`).length;
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(server.calls(`GET ${path}`).length).toBeGreaterThan(before);
+    expect(details.open).toBe(false);
+    vi.useRealTimers();
+  });
+
   it('no longer asks to reload the page once the setting has arrived', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const server = fakeServer({ [`GET ${path}`]: status(503), [`GET ${path}/choices`]: meanings() });
