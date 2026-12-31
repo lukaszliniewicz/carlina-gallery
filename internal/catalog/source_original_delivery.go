@@ -32,7 +32,7 @@ func (catalog *BrowserCatalog) AuthorizeSourceOriginal(ctx context.Context, user
 	err := catalog.pool.QueryRow(ctx, `
 		SELECT revision.revision_id::text, current_revision_blob.purpose,
 			current_revision_blob.sha256, current_revision_blob.byte_length,
-			current_revision_blob.media_type, revision.source_filename,
+			revision.media_type, revision.source_filename,
 			revision.source_modified_at,
 			COALESCE((SELECT sa.source_binding_id::text FROM carlina.source_assets sa
 				WHERE sa.asset_id=asset.asset_id AND sa.library_id=asset.library_id), ''),
