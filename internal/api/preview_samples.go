@@ -101,6 +101,7 @@ type shownSample struct {
 
 type shownSamples struct {
 	AssetID  string        `json:"asset_id"`
+	Version  string        `json:"version"` // of the file
 	Width    int           `json:"width"`
 	Height   int           `json:"height"`
 	Original shownSample   `json:"original"`
@@ -193,7 +194,7 @@ func registerPreviewSampleRoutes(mux *routes, dependencies Dependencies) {
 			pictures[name] = samplePicture{mediaType, contents}
 			return shownSample{Quality: quality, Address: samplesPath + "/" + name, Bytes: len(contents)}
 		}
-		answer := shownSamples{AssetID: photo, Width: made.Width, Height: made.Height, Original: add("", "image/png", made.Original)}
+		answer := shownSamples{AssetID: photo, Version: original.SHA256, Width: made.Width, Height: made.Height, Original: add("", "image/png", made.Original)}
 		for _, quality := range qualities {
 			answer.Samples = append(answer.Samples, add(quality, "image/"+string(wanted.Format), made.Pictures[quality]))
 		}

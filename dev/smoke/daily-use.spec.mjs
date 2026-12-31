@@ -306,6 +306,14 @@ test('compare the qualities of previews on a photo, and choose one', async ({ pa
   await expect(main.getByRole('radio', { name: /^A number of your own/ })).toBeChecked();
   await expect(main.getByText(/^That is a score of about 73\./)).toBeVisible();
 
+  // A click inside an explanation leaves it open, so that its text can be read to the end and copied.
+  await main.getByRole('button', { name: /what the three qualities mean/ }).click();
+  const explanation = main.getByRole('note', { name: /what the three qualities mean/i });
+  await explanation.getByRole('table').click();
+  await expect(explanation).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(explanation).toBeHidden();
+
   await button(page, 'Compare them on a photo').click();
   const both = page.getByRole('dialog', { name: 'One photo in two qualities', exact: true });
   const pictures = both.getByRole('group', { name: 'The photo in both qualities', exact: true }).getByRole('img');
@@ -605,7 +613,8 @@ test('make a folder, move folders and photos, and take everything back', async (
 
   // With a mouse, somebody can also drag it to a folder in the sidebar. A phone has no room for that.
   if (testInfo.project.name === 'desktop') {
-    await button(page, 'Back to the photos').click();
+    await expect(viewer).toBeHidden(); // The only photo had left the folder, and the viewer has closed.
+    await expect(tiles(page)).toHaveCount(1);
     const tree = page.getByRole('navigation', { name: 'Folders', exact: true });
     await tiles(page).first().dragTo(tree.getByRole('link', { name: /^Garden/ }));
     await says(page, '1 photo moved to “Garden”, together with 1 other file');

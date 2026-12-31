@@ -314,6 +314,7 @@
 
     .actions button:not(.wordy) {
       flex-direction: column;
+      padding: 0;
       gap: 3px;
       font-size: 12px;
     }
