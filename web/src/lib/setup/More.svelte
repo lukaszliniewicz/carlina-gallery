@@ -28,8 +28,8 @@
   let limits = $state.raw<Limits>();
   /** What applies at present. A part is missing until the gallery has said so, and nobody can change it before. */
   const now = $state<{ search?: boolean; faces?: boolean; map?: boolean; pace?: Pace }>({});
-  /** The parts that could not be loaded so far */
-  const late = $state<Partial<Record<Part, boolean>>>({});
+  /** The parts that could not be loaded so far. The page asks again only for those with a problem. */
+  const late = $state<Partial<Record<Part, 'gone' | 'problem'>>>({});
   const wanted = $state<{ search: boolean; faces: boolean; map: boolean; pace: Pace }>({ search: false, faces: false, map: false, pace: 'full' });
   const asked = $derived(parts.every((part) => now[part] !== undefined || late[part]));
   let left = false;
@@ -41,8 +41,8 @@
   onMount(() => {
     const ask = <T>(part: Part, load: () => Promise<T>, show: (found: T) => void) => keepTrying(load, (found) => {
       show(found);
-      late[part] = false;
-    }, () => (late[part] = true));
+      late[part] = undefined;
+    }, (why) => (late[part] = why));
     const stops = [
       ask('search', () => settingsRequest<Model>('ai/search/own'), (found) => { model = found; now.search = wanted.search = found.state !== 'absent'; }),
       ask('faces', () => settingsRequest<{ enabled: boolean }>('faces'), ({ enabled }) => { now.faces = wanted.faces = enabled; }),
@@ -94,7 +94,7 @@
   }
 </script>
 
-{#snippet again(part: Part)}{#if late[part]}{t.common.tryingAgain}{/if}{/snippet}
+{#snippet again(part: Part)}{#if late[part]}{late[part] === 'gone' ? t.common.loadProblem : t.common.tryingAgain}{/if}{/snippet}
 
 <form class="settings-form" onsubmit={save}>
   <fieldset disabled={!asked || saving}>
