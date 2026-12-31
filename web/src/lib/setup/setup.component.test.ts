@@ -315,7 +315,7 @@ describe('what else the gallery does', () => {
     render(More, { auth: admin });
     await ready();
     const box = (name: RegExp) => screen.getByRole<HTMLInputElement>('checkbox', { name });
-    expect(box(/^Find people.*The gallery tries again by itself/).disabled).toBe(true);
+    expect(box(/^Find people.*your server\. This could not be loaded\. The gallery tries again by itself/).disabled).toBe(true);
     expect(box(/^Show where photos were taken.*The gallery tries again by itself/).disabled).toBe(true);
     server.on(`GET ${settings}/faces`, { enabled: false });
     await vi.advanceTimersByTimeAsync(5_100);
