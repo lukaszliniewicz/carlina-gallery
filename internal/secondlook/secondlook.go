@@ -45,8 +45,9 @@ const (
 // everyday searches among 3,600, and four of five above it were right.
 const usuallyFits = 0.7
 
-// levelTimes are how long people are ready to wait.
-var levelTimes = []time.Duration{5 * time.Second, 40 * time.Second}
+// levelTimes are how long people are ready to wait. An older graphics card gets to about
+// 50 photos in the second one, which bring most of what a look at 150 does.
+var levelTimes = []time.Duration{5 * time.Second, 15 * time.Second, 40 * time.Second}
 
 const (
 	ErrNoModel = photolist.Unavailable("no model for a second look is connected, or it may not have these photos")
@@ -73,7 +74,8 @@ type Level struct {
 
 // levelsOf returns what a model manages in the times that people are ready to wait. If it
 // does not get to the fewest photos that are worth it, it gets up to twice the time for
-// them, and a slow model as long as it takes.
+// them, and a slow model as long as it takes. A level with hardly more photos than the one
+// before is left out.
 func levelsOf(perSecond float64) []Level {
 	levels := []Level{}
 	if !(perSecond > 0) || math.IsInf(perSecond, 0) {
@@ -87,7 +89,7 @@ func levelsOf(perSecond float64) []Level {
 				continue
 			}
 		}
-		if len(levels) == 0 || levels[len(levels)-1].Photos < photos {
+		if len(levels) == 0 || 2*photos >= 3*levels[len(levels)-1].Photos {
 			levels = append(levels, Level{Photos: photos, Seconds: math.Ceil(float64(photos) / perSecond)})
 		}
 	}
