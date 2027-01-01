@@ -234,9 +234,10 @@ a whole search with 20 photos on the RTX 3060, with four photos at a time in lla
 Liquid d1-2B stands out. With a file of 2 GB it does as well as the ordinary model with twice the
 size, in less than half the time. Together with the small SigLIP 2 it finds as much in difficult
 English searches as WeMM-Embedding 9B does alone, which would first have to look at all your
-photos for hours. The models with 4B are a little better again and take three times as long. In
-Polish this is different. There SigLIP 2 misses so much that the second look cannot make up for
-it: 43 to 45 with the first 20 photos, while CORE-Embedding 8B finds 53 alone.
+photos for hours. The models with 4B are a little better again and take three times as long.
+
+In Polish this is different. SigLIP 2 misses so much there that a second look at the first 20
+photos reaches 45 at best, while CORE-Embedding 8B finds 53 alone.
 
 Below 2B the gain shrinks, and everyday searches get worse instead of better.
 
