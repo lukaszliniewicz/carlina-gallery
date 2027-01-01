@@ -1,4 +1,10 @@
 const number = (count: number) => count.toLocaleString('en-GB');
+/** What a test has shown, such as "3.4 photos a second" or "one photo in 4 seconds" */
+function pace(perSecond: number) {
+  const few = (measured: number) => measured.toLocaleString('en-GB', { maximumSignificantDigits: 2 });
+  if (few(perSecond) === '1') return 'one photo a second';
+  return perSecond > 1 ? `${few(perSecond)} photos a second` : `one photo in ${few(1 / perSecond)} seconds`;
+}
 const many = (one: string, other: string) => (count: number) => (count === 1 ? one : `${number(count)} ${other}`);
 /** `day` is missing when it was today. */
 type Moment = { day?: string; time: string };
@@ -523,11 +529,12 @@ export const settingsTexts = {
 
   /** Which photos a provider outside the gallery may have */
   approvals: {
-    title: (library: string) => `Descriptions in ${library}`,
+    title: (library: string) => `AI services in ${library}`,
     ownTitle: (library: string) => `Your folders in ${library} and AI services`,
     ownHelp: 'It does not belong to the gallery. It gets a smaller copy of the photos, so that people can look for what they show, or have them described. For a description, it can get their dates, places, folders and tags as well.',
     which: (provider: string) => `Which photos may ${provider} have?`,
     help: 'It does not belong to the gallery. It gets a smaller copy of the photos that somebody wants it to describe, and can get their dates, places, folders and tags as well.',
+    looksHelp: 'It does not belong to the gallery. When somebody lets it look more closely at the results of a search, it gets a small copy of the best photos and the text of the search.',
     uploaded: 'Uploaded photos',
     otherFolder: 'A folder of somebody else',
     serverFolder: 'Folder on the server',
@@ -548,6 +555,7 @@ export const settingsTexts = {
     states: { ready: 'Ready', checking: 'Being checked', unavailable: 'Not available' },
     forSearch: (model: string) => `${model}, for search`,
     forDescriptions: (model: string) => `${model}, for descriptions`,
+    forLooking: (model: string) => `${model}, for a second look at the results of a search`,
     describesToo: 'It can also describe photos.',
     check: 'Check again',
     checking: 'Checking…',
@@ -556,6 +564,16 @@ export const settingsTexts = {
     change: 'Change',
     changeProblem: 'The change could not be saved. Try again.',
     testing: 'Testing the connection…',
+    testingSpeed: 'Testing the connection and the speed…',
+    /** What a test with generated pictures has shown. The times are such as "40 seconds" or "7 hours". */
+    speed: {
+      looks: (perSecond: number, photos: number, time: string) => `It looks at ${pace(perSecond)}. That makes about ${number(photos)} in ${time}.`,
+      search: (perSecond: number, time?: string) => `It looks at ${pace(perSecond)}${time ? `, so about ${time} for all of the gallery` : ''}.`,
+      loading: (time: string) => `It needs about ${time} more when it has to be started first.`,
+      test: 'Test the speed',
+      testing: 'Testing the speed…',
+      problem: 'The speed could not be tested. Try again.'
+    },
     remove: 'Remove',
     removeQuestion: (provider: string) => `Remove ${provider}?`,
     removeHelp: 'You can connect it again later.',
@@ -572,10 +590,12 @@ export const settingsTexts = {
     choices: {
       describing: ['A model that describes photos', 'Any model that sees pictures and has an OpenAI-compatible interface: at home with Ollama, llama.cpp, LM Studio or vLLM, or from a service on the internet.'],
       google: ['Google Cloud', 'Gemini through Vertex AI, for search, descriptions and tags. Google charges for it and receives the photos that you let it have.'],
+      looking: ['A model for a second look', 'It looks more closely at the best results of a search and puts them in a better order. A small model on a graphics card does that in seconds, also on another computer, with llama.cpp or vLLM.'],
       search: ['Another model for search', 'Any model that turns pictures into vectors, behind llama.cpp or another server with an OpenAI-compatible interface.']
-    } as Record<'describing' | 'google' | 'search', [string, string]>,
+    } as Record<'describing' | 'google' | 'looking' | 'search', [string, string]>,
     name: 'Name',
     address: 'Address',
+    lookingGuide: 'How to set one up',
     addressHelp: 'With its path, which is most often /v1.',
     model: 'Name of the model',
     itHas: (models: string) => `It has ${models}.`,
@@ -588,6 +608,7 @@ export const settingsTexts = {
     more: 'More settings',
     atOnce: 'Photos at once',
     atOnceHelp: 'One is right for most computers at home. A rented service can take more, up to 16.',
+    lookAtOnceHelp: 'With a few at once, a graphics card never has to wait for the next one. Up to 16.',
     wait: 'Longest wait for an answer, in seconds',
     waitHelp: 'A computer without a graphics card can need many minutes for a photo.',
     tokens: 'Longest answer, in tokens',

@@ -4,7 +4,7 @@ import { settingsProblem } from '../settings-api';
 import { t } from '../text';
 
 /** `own` is the model that the gallery runs itself. */
-export type Kind = 'own' | 'vertex' | 'llama_cpp' | 'openai_multimodal' | 'openai_compatible';
+export type Kind = 'own' | 'vertex' | 'llama_cpp' | 'openai_multimodal' | 'openai_compatible' | 'second_look';
 
 /** `problem` is empty, or a key of the texts about problems. */
 export type Provider = {
@@ -19,12 +19,16 @@ export type Provider = {
   models: { space_id: string; name: string; state: 'ready' | 'checking' | 'unavailable'; problem: string }[];
   /** The model of a provider that only describes photos */
   describes?: { model: string; at_once: number; answer_tokens: number; extra?: Extra; problem: string };
+  /** The model of a provider that only looks more closely at the results of a search */
+  judges?: { model: string; at_once: number; problem: string };
+  /** From a test with generated pictures. `all_seconds` is for all photos, if the model is one for search. */
+  speed?: { per_second: number; loading_seconds: number; measured_at: string; all_seconds?: number };
 };
 
 /** Fields that go into every request to a model */
 export type Extra = Record<string, unknown>;
 
-/** Only for a model that describes photos. What is missing stays as it is. */
+/** Only for a model that describes photos, and the first one also for a second look. What is missing stays as it is. */
 type Options = { at_once?: number; answer_tokens?: number; extra?: Extra };
 
 /** The next model takes over from the first one when it knows all photos. The numbers are those of the next one. */
@@ -42,6 +46,8 @@ export const change = (key: string, provider: { name: string; endpoint: string; 
   ask<Provider>(one(key), { method: 'PUT', body: provider });
 
 export const check = (key: string) => ask<Provider>(`${one(key)}/check`, { method: 'POST' });
+
+export const testSpeed = (key: string) => ask<Provider>(`${one(key)}/speed`, { method: 'POST' });
 
 export const remove = (key: string) => ask<void>(one(key), { method: 'DELETE' });
 

@@ -25,6 +25,7 @@
   import { monthName } from './dates';
   import { PhotoList } from './list.svelte';
   import Picked from './Picked.svelte';
+  import SecondLook from './SecondLook.svelte';
   import Timeline from './Timeline.svelte';
 
   let { question = {}, within = '', search = false, title, none = t.photos.none, noneHelp = t.photos.noneHelp, help, above, arrivals, album, person, collect, movable = false, before, end, oncount }: {
@@ -171,6 +172,9 @@
   {/if}
   {@render above?.()}
   {#if list.problem}<p class="form-message error problem" role="alert">{list.problem === 'meaning' ? t.photos.noMeaning : t.photos.problem}</p>{/if}
+  {#if question.sort === 'meaning' && list.total > 1 && conditions.some(([kind]) => kind === 'meaning')}
+    <SecondLook {list} selection={question.selection} engaged={() => !!opened || chosen.count > 0 || window.scrollY > 100 || !!document.activeElement?.closest('.timeline')} />
+  {/if}
   {#if list.unprepared}<p class="help">{t.photos.unprepared(list.unprepared)}</p>{/if}
   {#if empty}
     <div class="none">

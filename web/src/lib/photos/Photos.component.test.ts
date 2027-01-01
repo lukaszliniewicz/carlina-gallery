@@ -71,7 +71,7 @@ describe('page with photos', () => {
 
   it('says what search by meaning does not know yet', async () => {
     const photos = monthOfPhotos('2024-07', 3);
-    fakeServer({ 'GET /api/v1/photos': { photos, next: null, unprepared: 1204 }, 'POST /api/v1/previews/requests': { photos: [] } });
+    fakeServer({ 'GET /api/v1/photos': { photos, next: null, unprepared: 1204 }, 'GET /api/v1/photos/looks': { models: [] }, 'POST /api/v1/previews/requests': { photos: [] } });
     render(Photos, { question: questionIn('?meaning=boats'), within: '?meaning=boats', search: true });
     expect(await screen.findByText(/^1,204 photos are not ready for this kind of search yet/)).toBeTruthy();
     const links = screen.getAllByRole('link', { name: /^Photo/ });
@@ -80,6 +80,100 @@ describe('page with photos', () => {
     links[0].focus();
     await userEvent.keyboard('{Shift>}X{/Shift}');
     expect(screen.queryByRole('toolbar')).toBeNull();
+  });
+
+  describe('a second look at what fits best', () => {
+    const looks = '/api/v1/photos/looks';
+    const home = { key: 'home', name: 'd1-2b', loading_seconds: 4, levels: [{ photos: 20, seconds: 5 }, { photos: 150, seconds: 40 }] };
+    const other = { ...home, key: 'other', name: 'd3-mini', loading_seconds: 0, levels: [{ photos: 50, seconds: 40 }] };
+    /** The photos on the page, from the first one on. */
+    const order = () => screen.getAllByRole('link', { name: /^Photo/ }).map((link) => Number(link.getAttribute('href')!.split(/[/?]/)[3]));
+
+    async function found(models: unknown[] = [home], photos = monthOfPhotos('2024-07', 30)) {
+      let say!: (...said: unknown[]) => void;
+      let end!: () => void;
+      const server = fakeServer({
+        'GET /api/v1/photos': { photos, next: null }, 'POST /api/v1/previews/requests': { photos: [] }, [`GET ${looks}`]: { models },
+        [`POST ${looks}`]: () => new Response(new ReadableStream({
+          start(controller) {
+            say = (...said) => said.forEach((one) => controller.enqueue(new TextEncoder().encode(`${JSON.stringify(one)}\n`)));
+            end = () => controller.close();
+          }
+        }), { headers: { 'Content-Type': 'application/x-ndjson' } })
+      });
+      render(Photos, { question: questionIn('?meaning=boats'), within: '?meaning=boats', search: true });
+      await screen.findAllByRole('link', { name: /^Photo/ });
+      const likely = (index: number, number: number) => ({ photo: photos[index].id, version: photos[index].version, likely: number });
+      return { server, likely, say: (...said: unknown[]) => say(...said), end: () => end() };
+    }
+
+    it('puts the photos in another order, and back again', async () => {
+      const { server, likely, say, end } = await found();
+      await userEvent.click(await screen.findByRole('button', { name: 'Best 20, 5 seconds' }));
+      expect(screen.getByText('d1-2b is starting, which can take 4 seconds.')).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Stop' }));
+      expect(server.calls(`POST ${looks}`)[0].body).toMatchObject({ selection: { meaning: 'boats' }, model: 'home', photos: 20 });
+      say({ model: 'd1-2b', photos: 20 }, {}, likely(0, 0.1), likely(1, 0.3));
+      expect(await screen.findByText('d1-2b has looked at 2 of 20 photos.')).toBeTruthy();
+      expect(order().slice(0, 4)).toEqual([0, 1, 2, 3]);
+      say(likely(2, 0.9), { looked: 3, left_out: 1 });
+      end();
+      expect(await screen.findByText('d1-2b has looked at 3 photos and put them in this order. One photo was left out.')).toBeTruthy();
+      expect(order().slice(0, 4)).toEqual([2, 1, 0, 3]);
+      const back = screen.getByRole('button', { name: 'Show the first order' });
+      expect(document.activeElement).toBe(back);
+      // All 30 are the next level, because there are no more.
+      expect(screen.getByRole('button', { name: 'All 30, 8 seconds' })).toBeTruthy();
+      await userEvent.click(back);
+      expect(order().slice(0, 4)).toEqual([0, 1, 2, 3]);
+      await userEvent.click(screen.getByRole('button', { name: 'Show the new order' }));
+      expect(order().slice(0, 4)).toEqual([2, 1, 0, 3]);
+    });
+
+    it('waits with the new order for somebody who is at the photos', async () => {
+      const { likely, say, end } = await found();
+      await userEvent.click(await screen.findByRole('button', { name: /^Best 20/ }));
+      screen.getAllByRole('link', { name: /^Photo/ })[5].focus();
+      say({ model: 'd1-2b', photos: 20 }, likely(3, 0.9), { looked: 1, left_out: 0 });
+      end();
+      await userEvent.click(await screen.findByRole('button', { name: 'Show the new order' }));
+      expect(order()[0]).toBe(3);
+    });
+
+    it('stops when somebody wants that, and keeps the order', async () => {
+      const { likely, say, end } = await found([home, other]);
+      await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'with' }), 'd3-mini');
+      await userEvent.click(screen.getByRole('button', { name: 'All 30, 25 seconds' }));
+      say({ model: 'd3-mini', photos: 30 }, likely(4, 0.9));
+      expect(await screen.findByText('d3-mini has looked at 1 of 30 photos.')).toBeTruthy();
+      await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+      expect(await screen.findByText(/^d3-mini can look at the best ones more closely/)).toBeTruthy();
+      // What still comes then does not count.
+      say({ looked: 1, left_out: 0 });
+      end();
+      await new Promise((resolve) => { setTimeout(resolve, 20); });
+      expect(screen.queryByRole('button', { name: 'Show the new order' })).toBeNull();
+      expect(order()[0]).toBe(0);
+    });
+
+    it.each([
+      { what: 'a model that does not answer', said: [{ model: 'd1-2b', photos: 20 }, { looked: 0, left_out: 1, problem: 'second_look_no_answer' }], text: /^d1-2b does not answer/ },
+      { what: 'an answer that breaks off', said: [{ model: 'd1-2b', photos: 20 }], text: /^That did not work/ }
+    ])('says what is wrong with $what', async ({ said, text }) => {
+      const { say, end } = await found();
+      await userEvent.click(await screen.findByRole('button', { name: /^Best 20/ }));
+      say(...said);
+      end();
+      expect((await screen.findAllByText(text)).length).toBeGreaterThan(0);
+      expect(order()[0]).toBe(0);
+      expect(screen.getByRole('button', { name: /^Best 20/ })).toBeTruthy();
+    });
+
+    it('offers nothing without a model', async () => {
+      const { server } = await found([]);
+      await expect.poll(() => server.calls(`GET ${looks}`).length).toBe(1);
+      expect(screen.queryByText(/more closely/)).toBeNull();
+    });
   });
 
   it('leads from an empty gallery to the folders', async () => {

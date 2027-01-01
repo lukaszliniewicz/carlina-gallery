@@ -71,6 +71,25 @@ export const pl: Text = {
     unprepared: (photos) => `Zdjęcia, które nie są jeszcze gotowe do takiego szukania: ${number(photos)}. Czegoś może tu więc brakować.`
   },
 
+  look: {
+    offer: (model) => `${model} może dokładniej obejrzeć najlepsze z nich i ułożyć je w lepszej kolejności.`,
+    at: (photos, all, time) => `${all ? 'Wszystkie' : 'Najlepsze'} ${number(photos)}, ${time}`,
+    with: 'model',
+    begun: (model) => `${model} ogląda zdjęcia.`,
+    starting: (model, time) => `${model} się uruchamia. Może to potrwać ${time}.`,
+    looking: (model, done, all) => `${model} ogląda zdjęcia: ${number(done)} z ${number(all)}.`,
+    progress: 'Obejrzane zdjęcia',
+    stop: 'Zatrzymaj',
+    arranged: (model, photos) => `Tak ułożył je ${model}. Obejrzane zdjęcia: ${number(photos)}.`,
+    leftOut: (photos) => `Pominięte: ${number(photos)}.`,
+    found: (model) => `${model} proponuje inną kolejność tych zdjęć.`,
+    first: 'Zdjęcia są w pierwotnej kolejności.',
+    showFirst: 'Pokaż pierwotną kolejność',
+    showNew: 'Pokaż nową kolejność',
+    silent: (model) => `${model} teraz nie odpowiada. Kolejność zdjęć się nie zmienia.`,
+    problem: 'To się nie udało. Kolejność zdjęć się nie zmienia. Spróbuj ponownie za chwilę.'
+  },
+
   steps: {
     notNow: 'Nie teraz',
     previews: {

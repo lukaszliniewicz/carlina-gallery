@@ -1,5 +1,12 @@
 import { locale } from '../text';
 
+/** A time that somebody waits for, in words. Ten seconds and more are rounded, because nobody can know it better in advance. */
+export function shortly(seconds: number): string {
+  const whole = Math.max(1, Math.round(seconds));
+  return (whole >= 90 ? roughly(whole / 60) : undefined)
+    ?? new Intl.NumberFormat(locale, { style: 'unit', unit: 'second', unitDisplay: 'long' }).format(whole < 10 ? whole : Math.round(whole / 5) * 5);
+}
+
 /** A rough time in words, or nothing if it is hardly worth waiting for. There is never just one hour or day, because Polish would need another form of it. */
 export function roughly(minutes: number): string | undefined {
   const say = (count: number, unit: 'minute' | 'hour' | 'day') =>

@@ -20,6 +20,10 @@ const cellar = {
   key: 'cellar', kind: 'openai_compatible', name: 'qwen', endpoint: 'http://ollama.home:11434/v1', has_credential: false, timeout_seconds: 600, can_describe: true,
   models: [], describes: { model: 'qwen', at_once: 1, answer_tokens: 8192, extra: { seed: 1 }, problem: '' }
 };
+const second = {
+  key: 'second', kind: 'second_look', name: 'd1-2b', endpoint: 'http://192.168.1.20:8331/v1', has_credential: true, timeout_seconds: 60, can_describe: false,
+  models: [], judges: { model: 'd1-2b', at_once: 4, problem: '' }, speed: { per_second: 3.44, loading_seconds: 4.2, measured_at: '2027-01-01T19:27:11Z' }
+};
 const siglip = {
   key: 'own-siglip2', kind: 'own', name: 'SigLIP 2', endpoint: '', has_credential: false, timeout_seconds: 60, can_describe: false,
   models: [{ space_id: uuid(1), name: 'SigLIP2 ViT-B/16', state: 'ready', problem: '' }]
@@ -55,6 +59,35 @@ describe('AI providers', () => {
     // It has a card of its own, and does not appear among the providers as well.
     expect(await screen.findByRole('link', { name: 'Search settings of the libraries' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'SigLIP 2' })).toBeNull();
+  });
+
+  it('connects a model for a second look and says how fast it is', async () => {
+    const { server, user } = show([], { [`POST ${path}/providers`]: second });
+    await user.click(await screen.findByRole('button', { name: 'Connect a provider' }));
+    await user.click(screen.getByRole('radio', { name: /^A model for a second look/ }));
+    expect(screen.getByRole('link', { name: 'How to set one up' }).getAttribute('href')).toContain('docs/second-look.md');
+    await user.type(field('Address'), 'http://192.168.1.20:8331/');
+    await user.type(screen.getByLabelText('Name of the model'), 'd1-2b');
+    await user.click(screen.getByRole('button', { name: 'Connect' }));
+    expect(server.calls(`POST ${path}/providers`)[0].body).toEqual({ kind: 'second_look', endpoint: 'http://192.168.1.20:8331', model: { id: 'd1-2b' } });
+    const card = await screen.findByRole('article', { name: 'd1-2b' });
+    expect(card.textContent).toMatch(/It looks at 3\.4 photos a second\. That makes about 130 in 40 seconds\.\s+It needs about 4 seconds more/);
+
+    server.on(`POST ${path}/providers/second/speed`, { ...second, speed: { ...second.speed, per_second: 30, loading_seconds: 0 } });
+    await user.click(within(card).getByRole('button', { name: 'Test the speed' }));
+    expect(await within(card).findByText('It looks at 30 photos a second. That makes about 1,200 in 40 seconds.')).toBeTruthy();
+
+    server.on(`POST ${path}/providers/second/speed`, { ...second, speed: { ...second.speed, per_second: 0.26, loading_seconds: 0 } });
+    await user.click(within(card).getByRole('button', { name: 'Test the speed' }));
+    expect(await within(card).findByText('It looks at one photo in 3.8 seconds. That makes about 10 in 40 seconds.')).toBeTruthy();
+
+    server.on(`PUT ${path}/providers/second`, { ...second, judges: { ...second.judges, at_once: 8 } });
+    await user.click(within(card).getByRole('button', { name: 'Change' }));
+    const atOnce = screen.getByRole('spinbutton', { name: 'Photos at once' });
+    await user.clear(atOnce);
+    await user.type(atOnce, '8');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(server.calls(`PUT ${path}/providers/second`)[0].body).toEqual({ name: 'd1-2b', endpoint: 'http://192.168.1.20:8331/v1', timeout_seconds: 60, at_once: 8 });
   });
 
   it('switches search on only where somebody wants it', async () => {

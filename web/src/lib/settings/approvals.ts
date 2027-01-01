@@ -4,8 +4,8 @@ import { t } from '../text';
 /** Whether a provider may have the photos of one source. The uploaded photos of a library have an empty `source_id`. */
 export type Approval = { source_id: string; allowed: boolean; outdated: boolean; yours: boolean };
 
-/** A provider outside the gallery that can describe photos */
-export type Outsider = { provider: string; name: string; approvals: Approval[] };
+/** A provider outside the gallery that can describe photos. With `looks_again`, it only looks more closely at the results of a search. */
+export type Outsider = { provider: string; name: string; looks_again?: boolean; approvals: Approval[] };
 
 type Source = { source_binding_id: string; kind: string; root_label?: string; connector_display_name?: string; root_path?: string };
 
