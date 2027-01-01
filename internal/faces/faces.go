@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -122,7 +123,7 @@ func (repository *Repository) Load(ctx context.Context, job jobs.Job) (Work, err
 
 // Reserve returns the IDs for new faces, see previews.Files.
 func (repository *Repository) Reserve(ctx context.Context, storeID string, count int) ([]string, error) {
-	return files.Reserve(ctx, repository.pool, storeID, count, ".jpg")
+	return files.Reserve(ctx, repository.pool, storeID, slices.Repeat([]string{".jpg"}, count))
 }
 
 // step is a transaction of a job. It returns previews.ErrGone, and changes nothing,
@@ -319,7 +320,7 @@ func save(ctx context.Context, transaction pgx.Tx, work previews.Work, found []F
 	for index, face := range found {
 		ids[index] = face.ID
 	}
-	if err := files.Keep(ctx, transaction, work.StoreID, ids, ".jpg"); err != nil {
+	if err := files.Keep(ctx, transaction, work.StoreID, ids, slices.Repeat([]string{".jpg"}, len(ids))); err != nil {
 		return err
 	}
 	for _, face := range found {

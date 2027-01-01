@@ -336,7 +336,7 @@ func (service *Service) usable(ctx context.Context, transaction pgx.Tx, userID s
 	if len(later) == 0 {
 		return tasks, library, nil
 	}
-	if _, err := previews.Request(ctx, transaction, later, entry.Size == media.PreviewLarge, previews.PriorityAI); err != nil {
+	if _, err := previews.Request(ctx, transaction, later, entry.Size, previews.PriorityAI); err != nil {
 		return nil, "", err
 	}
 	if _, err := transaction.Exec(ctx, `

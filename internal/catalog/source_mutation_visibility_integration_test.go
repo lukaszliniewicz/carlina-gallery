@@ -64,10 +64,7 @@ func TestBrowserCatalogManagedSourceMutationVisibilityPostgreSQL(t *testing.T) {
 	assertMayOpen(t, browser, fixture.UserID, fixture.ManagedAssetID, true)
 	trashJobID := beginMove(t, pool, mutationRepository, mutationActor, fixture.ManagedAssetID, sourcemutation.Trash)
 	assertMayOpen(t, browser, fixture.UserID, fixture.ManagedAssetID, false)
-	if _, err = browser.DeepZoomInfo(ctx, fixture.UserID, fixture.ManagedAssetID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("pending DeepZoomInfo = %v, want ErrNotFound", err)
-	}
-	if photos, err := browser.RequestPreviews(ctx, fixture.UserID, mutationActor.SessionID, []string{fixture.ManagedAssetID}, false, previews.PriorityOpen); err != nil || len(photos) != 0 {
+	if photos, err := browser.RequestPreviews(ctx, fixture.UserID, mutationActor.SessionID, []string{fixture.ManagedAssetID}, media.PreviewMedium, previews.PriorityOpen); err != nil || len(photos) != 0 {
 		t.Fatalf("pending RequestPreviews = %+v, %v, want nothing", photos, err)
 	}
 
@@ -80,9 +77,6 @@ func TestBrowserCatalogManagedSourceMutationVisibilityPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertMayOpen(t, browser, fixture.UserID, fixture.ManagedAssetID, false)
-	if _, err = browser.PrepareDeepZoom(ctx, fixture.UserID, fixture.ManagedAssetID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("trashed PrepareDeepZoom = %v, want ErrNotFound", err)
-	}
 
 	restoreJobID := beginMove(t, pool, mutationRepository, mutationActor, fixture.ManagedAssetID, sourcemutation.Restore)
 	claimed, err = claimCatalogJobByID(ctx, pool, jobRepository, restoreJobID,

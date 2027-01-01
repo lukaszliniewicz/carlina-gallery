@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/database"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/jobs"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/media"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/storage"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/testdb"
@@ -45,7 +46,7 @@ func TestRevisionSourceInputReadyWakePostgreSQL(t *testing.T) {
 	}
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 
-	for _, kind := range []string{"inspection", "preview", "zoom"} {
+	for _, kind := range []string{"inspection", "preview", "face"} {
 		t.Run(kind+" is eligible immediately with all other job fields preserved", func(t *testing.T) {
 			fixture := newRevisionInputWakeFixture(t, ctx, pool, repository, suffix+kind)
 			consumer := newRevisionInputWakeConsumer(t, ctx, pool, repository, queue, fixture, suffix+kind, kind)
@@ -245,15 +246,15 @@ func newRevisionInputWakeConsumer(t *testing.T, ctx context.Context, pool *pgxpo
 	switch kind {
 	case "inspection":
 		return newRevisionSourceInputInspectionLease(t, ctx, pool, queue, fixture, suffix)
-	case "zoom":
-		return newRevisionSourceInputPyramidLease(t, ctx, pool, queue, fixture, suffix, 1)
+	case "face":
+		return newRevisionSourceInputFaceLease(t, ctx, pool, queue, fixture, suffix)
 	}
 	testsupport.Exec(t, pool, `UPDATE carlina.asset_revisions
 		SET state='ready', inspection_version='fixture-v1', inspected_at=clock_timestamp(),
 			source_width=32, source_height=24, width=32, height=24, orientation=1
 		WHERE revision_id=$1::uuid`, fixture.RevisionID)
 	if err := pgx.BeginFunc(ctx, pool, func(transaction pgx.Tx) error {
-		_, err := previews.Request(ctx, transaction, []string{fixture.AssetID}, false, previews.PriorityNew)
+		_, err := previews.Request(ctx, transaction, []string{fixture.AssetID}, media.PreviewMedium, previews.PriorityNew)
 		return err
 	}); err != nil {
 		t.Fatal(err)

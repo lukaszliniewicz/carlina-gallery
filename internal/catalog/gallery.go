@@ -44,14 +44,10 @@ type Delivery struct {
 }
 
 type GalleryService interface {
-	RequestPreviews(ctx context.Context, userID, sessionID string, assetIDs []string, large bool, priority int16) ([]PreviewedPhoto, error)
+	RequestPreviews(ctx context.Context, userID, sessionID string, assetIDs []string, upTo media.PreviewSize, priority int16) ([]PreviewedPhoto, error)
 	OpenPreview(ctx context.Context, userID, previewID string, jxl bool) (Delivery, error)
 	OpenPreviewFile(ctx context.Context, file previews.File) (Delivery, error)
 	OpenOriginal(context.Context, string, string, ByteRange) (Delivery, error)
-	PrepareDeepZoom(context.Context, string, string) (DeepZoomInfo, error)
-	ReclaimDeepZoomCache(context.Context, string, string) (DeepZoomReclaimResult, error)
-	DeepZoomInfo(context.Context, string, string) (DeepZoomInfo, error)
-	OpenDeepZoomTile(context.Context, string, string, DeepZoomIIIFRequest) (Delivery, error)
 }
 
 // BrowserCatalog is the authorization-aware read side for the web client. It

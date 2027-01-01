@@ -44,21 +44,3 @@ func bindVIPSConcurrency(runner commandRunner, command string, concurrency int) 
 	}
 	return vipsConcurrencyCommandRunner{runner: runner, vipsCommand: command, concurrency: concurrency}, nil
 }
-
-type vipsConcurrencyDeepZoomCommandRunner struct {
-	runner      deepZoomCommandRunner
-	vipsCommand string
-	concurrency int
-}
-
-func (runner vipsConcurrencyDeepZoomCommandRunner) RunDeepZoom(
-	ctx context.Context,
-	workingDirectory string,
-	commandPath string,
-	args ...string,
-) ([]byte, error) {
-	if commandPath == runner.vipsCommand {
-		args = append([]string{vipsConcurrencyArgument(runner.concurrency)}, args...)
-	}
-	return runner.runner.RunDeepZoom(ctx, workingDirectory, commandPath, args...)
-}

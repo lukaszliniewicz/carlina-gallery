@@ -23,6 +23,9 @@ const (
 	PreviewSmall  PreviewSize = "small"
 	PreviewMedium PreviewSize = "medium"
 	PreviewLarge  PreviewSize = "large"
+	// PreviewFull has all pixels, for somebody who looks closely at a photo whose
+	// original a browser cannot show.
+	PreviewFull PreviewSize = "full"
 )
 
 // PreviewFormat is the format of the file of a preview.
@@ -89,7 +92,7 @@ type PreviewEncoding struct {
 // and with 85 it has 83.
 var encoderQualities = map[PreviewEncoding]map[PreviewSize]int{
 	{PreviewJPEG, QualityBalanced}: {PreviewSmall: 83, PreviewMedium: 83, PreviewLarge: 79},
-	{PreviewJPEG, QualityFine}:     {PreviewSmall: 90, PreviewMedium: 90, PreviewLarge: 88},
+	{PreviewJPEG, QualityFine}:     {PreviewSmall: 90, PreviewMedium: 90, PreviewLarge: 88, PreviewFull: 88},
 	{PreviewJPEG, QualityCompact}:  {PreviewLarge: 68},
 	{PreviewJXL, QualityBalanced}:  {PreviewSmall: 77, PreviewMedium: 77, PreviewLarge: 76},
 	{PreviewJXL, QualityFine}:      {PreviewSmall: 85, PreviewMedium: 85, PreviewLarge: 85},
@@ -105,8 +108,12 @@ func (encoding PreviewEncoding) Valid() bool {
 }
 
 // For returns how the previews of one size are written. The smaller ones are never
-// worse than balanced.
+// worse than balanced. That in full size is for those who look for details, and somebody
+// waits for it: a JPEG XL would take several times as long.
 func (encoding PreviewEncoding) For(size PreviewSize) PreviewEncoding {
+	if size == PreviewFull {
+		return PreviewEncoding{PreviewJPEG, QualityFine}
+	}
 	balanced := PreviewEncoding{encoding.Format, QualityBalanced}
 	own := encoding.Quality.OwnNumber()
 	if size != PreviewLarge && (encoding.Quality == QualityCompact || own > 0 && own < encoderQualities[balanced][size]) {
@@ -157,7 +164,7 @@ func (encoding PreviewEncoding) encoderQuality(size PreviewSize) int {
 // options are those for scripts/pictures.c.
 func (encoding PreviewEncoding) options(size PreviewSize) string {
 	quality := encoding.encoderQuality(size)
-	if encoding.Format == PreviewJXL {
+	if encoding.For(size).Format == PreviewJXL {
 		return fmt.Sprintf("[Q=%d,effort=3,keep=none]", quality)
 	}
 	return fmt.Sprintf("[jpegli=%d]", quality)
@@ -174,6 +181,10 @@ type PreviewFile struct {
 	Fingerprint *uint64
 }
 
+// mostPixels is how large a preview in full size becomes. A browser needs 4 bytes for
+// each of them, and one on a phone gives up when that is too much.
+const mostPixels = 64_000_000
+
 // previewEdge is the length of the longer side of a preview. A photo that is
 // smaller keeps its own size.
 func previewEdge(size PreviewSize, width, height int) int {
@@ -185,6 +196,10 @@ func previewEdge(size PreviewSize, width, height int) int {
 		return min(longer, max(1, (longer*360+shorter/2)/shorter), 1080)
 	case PreviewMedium:
 		return min(longer, 768)
+	case PreviewFull:
+		// No side of a JPEG is longer than 65,535 pixels.
+		scale := min(1, math.Sqrt(mostPixels/(float64(width)*float64(height))), 65_500/float64(longer))
+		return max(1, int(float64(longer)*scale))
 	default:
 		return min(longer, 2560)
 	}
@@ -204,8 +219,8 @@ func longestEdge(sizes []PreviewSize, width, height int) int {
 //
 // The bytes for a pixel are a little more than the hardest files of 24 to 96 megapixels
 // needed that each format allows, such as a progressive JPEG in CMYK, an interlaced PNG or
-// a progressive JPEG XL. That is on top of about 100 MiB. Writing previews takes up to
-// 183 MiB.
+// a progressive JPEG XL. That is on top of about 100 MiB. Writing previews comes after that
+// and takes up to 183 MiB, or 300 MiB for one in full size.
 func PhotoMemory(format imageformat.Format, width, height int, plain bool) int64 {
 	if width < 1 || height < 1 {
 		return 0
@@ -249,7 +264,9 @@ func (renderer *Renderer) RenderPreviews(
 		return previewEdge(other, source.Width, source.Height) - previewEdge(one, source.Width, source.Height)
 	})
 	edge := func(size PreviewSize) string { return strconv.Itoa(previewEdge(size, source.Width, source.Height)) }
-	path := func(size PreviewSize) string { return filepath.Join(directory, string(size)+encoding.Format.Ending()) }
+	path := func(size PreviewSize) string {
+		return filepath.Join(directory, string(size)+encoding.For(size).Format.Ending())
+	}
 	wanted := []string{""} // The picture has the right colours already.
 	// The fingerprint comes from the pixels, so that it is the same for every format.
 	var small string

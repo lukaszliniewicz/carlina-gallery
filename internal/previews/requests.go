@@ -40,8 +40,15 @@ const (
 type jobPayload struct {
 	AssetID string `json:"asset_id"`
 	Large   bool   `json:"large,omitempty"`
+	Full    bool   `json:"full,omitempty"`
 	// Again asks for new pictures even if there are some of the current round.
 	Again bool `json:"again,omitempty"`
+}
+
+// payloadFor asks for the pictures up to this size. Every photo gets a small and a medium
+// one in any case.
+func payloadFor(upTo media.PreviewSize) jobPayload {
+	return jobPayload{Large: upTo == media.PreviewLarge || upTo == media.PreviewFull, Full: upTo == media.PreviewFull}
 }
 
 // FailedSQL is true for a photo whose previews could not be made. The query
@@ -50,14 +57,14 @@ const FailedSQL = `EXISTS (
 	SELECT FROM carlina.jobs AS job
 	WHERE job.idempotency_key = 'preview:' || asset.asset_id AND job.state = 'dead' AND job.finished_at > revision.created_at)`
 
-// Request asks for the previews of up to 200 photos and says what the queue
-// does for each of them. A photo that is missing in the answer has no previews,
+// Request asks for the previews of up to 200 photos, up to the given size, and says what
+// the queue does for each of them. A photo that is missing in the answer has no previews,
 // for example because it is in the trash. A photo whose previews could not be
 // made stays failed until MakeAgain or RetryFailed is called.
 func Request(
-	ctx context.Context, transaction pgx.Tx, assetIDs []string, large bool, priority int16,
+	ctx context.Context, transaction pgx.Tx, assetIDs []string, upTo media.PreviewSize, priority int16,
 ) (map[string]State, error) {
-	return request(ctx, transaction, assetIDs, jobPayload{Large: large}, priority, false)
+	return request(ctx, transaction, assetIDs, payloadFor(upTo), priority, false)
 }
 
 // MakeAgain asks for new previews of photos that already have some, and gives
@@ -141,6 +148,9 @@ func missing(have map[media.PreviewSize]made, wanted jobPayload, chosen Settings
 	needed := []media.PreviewSize{media.PreviewSmall, media.PreviewMedium}
 	if _, exists := have[media.PreviewLarge]; exists || wanted.Large || chosen.LargeInAdvance {
 		needed = append(needed, media.PreviewLarge)
+	}
+	if _, exists := have[media.PreviewFull]; wanted.Full || exists && wanted.Again {
+		needed = append(needed, media.PreviewFull)
 	}
 	sizes := needed[:0]
 	for _, size := range needed {

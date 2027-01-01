@@ -320,10 +320,6 @@ func freezePlan(ctx context.Context, tx pgx.Tx, a assetRow) ([]planItem, error) 
 		SELECT 1 FROM carlina.asset_revisions r WHERE r.blob_id=ANY($1::uuid[]) AND r.asset_id<>$2::uuid
 		UNION ALL SELECT 1 FROM carlina.managed_ingests i WHERE i.blob_id=ANY($1::uuid[]) AND i.asset_id<>$2::uuid
 		UNION ALL SELECT 1 FROM carlina.source_materializations sm WHERE sm.cache_blob_id=ANY($1::uuid[])
-		UNION ALL SELECT 1 FROM carlina.deep_zoom_tiles t WHERE t.blob_id=ANY($1::uuid[])
-		UNION ALL SELECT 1 FROM carlina.deep_zoom_pyramids p JOIN carlina.jobs j ON j.job_id=p.job_id WHERE p.source_blob_id=ANY($1::uuid[]) AND (p.asset_id<>$2::uuid OR j.state IN ('queued','waiting','running'))
-		UNION ALL SELECT 1 FROM carlina.deep_zoom_eviction_blobs eb JOIN carlina.deep_zoom_evictions e ON e.eviction_id=eb.eviction_id JOIN carlina.blobs b ON b.blob_id=eb.blob_id AND b.library_id=eb.library_id JOIN carlina.stores s ON s.store_id=b.store_id WHERE eb.blob_id=ANY($1::uuid[]) AND (e.asset_id<>$2::uuid OR e.state IN ('queued','deleting','failed') OR eb.backend_key<>s.backend_key OR eb.object_key<>b.object_key)
-		UNION ALL SELECT 1 FROM carlina.deep_zoom_evictions e WHERE e.active_blob_id=ANY($1::uuid[]) OR e.next_blob_id=ANY($1::uuid[])
 	)`, planIDs(out), a.asset).Scan(&blocked)
 	if err != nil {
 		return nil, err

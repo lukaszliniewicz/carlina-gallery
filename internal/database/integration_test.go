@@ -155,3 +155,61 @@ func TestAMigrationThatFails(t *testing.T) {
 		t.Errorf("the second try: %+v, %v", run, err)
 	}
 }
+
+// Version 0.10 has cut photos into pieces for a close look. Their files go a week after the
+// update, and nothing else does.
+func TestTheStepToPreviewsInFullSizeClearsTheOldPieces(t *testing.T) {
+	pool, err := Open(t.Context(), testpg.Empty(t), PoolSettings{MaxConnections: 2, ConnectTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	connection, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Release()
+	if err := ensureMigrationLedger(t.Context(), connection); err != nil {
+		t.Fatal(err)
+	}
+	steps, err := LoadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range steps[:3] {
+		if _, err := applyMigration(t.Context(), connection, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := connection.Exec(t.Context(), `
+		WITH store AS (
+			INSERT INTO carlina.stores (backend_key, kind) VALUES ('photos', 'local') RETURNING store_id
+		), library AS (
+			INSERT INTO carlina.libraries (library_key, name, original_store_id) SELECT 'photos', 'Photos', store_id FROM store RETURNING library_id
+		)
+		INSERT INTO carlina.blobs (library_id, store_id, purpose, object_key, sha256, byte_length, media_type)
+		SELECT library_id, store_id, purpose, replace(key, 'LIBRARY', library_id::text), repeat(digit, 64), 1, 'image/jpeg'
+		FROM store, library, (VALUES
+			('cache', 'libraries/LIBRARY/deep-zoom/one/g1/s1/0-0.jpg', 'a'), ('cache', 'libraries/LIBRARY/deep-zoom/one/g1/s1/1-0.jpg', 'b'),
+			('cache', 'libraries/LIBRARY/copies/one', 'c'), ('original', 'libraries/LIBRARY/deep-zoom/one', 'd')) AS file (purpose, key, digit)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(t.Context(), `
+		INSERT INTO carlina.jobs (queue, kind, payload) VALUES ('media', 'media.deep_zoom_pyramid', '{}'), ('media', 'media.preview', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	connection.Release()
+	if _, err := ApplyMigrations(t.Context(), pool); err != nil {
+		t.Fatal(errors.Unwrap(err))
+	}
+	var files, due, blobs, jobs int
+	if err := pool.QueryRow(t.Context(), `
+		SELECT (SELECT count(*) FROM carlina.preview_files_to_delete WHERE object_key LIKE '%/s1/%'),
+			(SELECT count(*) FROM carlina.preview_files_to_delete WHERE delete_after < now() + interval '6 days'),
+			(SELECT count(*) FROM carlina.blobs), (SELECT count(*) FROM carlina.jobs)`).Scan(&files, &due, &blobs, &jobs); err != nil {
+		t.Fatal(err)
+	}
+	if files != 2 || due != 0 || blobs != 2 || jobs != 1 {
+		t.Errorf("%d files to delete, %d of them soon, %d other files and %d jobs are left", files, due, blobs, jobs)
+	}
+}

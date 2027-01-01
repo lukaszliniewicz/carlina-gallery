@@ -202,30 +202,29 @@ test('go from one photo to the next', async ({ page }) => {
   await expect(page).toHaveURL(new RegExp(`${patterns.replace('?', '\\?')}$`));
 });
 
-test('upload a large photo and zoom into every detail', async ({ page, isMobile }, testInfo) => {
-  const filename = `dev-browser-${testInfo.project.name}-${Date.now()}.png`;
-  const painted = await page.evaluate(async () => {
+// The browser shows a JPEG itself. For a PNG, the server makes a picture with all pixels.
+for (const format of ['png', 'jpeg']) test(`upload a large ${format} and zoom into every detail`, async ({ page, isMobile }, testInfo) => {
+  const filename = `dev-browser-${testInfo.project.name}-${Date.now()}.${format}`;
+  const painted = await page.evaluate(async (format) => {
     const canvas = Object.assign(document.createElement('canvas'), { width: 5200, height: 3600 });
     const paint = canvas.getContext('2d');
     for (let x = 0; x < 52; x += 1) for (let y = 0; y < 36; y += 1) {
       paint.fillStyle = `hsl(${x * 7} 60% ${30 + y}%)`;
       paint.fillRect(x * 100, y * 100, 100, 100);
     }
-    return canvas.toDataURL('image/png').split(',')[1];
-  });
+    return canvas.toDataURL(`image/${format}`).split(',')[1];
+  }, format);
   await page.goto('/');
   await button(page, 'Upload').click();
-  await page.getByRole('dialog').locator('input[type=file]').setInputFiles({ name: filename, mimeType: 'image/png', buffer: Buffer.from(painted, 'base64') });
+  await page.getByRole('dialog').locator('input[type=file]').setInputFiles({ name: filename, mimeType: `image/${format}`, buffer: Buffer.from(painted, 'base64') });
   await expect(page.getByRole('status').filter({ hasText: /^1 photo uploaded$/ })).toBeVisible({ timeout: 90_000 });
 
   await page.goto(`/?words=${filename}`);
   await expect(tiles(page)).toHaveCount(1);
   // The pictures are made while somebody looks at the page.
   await picturesOf(tiles(page).locator('img'));
-  let parts = 0;
-  page.on('response', (response) => {
-    if (/\/deep-zoom\/.+\/0\/default\.jpg$/.test(response.url()) && response.ok()) parts += 1;
-  });
+  const originals = [];
+  page.on('request', (request) => { if (request.url().includes('/original?')) originals.push(request); });
   await tiles(page).first().click();
   await picturesOf(page.locator('dialog .strip img'));
   const middle = { x: page.viewportSize().width / 2, y: page.viewportSize().height / 2 };
@@ -243,7 +242,10 @@ test('upload a large photo and zoom into every detail', async ({ page, isMobile 
     await page.mouse.move(middle.x, middle.y);
     for (let turn = 0; turn < 6; turn += 1) await page.mouse.wheel(0, -300);
   }
-  await expect.poll(() => parts, { timeout: 90_000 }).toBeGreaterThan(0);
+  const widest = () => page.locator('dialog .stage img:not([srcset])').evaluateAll((pictures) => Math.max(...pictures.map((picture) => picture.naturalWidth)));
+  await expect.poll(widest, { timeout: 90_000 }).toBe(5200);
+  await expect(page.getByRole('status').filter({ hasText: 'Loading every detail' })).toHaveCount(0);
+  expect(originals).toHaveLength(format === 'jpeg' ? 1 : 0);
   await page.screenshot({ path: testInfo.outputPath('zoomed.png') });
 });
 

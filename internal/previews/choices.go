@@ -247,7 +247,7 @@ func readScale(ctx context.Context, transaction pgx.Tx, scale, stored map[media.
 		SELECT preview.size, preview.format, preview.quality, count(*), sum(preview.byte_length)::float8
 		FROM carlina.previews AS preview
 		JOIN carlina.assets AS asset ON asset.asset_id = preview.asset_id AND asset.current_revision_id = preview.revision_id
-		WHERE asset.state = 'active' GROUP BY 1, 2, 3`)
+		WHERE asset.state = 'active' AND preview.size <> 'full' GROUP BY 1, 2, 3`)
 	if err != nil {
 		return nil, err
 	}

@@ -393,9 +393,6 @@ func wakeRevisionSourceInputConsumersTx(ctx context.Context, transaction pgx.Tx,
 			  ON revision.revision_id = face.revision_id AND revision.library_id = $2::uuid
 			JOIN carlina.jobs AS waiting ON waiting.idempotency_key = 'mark:' || face.face_id::text
 			WHERE face.revision_id = $1::uuid AND face.by_hand
-			UNION
-			SELECT job_id, 'media.deep_zoom_pyramid' FROM carlina.deep_zoom_pyramids
-			WHERE revision_id = $1::uuid AND library_id = $2::uuid
 		), locked_jobs AS MATERIALIZED (
 			SELECT job.job_id
 			FROM candidates
@@ -516,34 +513,6 @@ func currentMediaJobOwnsRevisionTx(
 			WHERE revision.revision_id = $1::uuid AND revision.asset_id = $2::uuid
 			  AND revision.library_id = $3::uuid AND revision.state = 'pending_metadata'
 			  AND revision.inspection_job_id = $4::uuid
-		)`
-	case "media.deep_zoom_pyramid":
-		query = `SELECT EXISTS (
-			SELECT 1
-			FROM carlina.deep_zoom_pyramids AS pyramid
-			JOIN carlina.asset_revisions AS revision
-			  ON revision.revision_id = pyramid.revision_id AND revision.asset_id = pyramid.asset_id
-			 AND revision.library_id = pyramid.library_id
-			JOIN carlina.assets AS asset ON asset.asset_id = pyramid.asset_id AND asset.library_id = pyramid.library_id
-			JOIN carlina.blobs AS source_blob ON source_blob.blob_id = revision.blob_id AND source_blob.library_id = revision.library_id
-			JOIN carlina.stores AS source_store ON source_store.store_id = source_blob.store_id
-			JOIN carlina.libraries AS library ON library.library_id = pyramid.library_id
-			JOIN carlina.stores AS destination_store ON destination_store.store_id = library.preview_store_id
-			WHERE pyramid.job_id = $4::uuid AND pyramid.revision_id = $1::uuid
-			  AND pyramid.asset_id = $2::uuid AND pyramid.library_id = $3::uuid
-			  AND pyramid.representation_contract = 'iiif3-jpeg-v1'
-			  AND pyramid.render_contract = 'libvips-v1'
-			  AND pyramid.tile_size = 512 AND pyramid.tile_overlap = 0
-			  AND revision.blob_id = pyramid.source_blob_id AND revision.sha256 = pyramid.source_sha256
-			  AND revision.width = pyramid.width AND revision.height = pyramid.height
-			  AND revision.state = 'ready' AND asset.state = 'active'
-			  AND asset.current_revision_id = revision.revision_id
-			  AND source_blob.state = 'available' AND source_store.state IN ('active', 'read_only')
-			  AND destination_store.state = 'active'
-			  AND NOT EXISTS (
-				SELECT 1 FROM carlina.deep_zoom_evictions AS eviction
-				WHERE eviction.pyramid_id = pyramid.pyramid_id AND eviction.state <> 'completed'
-			  )
 		)`
 	default:
 		return false, ErrNotFound

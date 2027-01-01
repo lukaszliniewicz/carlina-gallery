@@ -32,7 +32,7 @@ type stubPreviews struct {
 	calls    []string
 	openErr  error
 	assetIDs []string
-	large    bool
+	upTo     media.PreviewSize
 	priority int16
 	jxl      bool
 
@@ -55,9 +55,9 @@ func (stub *stubPreviews) OpenPreviewFile(ctx context.Context, file previews.Fil
 	return stub.OpenPreview(ctx, "", file.ID, false)
 }
 
-func (stub *stubPreviews) RequestPreviews(_ context.Context, _, _ string, assetIDs []string, large bool, priority int16) ([]catalog.PreviewedPhoto, error) {
+func (stub *stubPreviews) RequestPreviews(_ context.Context, _, _ string, assetIDs []string, upTo media.PreviewSize, priority int16) ([]catalog.PreviewedPhoto, error) {
 	stub.calls = append(stub.calls, "request")
-	stub.assetIDs, stub.large, stub.priority = assetIDs, large, priority
+	stub.assetIDs, stub.upTo, stub.priority = assetIDs, upTo, priority
 	if stub.err != nil {
 		return nil, stub.err
 	}
@@ -247,12 +247,16 @@ func TestPagesAskForMissingPreviews(t *testing.T) {
 		`{"asset_id":%q,"revision_id":%q,"previews":{"failed":true}}]}`,
 		authTestUUID(20), authTestUUID(30), authTestUUID(31), authTestUUID(32), authTestUUID(33))
 	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want ||
-		len(stub.assetIDs) != 100 || stub.large || stub.priority != previews.PriorityOpen {
+		len(stub.assetIDs) != 100 || stub.upTo != media.PreviewMedium || stub.priority != previews.PriorityOpen {
 		t.Fatalf("status=%d stub=%+v body=%s", response.Code, stub, response.Body)
 	}
 	handler.ServeHTTP(httptest.NewRecorder(), authenticatedRequest(http.MethodPost, path, `{"asset_ids":`+ids(1)+`,"large":true,"next":true}`, true))
-	if !stub.large || stub.priority != previews.PriorityNext {
+	if stub.upTo != media.PreviewLarge || stub.priority != previews.PriorityNext {
 		t.Fatalf("neighbour: %+v", stub)
+	}
+	handler.ServeHTTP(httptest.NewRecorder(), authenticatedRequest(http.MethodPost, path, `{"asset_ids":`+ids(1)+`,"large":true,"full":true}`, true))
+	if stub.upTo != media.PreviewFull || stub.priority != previews.PriorityOpen {
+		t.Fatalf("a close look: %+v", stub)
 	}
 	stub.err = fmt.Errorf("request gallery previews: %w", access.ErrSignedOut)
 	ended := httptest.NewRecorder()

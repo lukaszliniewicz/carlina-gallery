@@ -40,8 +40,9 @@ type made struct {
 }
 
 // again says whether a picture is to be made again. The SQL of backlog has the same rule.
+// Those in full size do not stay long enough for that.
 func (chosen Settings) again(size media.PreviewSize, picture made) bool {
-	return picture.round < chosen.Round || chosen.RemakeOthers && picture.encoding != chosen.For(size)
+	return size != media.PreviewFull && (picture.round < chosen.Round || chosen.RemakeOthers && picture.encoding != chosen.For(size))
 }
 
 func (repository *Repository) Settings(ctx context.Context) (Settings, error) {
