@@ -1,16 +1,12 @@
 package providers
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
 	"image/color"
-	"image/draw"
-	"image/jpeg"
 	"net/http"
 	"slices"
 	"strings"
@@ -173,14 +169,12 @@ func (registry *Registry) CheckVision(ctx context.Context, providerKey, expected
 		name  string
 		shade color.RGBA
 	}{{"red", color.RGBA{220, 20, 20, 255}}, {"blue", color.RGBA{20, 40, 220, 255}}} {
-		canvas := image.NewRGBA(image.Rect(0, 0, 224, 224))
-		draw.Draw(canvas, canvas.Bounds(), image.NewUniform(one.shade), image.Point{}, draw.Src)
-		var picture bytes.Buffer
-		if err := jpeg.Encode(&picture, canvas, nil); err != nil {
-			return fmt.Errorf("make a picture for a check: %w", err)
+		picture, err := plainPicture(one.shade)
+		if err != nil {
+			return err
 		}
 		response, err := registry.GenerateVision(ctx, providerKey, expectedConfigDigest, VisionRequest{
-			ModelID: modelID, MediaType: "image/jpeg", Image: picture.Bytes(),
+			ModelID: modelID, MediaType: "image/jpeg", Image: picture,
 			Instructions: `Which colour does this picture have: red, yellow, green or blue? Answer with a JSON object that has the name of the colour as "colour".`,
 			ResponseSchema: json.RawMessage(`{"type":"object","properties":{"colour":{"type":"string","enum":["red","yellow","green","blue"]}},` +
 				`"required":["colour"],"additionalProperties":false}`),

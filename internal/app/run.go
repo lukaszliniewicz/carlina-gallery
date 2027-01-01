@@ -45,6 +45,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/retention"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/secondlook"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/source"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/sourcemutation"
@@ -116,6 +117,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 	var librarySearch api.LibrarySearch
 	var aiSettings *aisettings.Service
 	var givenConsents *consents.Service
+	var secondLook api.SecondLook
 	var uploadService upload.Service
 	var tagsService tags.Service
 	var albumChanges api.Albums
@@ -257,6 +259,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 		lists.ServerFolder = localRoots.Name
 		lists.Model = search.NewTexts(pool, aiSettings, int(cfg.SemanticSearchPerMinute), int(cfg.SemanticSearchConcurrency), logger)
 		photoLists = lists
+		secondLook = secondlook.New(lists, searchRepository, aiSettings, browserCatalog, logger)
 		changes := photochanges.New(pool, lists, sourceMutationRepository, tagsRepository, logger)
 		photoChanges = changes
 		changeLog = changelist.New(pool)
@@ -377,6 +380,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			LibrarySearch: librarySearch,
 
 			AISettings: aiSettings,
+			SecondLook: secondLook,
 			Consents:   givenConsents,
 
 			Uploads: uploadService,

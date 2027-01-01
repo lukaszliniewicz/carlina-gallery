@@ -27,14 +27,20 @@ func (request ChatRequest) Colour() string {
 	if !strings.Contains(request.Words, `"colour"`) {
 		return ""
 	}
-	picture, err := jpeg.Decode(bytes.NewReader(request.Picture))
-	if err != nil {
-		return ""
-	}
-	if red, _, blue, _ := picture.At(10, 10).RGBA(); red > blue {
+	if isRed(base64.StdEncoding.EncodeToString(request.Picture)) {
 		return `{"colour": "red"}`
 	}
 	return `{"colour": "blue"}`
+}
+
+func isRed(encoded string) bool {
+	contents, _ := base64.StdEncoding.DecodeString(encoded)
+	picture, err := jpeg.Decode(bytes.NewReader(contents))
+	if err != nil {
+		return false
+	}
+	red, _, blue, _ := picture.At(10, 10).RGBA()
+	return red > blue
 }
 
 // What a ChatServer can do instead of answering with a status.

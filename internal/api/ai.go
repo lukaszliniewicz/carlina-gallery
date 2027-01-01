@@ -23,7 +23,9 @@ type AISettings interface {
 	Change(context.Context, settings.Actor, string, aisettings.ProviderChange) (aisettings.Provider, error)
 	Remove(context.Context, settings.Actor, string) error
 	Check(context.Context, settings.Actor, string) (aisettings.Provider, error)
+	Measure(context.Context, settings.Actor, string) (aisettings.Provider, error)
 	Describers(context.Context) ([]providers.VisionProvider, error)
+	Judges(context.Context) ([]providers.Judge, error)
 	SearchModels(context.Context) (search.SearchModels, error)
 	ChooseSearchModel(ctx context.Context, actor settings.Actor, spaceID string) (search.SearchModels, error)
 	OwnModel(ctx context.Context, threads int, searchFaces bool) (aisettings.OwnModel, error)
@@ -136,6 +138,11 @@ func registerAISettingsRoutes(mux *routes, dependencies Dependencies) {
 		changeAISettings(writer, request, dependencies, nil, http.StatusOK, func(actor settings.Actor) (any, error) {
 			provider, err := dependencies.AISettings.Check(request.Context(), actor, request.PathValue("key"))
 			return tested(request, provider, err)
+		})
+	})
+	mux.HandleFunc("POST /api/v1/admin/settings/ai/providers/{key}/speed", func(writer http.ResponseWriter, request *http.Request) {
+		changeAISettings(writer, request, dependencies, nil, http.StatusOK, func(actor settings.Actor) (any, error) {
+			return dependencies.AISettings.Measure(request.Context(), actor, request.PathValue("key"))
 		})
 	})
 }

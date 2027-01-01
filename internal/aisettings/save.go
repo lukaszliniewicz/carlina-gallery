@@ -40,14 +40,20 @@ func (service *Service) Connect(ctx context.Context, actor settings.Actor, input
 	if current.record.has(config) {
 		return Provider{}, ErrAlreadyConnected
 	}
-	if config.Describes != nil {
-		config.Key = newProviderKey(config.Kind, config.Describes.ID, config.Endpoint)
+	if len(config.Spaces) == 0 {
+		var model string
+		if config.Judges != nil {
+			model = config.Judges.ID
+		} else {
+			model = config.Describes.ID
+		}
+		config.Key = newProviderKey(config.Kind, model, config.Endpoint)
 		// A provider keeps its key when it moves to another address, so the key of this
 		// address can be taken.
 		for number := 2; current.record.find(config.Key) >= 0; number++ {
-			config.Key = newProviderKey(config.Kind, config.Describes.ID, fmt.Sprintf("%s\x00%d", config.Endpoint, number))
+			config.Key = newProviderKey(config.Kind, model, fmt.Sprintf("%s\x00%d", config.Endpoint, number))
 		}
-		if config, err = described(ctx, config, []byte(credential)); err != nil {
+		if config, err = asked(ctx, config, []byte(credential)); err != nil {
 			return Provider{}, err
 		}
 	} else if input.Model != nil {
@@ -71,6 +77,9 @@ func (service *Service) Connect(ctx context.Context, actor settings.Actor, input
 			return Provider{}, err
 		}
 	} else if config, err = verified(ctx, config, []byte(credential)); err != nil {
+		return Provider{}, err
+	}
+	if config.Speed, err = timedIfPossible(ctx, config, []byte(credential)); err != nil {
 		return Provider{}, err
 	}
 	err = service.save(ctx, actor, config, credential, func(saved *record, _ map[string]storedKey) error {
@@ -120,10 +129,16 @@ func (service *Service) Change(ctx context.Context, actor settings.Actor, key st
 		}
 	}
 	defer clear(material)
-	if config.Describes != nil {
-		config, err = described(ctx, config, material)
+	if config.Endpoint != former.Endpoint {
+		config.Speed = nil // That was another computer.
+	}
+	if len(config.Spaces) == 0 {
+		config, err = asked(ctx, config, material)
 	} else {
 		config, err = service.recognised(ctx, config, material)
+	}
+	if err == nil {
+		config.Speed, err = timedIfPossible(ctx, config, material)
 	}
 	if err != nil {
 		return Provider{}, err
@@ -139,21 +154,83 @@ func (service *Service) replace(ctx context.Context, actor settings.Actor, forme
 	config providers.ProviderConfig, credential string,
 ) error {
 	return service.save(ctx, actor, config, credential, func(saved *record, keys map[string]storedKey) error {
-		index := saved.find(former.Key)
-		if index < 0 {
-			return ErrNotFound
+		index, err := saved.unchanged(keys, former, stored)
+		if err == nil {
+			saved.Providers[index] = config
 		}
-		if !reflect.DeepEqual(saved.Providers[index], former) || !bytes.Equal(keys[former.Key].ciphertext, stored.ciphertext) {
-			return ErrChangedMeanwhile
-		}
-		saved.Providers[index] = config
-		return nil
+		return err
 	})
 }
 
-// checkDescribing also saves the way to ask that works best now, because the server may
-// have learnt something since the last time.
-func (service *Service) checkDescribing(ctx context.Context, actor settings.Actor, current *connected, former providers.ProviderConfig) (Provider, error) {
+// unchanged finds a provider, unless somebody has changed it or its key.
+func (saved *record) unchanged(keys map[string]storedKey, former providers.ProviderConfig, stored storedKey) (int, error) {
+	index := saved.find(former.Key)
+	if index < 0 {
+		return 0, ErrNotFound
+	}
+	if !reflect.DeepEqual(saved.Providers[index], former) || !bytes.Equal(keys[former.Key].ciphertext, stored.ciphertext) {
+		return 0, ErrChangedMeanwhile
+	}
+	return index, nil
+}
+
+// Measure finds out how fast a provider is now, and saves only that. Whether it still has
+// the same model, a check has to say.
+func (service *Service) Measure(ctx context.Context, actor settings.Actor, key string) (Provider, error) {
+	current, err := service.load(ctx)
+	if err != nil {
+		return Provider{}, err
+	}
+	index := current.record.find(key)
+	if index < 0 {
+		return Provider{}, ErrNotFound
+	}
+	former := current.record.Providers[index]
+	if !canBeTimed(former) {
+		return Provider{}, ErrInvalid
+	}
+	stored, hasKey := current.keys[key]
+	var credential []byte
+	if hasKey {
+		if credential, err = service.openKey(former, stored); err != nil {
+			return Provider{}, ErrCredentialRequired
+		}
+		defer clear(credential)
+	}
+	config := former
+	if former.Speed != nil {
+		config.Speed = &providers.Speed{LoadingSeconds: former.Speed.LoadingSeconds}
+	}
+	speed, err := timed(ctx, config, credential)
+	if err != nil {
+		return Provider{}, err
+	}
+	err = service.records.Change(ctx, actor, topic, func(ctx context.Context, transaction pgx.Tx, value []byte) (any, error) {
+		var saved record
+		if err := json.Unmarshal(value, &saved); err != nil {
+			return nil, fmt.Errorf("read the AI providers: %w", err)
+		}
+		keys, err := readKeys(ctx, transaction)
+		if err != nil {
+			return nil, err
+		}
+		index, err := saved.unchanged(keys, former, stored)
+		if err != nil {
+			return nil, err
+		}
+		saved.Providers[index].Speed = speed
+		return saved, nil
+	})
+	if err != nil {
+		return Provider{}, err
+	}
+	return service.provider(ctx, key)
+}
+
+// checkWays checks a model that describes photos or looks at them again. It also saves the
+// way to ask that works best now, because the server may have learnt something since the
+// last time.
+func (service *Service) checkWays(ctx context.Context, actor settings.Actor, current *connected, former providers.ProviderConfig) (Provider, error) {
 	stored, hasKey := current.keys[former.Key]
 	if current.problems[former.Key] != "" {
 		return service.provider(ctx, former.Key)
@@ -166,7 +243,7 @@ func (service *Service) checkDescribing(ctx context.Context, actor settings.Acto
 		}
 		defer clear(credential)
 	}
-	config, err := described(ctx, former, credential)
+	config, err := asked(ctx, former, credential)
 	var failed *TestError
 	switch {
 	case errors.As(err, &failed):
@@ -174,10 +251,13 @@ func (service *Service) checkDescribing(ctx context.Context, actor settings.Acto
 		if err == nil && provider.Describes != nil {
 			provider.Describes.Problem = failed.Problem
 		}
+		if err == nil && provider.Judges != nil {
+			provider.Judges.Problem = failed.Problem
+		}
 		return provider, err
 	case err != nil:
 		return Provider{}, err
-	case config.Describes.Answers != former.Describes.Answers:
+	case waysOf(config) != waysOf(former):
 		if err := service.replace(ctx, actor, former, stored, config, ""); err != nil {
 			return Provider{}, err
 		}
@@ -288,12 +368,63 @@ func verified(ctx context.Context, config providers.ProviderConfig, credential [
 	return config, testOutcome(err)
 }
 
-// described tries a provider that describes photos and finds out how to ask it.
-func described(ctx context.Context, config providers.ProviderConfig, credential []byte) (providers.ProviderConfig, error) {
+// waysOf returns how a model is asked.
+func waysOf(config providers.ProviderConfig) string {
+	if config.Judges != nil {
+		return config.Judges.Asks
+	}
+	return config.Describes.Answers
+}
+
+// asked tries a provider that describes photos or looks at them again, and finds out how to
+// ask it.
+func asked(ctx context.Context, config providers.ProviderConfig, credential []byte) (providers.ProviderConfig, error) {
+	if config.Judges != nil {
+		ctx, cancel := context.WithTimeout(ctx, testTimeout)
+		defer cancel()
+		config, err := providers.MeasureJudging(ctx, config, credential)
+		return config, testOutcome(err)
+	}
 	ctx, cancel := context.WithTimeout(ctx, describingTestTimeout(config))
 	defer cancel()
 	config, err := providers.MeasureDescribing(ctx, config, credential)
 	return config, testOutcome(err)
+}
+
+// canBeTimed says whether generated pictures can show how fast a provider is. The speed of
+// Google does not depend on this computer, and a test would cost money. How long the others
+// need, the photos themselves show.
+func canBeTimed(config providers.ProviderConfig) bool {
+	return config.Kind != search.ProviderVertex && config.Kind != search.ProviderOwn && config.Describes == nil
+}
+
+// timedIfPossible finds out how fast a provider is that has just passed its test, unless
+// that is known. One that works can be used without that, so it may stay unknown.
+func timedIfPossible(ctx context.Context, config providers.ProviderConfig, credential []byte) (*providers.Speed, error) {
+	if !canBeTimed(config) || config.Speed != nil && config.Speed.PerSecond > 0 {
+		return config.Speed, nil
+	}
+	speed, err := timed(ctx, config, credential)
+	var failed *TestError
+	if errors.As(err, &failed) {
+		return config.Speed, nil
+	}
+	return speed, err
+}
+
+// timed finds out how fast a provider is now.
+func timed(ctx context.Context, config providers.ProviderConfig, credential []byte) (*providers.Speed, error) {
+	ctx, cancel := context.WithTimeout(ctx, testTimeout)
+	defer cancel()
+	speed, err := providers.MeasureSpeed(ctx, config, credential)
+	if err != nil {
+		return nil, testOutcome(err)
+	}
+	// The test before this one may have found the model asleep.
+	if config.Speed != nil && speed.LoadingSeconds == 0 {
+		speed.LoadingSeconds = config.Speed.LoadingSeconds
+	}
+	return &speed, nil
 }
 
 // measured tries a provider with any other model and finds out which space its

@@ -46,6 +46,8 @@ var rights = map[string]right{
 	"GET /api/v1/photos/map":         by("sum_up_photos", identity.ScopeView),
 	"POST /api/v1/photos/summary":    by("sum_up_photos", identity.ScopeView),
 	"POST /api/v1/photos/within":     {closed: otherwise},
+	"GET /api/v1/photos/looks":       {closed: otherwise},
+	"POST /api/v1/photos/looks":      {closed: otherwise},
 	"GET /api/v1/photos/suggestions": by("look_up", identity.ScopeView),
 	"GET /api/v1/photos/places":      by("look_up", identity.ScopeView),
 	"GET /api/v1/folders":            by("look_up", identity.ScopeView),
@@ -166,6 +168,7 @@ var rights = map[string]right{
 	"POST /api/v1/admin/settings/ai/search/own":            by("change_settings", identity.ScopeAdmin),
 	"DELETE /api/v1/admin/settings/ai/search/own":          {closed: forPeople},
 	"POST /api/v1/admin/settings/ai/providers/{key}/check": by("change_settings", identity.ScopeAdmin),
+	"POST /api/v1/admin/settings/ai/providers/{key}/speed": {closed: forPeople},
 
 	"POST /api/v1/admin/libraries":                                by("change_library", identity.ScopeAdmin),
 	"PUT /api/v1/libraries/{libraryID}/name":                      by("change_library", identity.ScopeAdmin),

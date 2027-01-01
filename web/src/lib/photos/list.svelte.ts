@@ -52,9 +52,13 @@ export class PhotoList {
   readonly total = $derived((this.months ?? []).reduce((total, { photos }) => total + photos, 0));
 
   private loaded = new SvelteMap<string, Photo[]>();
-  // What is under way does not concern the page.
+  // What is under way does not concern the page, nor does what only decides about the order.
   /* eslint-disable svelte/prefer-svelte-reactivity */
   private loading = new Map<string, { under: AbortController; done: Promise<void> }>();
+  /** Where each photo was when the server found those that fit best. */
+  private places = new Map<string, number>();
+  /** What a model has said after a second look, by version of the photo: how likely it is what somebody means. */
+  private likely?: ReadonlyMap<string, number>;
   /** Months whose photos have changed since they were loaded. */
   private outdated = new Set<string>();
   private joined = new Map<string, { parts: Photo[][]; photos: Photo[] }>();
@@ -109,10 +113,28 @@ export class PhotoList {
     if (!found || signal.aborted) return;
     const { photos, unprepared } = found;
     this.unprepared = unprepared;
-    this.loaded.set(whole, photos);
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- this only decides about the order
+    this.places = new Map(photos.map(({ id }, index) => [id, index]));
+    this.loaded.set(whole, this.inOrder(photos));
     const width = photos.reduce((sum, photo) => sum + proportion(photo), 0);
     this.months = photos.length ? [{ month: whole, photos: photos.length, days: 1, width }] : [];
     this.problem = '';
+  }
+
+  /** Puts the photos that fit best in the order of a second look, or back in the first one. Those without a number keep their places. */
+  arrange(likely?: ReadonlyMap<string, number>) {
+    this.likely = likely;
+    const photos = this.loaded.get(whole);
+    if (photos) this.loaded.set(whole, this.inOrder(photos));
+  }
+
+  private inOrder(photos: Photo[]) {
+    const place = ({ id }: Photo) => this.places.get(id) ?? Infinity;
+    const number = ({ version }: Photo) => this.likely?.get(version);
+    const first = photos.toSorted((one, other) => place(one) - place(other));
+    const seen = first.filter((photo) => number(photo) !== undefined).sort((one, other) => number(other)! - number(one)!);
+    let next = 0;
+    return first.map((photo) => (number(photo) === undefined ? photo : seen[next++]));
   }
 
   /** The loaded months with some of these photos */

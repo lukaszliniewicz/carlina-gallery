@@ -246,6 +246,7 @@ describe('the page with all people', () => {
 describe('the page of a person', () => {
   it('has their photos, and takes out those with somebody else', async () => {
     server.on('POST /api/v1/people/anna/faces', { undo: 'u' });
+    for (const { id } of july) server.on(`GET /api/v1/photos/${encodeURIComponent(id)}`, { may: { like: false } });
     render(PersonPage, { id: 'anna' });
     expect(await screen.findByRole('heading', { name: 'Anna' })).toBeTruthy();
     expect(JSON.parse(server.calls('GET /api/v1/photos/months')[0].query.get('selection')!)).toEqual({ person: 'anna' });

@@ -2,7 +2,8 @@
 // may have those that the folder rules leave to it. One outside also needs the consent
 // of the people whose photos they are.
 //
-// There is one consent for a provider, for search by meaning and for descriptions. It
+// There is one consent for a provider, for search by meaning, for a second look at its
+// results and for descriptions. It
 // is only about what the gallery itself sends. Programs that somebody connects see what
 // this person sees.
 package consents
@@ -337,17 +338,19 @@ func Give(ctx context.Context, transaction pgx.Tx, actor Actor, libraryID, provi
 	return nil
 }
 
-// Service lets people decide about providers that describe photos. For search, that
-// happens with its other settings.
+// Service lets people decide about providers that describe photos or look at them again. For
+// the first look of a search, that happens with its other settings.
 type Service struct{ pool *pgxpool.Pool }
 
 func New(pool *pgxpool.Pool) *Service { return &Service{pool} }
 
 // Provider is a provider outside the house, with what a library lets it have.
 type Provider struct {
-	Key       string     `json:"provider"`
-	Name      string     `json:"name"`
-	Approvals []Approval `json:"approvals"`
+	Key  string `json:"provider"`
+	Name string `json:"name"`
+	// LooksAgain means that it only looks again at the results of a search.
+	LooksAgain bool       `json:"looks_again,omitempty"`
+	Approvals  []Approval `json:"approvals"`
 }
 
 // Library returns what a library lets some providers have, for people who manage it.
@@ -361,7 +364,7 @@ func (service *Service) Library(ctx context.Context, userID, libraryID string, p
 			return err
 		}
 		rows, _ := transaction.Query(ctx, `
-			SELECT provider_id::text, provider_key, display_name FROM carlina.embedding_provider_profiles AS provider
+			SELECT provider_id::text, provider_key, display_name, kind = 'second_look' FROM carlina.embedding_provider_profiles AS provider
 			WHERE requires_disclosure AND state <> 'disabled' AND (provider_key = ANY($1::text[]) OR NOT $2 AND EXISTS (
 				SELECT FROM carlina.library_search AS setting
 				CROSS JOIN carlina.installation AS installation
@@ -371,7 +374,7 @@ func (service *Service) Library(ctx context.Context, userID, libraryID string, p
 		var ids []string
 		var id string
 		var provider Provider
-		if _, err := pgx.ForEachRow(rows, []any{&id, &provider.Key, &provider.Name}, func() error {
+		if _, err := pgx.ForEachRow(rows, []any{&id, &provider.Key, &provider.Name, &provider.LooksAgain}, func() error {
 			ids, known = append(ids, id), append(known, provider)
 			return nil
 		}); err != nil {

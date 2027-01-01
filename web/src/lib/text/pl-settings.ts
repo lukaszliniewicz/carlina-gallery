@@ -1,6 +1,8 @@
 import type { settingsTexts } from './en-settings';
 import { faces, files, many, number, photos } from './pl-count';
 
+/** A small number that is measured, such as 3,4 */
+const few = (measured: number) => measured.toLocaleString('pl', { maximumSignificantDigits: 2 });
 const accounts = many('konto', 'konta', 'kont');
 
 /** The words of the settings in Polish. */
@@ -512,11 +514,12 @@ export const polishSettingsTexts: typeof settingsTexts = {
   },
 
   approvals: {
-    title: (library) => `Opisy w bibliotece ${library}`,
+    title: (library) => `Usługi AI w bibliotece ${library}`,
     ownTitle: (library) => `Twoje foldery w bibliotece ${library} a usługi AI`,
     ownHelp: 'To usługa spoza galerii. Dostaje mniejszą kopię zdjęć, żeby można było szukać ich po tym, co przedstawiają, albo je opisywać. Do opisu może dostać także ich daty, miejsca, foldery i tagi.',
     which: (provider) => `Które zdjęcia może dostawać ${provider}?`,
     help: 'To usługa spoza galerii. Dostaje mniejszą kopię tych zdjęć, które ktoś chce przez nią opisać, i może dostać także ich daty, miejsca, foldery i tagi.',
+    looksHelp: 'To usługa spoza galerii. Gdy ktoś poprosi ją o dokładniejsze obejrzenie wyników szukania, dostaje małą kopię najlepszych zdjęć i szukany tekst.',
     uploaded: 'Przesłane zdjęcia',
     otherFolder: 'Folder innej osoby',
     serverFolder: 'Folder na serwerze',
@@ -536,6 +539,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
     states: { ready: 'Działa', checking: 'Trwa sprawdzanie', unavailable: 'Nie działa' },
     forSearch: (model) => `${model}, do szukania`,
     forDescriptions: (model) => `${model}, do opisów`,
+    forLooking: (model) => `${model}, do ponownego oglądania wyników szukania`,
     describesToo: 'Może też opisywać zdjęcia.',
     check: 'Sprawdź ponownie',
     checking: 'Sprawdzanie…',
@@ -544,6 +548,16 @@ export const polishSettingsTexts: typeof settingsTexts = {
     change: 'Zmień',
     changeProblem: 'Nie udało się zapisać zmiany. Spróbuj ponownie.',
     testing: 'Sprawdzanie połączenia…',
+    testingSpeed: 'Sprawdzanie połączenia i szybkości…',
+    speed: {
+      looks: (perSecond, photos, time) => `Zdjęcia na sekundę: ${few(perSecond)}. W ${time} obejrzy ich mniej więcej ${number(photos)}.`,
+      search: (perSecond, time) => `Zdjęcia na sekundę: ${few(perSecond)}.${time ? ` Cała galeria zajmie mniej więcej ${time}.` : ''}`,
+      loading: (time) => `Jeśli musi się najpierw uruchomić, trwa to dłużej o mniej więcej ${time}.`,
+      unknown: 'Nie udało się sprawdzić szybkości. Bez tego nikt nie może wybrać tego modelu przy wyszukiwaniu.',
+      test: 'Sprawdź szybkość',
+      testing: 'Sprawdzanie szybkości…',
+      problem: 'Nie udało się sprawdzić szybkości. Spróbuj ponownie.'
+    },
     remove: 'Usuń',
     removeQuestion: (provider) => `Usunąć dostawcę ${provider}?`,
     removeHelp: 'Możesz go później podłączyć ponownie.',
@@ -560,10 +574,12 @@ export const polishSettingsTexts: typeof settingsTexts = {
     choices: {
       describing: ['Model, który opisuje zdjęcia', 'Dowolny model, który widzi obrazy i ma interfejs zgodny z OpenAI: w domu przez Ollamę, llama.cpp, LM Studio lub vLLM albo w internecie.'],
       google: ['Google Cloud', 'Gemini przez Vertex AI, do szukania, opisów i tagów. Google pobiera za to opłaty i dostaje zdjęcia, na które pozwolisz.'],
+      looking: ['Model do ponownego oglądania', 'Dokładniej ogląda najlepsze wyniki szukania i układa je w lepszej kolejności. Małemu modelowi na karcie graficznej zajmuje to kilka sekund, także na innym komputerze, przez llama.cpp lub vLLM.'],
       search: ['Inny model do szukania', 'Dowolny model, który zamienia obrazy na wektory, przez llama.cpp lub serwer zgodny z OpenAI.']
     },
     name: 'Nazwa',
     address: 'Adres',
+    lookingGuide: 'Jak go przygotować',
     addressHelp: 'Razem ze ścieżką, najczęściej /v1.',
     model: 'Nazwa modelu',
     itHas: (models) => `Ma takie modele: ${models}.`,
@@ -576,6 +592,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
     more: 'Więcej ustawień',
     atOnce: 'Zdjęcia naraz',
     atOnceHelp: 'Dla większości domowych komputerów odpowiednie jest jedno. Wynajęta usługa poradzi sobie z większą liczbą, do 16.',
+    lookAtOnceHelp: 'Przy kilku naraz karta graficzna nie musi czekać na następne. Najwyżej 16.',
     wait: 'Najdłuższe oczekiwanie na odpowiedź, w sekundach',
     waitHelp: 'Komputer bez karty graficznej może potrzebować wielu minut na jedno zdjęcie.',
     tokens: 'Najdłuższa odpowiedź, w tokenach',

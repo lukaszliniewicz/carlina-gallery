@@ -75,9 +75,9 @@
 {#if others.length || problem}
   <article class="settings-card settings-form" aria-labelledby="{id}-title">
     <h2 id="{id}-title">{own ? t.approvals.ownTitle(membership.library_name) : t.approvals.title(membership.library_name)}</h2>
-    {#each others as { provider, name, approvals } (provider)}
+    {#each others as { provider, name, looks_again, approvals } (provider)}
       <Approvals
-        title={t.approvals.which(name)} help={own ? t.approvals.ownHelp : t.approvals.help} {approvals} {busy}
+        title={t.approvals.which(name)} help={looks_again ? t.approvals.looksHelp : own ? t.approvals.ownHelp : t.approvals.help} {approvals} {busy}
         onsave={(allowed) => save(provider, allowed)}
       />
     {/each}

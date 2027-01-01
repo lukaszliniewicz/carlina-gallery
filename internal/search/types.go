@@ -38,13 +38,15 @@ const (
 	ProviderOpenAIMultimodal ProviderKind = "openai_multimodal"
 	// ProviderOpenAICompatible only describes photos and is of no use for search.
 	ProviderOpenAICompatible ProviderKind = "openai_compatible"
+	// ProviderSecondLook only looks again at the results of a search.
+	ProviderSecondLook ProviderKind = "second_look"
 	// ProviderOwn is the model that the gallery runs itself, see package searchmodel.
 	ProviderOwn ProviderKind = "own"
 )
 
 func (kind ProviderKind) valid() bool {
 	return kind == ProviderVertex || kind == ProviderLlamaCPP ||
-		kind == ProviderOpenAIMultimodal || kind == ProviderOpenAICompatible || kind == ProviderOwn
+		kind == ProviderOpenAIMultimodal || kind == ProviderOpenAICompatible || kind == ProviderSecondLook || kind == ProviderOwn
 }
 
 type ProviderDefinition struct {

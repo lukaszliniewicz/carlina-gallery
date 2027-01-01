@@ -144,49 +144,59 @@ func (repository *Repository) Missing(ctx context.Context, space Space, limit in
 // when the vector is stored. Until the transaction ends, nobody can change the
 // model, the provider, the permission, the source or the photo.
 func requirePhotoTx(ctx context.Context, transaction pgx.Tx, space Space, photo Photo) error {
-	found := func(what, query string, arguments ...any) (bool, error) {
-		err := transaction.QueryRow(ctx, `SELECT true `+query, arguments...).Scan(new(bool))
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return false, fmt.Errorf("check the %s for search by meaning: %w", what, err)
-		}
-		return true, nil
-	}
-	if inUse, err := found("model", `
+	if inUse, err := found(ctx, transaction, "model", `
 		FROM carlina.installation
 		WHERE singleton AND $1::uuid IN (search_space_id, next_search_space_id) FOR SHARE`, space.ID); err != nil {
 		return err
 	} else if !inUse {
 		return ErrProviderConfigChanged
 	}
+	return requirePermissionTx(ctx, transaction, photo, space.ProviderID, func() (bool, error) {
+		return found(ctx, transaction, "provider", `
+			FROM carlina.embedding_spaces AS space
+			JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = space.provider_id
+			WHERE space.space_id = $1::uuid AND space.state <> 'retired' AND provider.state <> 'disabled'
+			  AND provider.config_digest = $2 AND provider.requires_disclosure = $3
+			FOR SHARE`, space.ID, space.ProviderConfigDigest, space.External)
+	})
+}
+
+// found says whether a query finds a row. What it is about is for the error.
+func found(ctx context.Context, transaction pgx.Tx, what, query string, arguments ...any) (bool, error) {
+	err := transaction.QueryRow(ctx, `SELECT true `+query, arguments...).Scan(new(bool))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check the %s for search by meaning: %w", what, err)
+	}
+	return true, nil
+}
+
+// requirePermissionTx makes sure that a provider may have this photo for search at this
+// moment. The function locks the provider and says whether it is still the same.
+func requirePermissionTx(ctx context.Context, transaction pgx.Tx, photo Photo, providerID string, sameProvider func() (bool, error)) error {
 	// This row also stands for the consents of the library.
-	if on, err := found("library", `
+	if on, err := found(ctx, transaction, "library", `
 		FROM carlina.library_search WHERE library_id = $1::uuid AND enabled FOR SHARE`, photo.permission.LibraryID); err != nil {
 		return err
 	} else if !on {
 		return ErrNotPermitted
 	}
 	if photo.permission.SourceID != "" {
-		if exists, err := found("source", `
+		if exists, err := found(ctx, transaction, "source", `
 			FROM carlina.source_bindings WHERE source_binding_id = $1::uuid FOR SHARE`, photo.permission.SourceID); err != nil {
 			return err
 		} else if !exists {
 			return ErrNotPermitted
 		}
 	}
-	if same, err := found("provider", `
-		FROM carlina.embedding_spaces AS space
-		JOIN carlina.embedding_provider_profiles AS provider ON provider.provider_id = space.provider_id
-		WHERE space.space_id = $1::uuid AND space.state <> 'retired' AND provider.state <> 'disabled'
-		  AND provider.config_digest = $2 AND provider.requires_disclosure = $3
-		FOR SHARE`, space.ID, space.ProviderConfigDigest, space.External); err != nil {
+	if same, err := sameProvider(); err != nil {
 		return err
 	} else if !same {
 		return ErrProviderConfigChanged
 	}
-	if same, err := found("photo", `
+	if same, err := found(ctx, transaction, "photo", `
 		FROM carlina.assets AS asset
 		WHERE asset.asset_id = $1::uuid AND asset.library_id = $2::uuid AND asset.current_revision_id = $3::uuid
 		  AND asset.state = 'active' AND asset.source_attachment_generation = $4
@@ -209,7 +219,7 @@ func requirePhotoTx(ctx context.Context, transaction pgx.Tx, space Space, photo 
 	if err != nil {
 		return err
 	}
-	allowed, err := readPermissions(ctx, transaction, space.ID, photo.permission.LibraryID)
+	allowed, err := permissionsOf(ctx, transaction, providerID, photo.permission.LibraryID)
 	if err != nil {
 		return err
 	}

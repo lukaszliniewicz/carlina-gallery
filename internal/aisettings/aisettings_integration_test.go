@@ -668,3 +668,176 @@ func TestAModelThatDescribesPhotosIsConnected(t *testing.T) {
 		}
 	}
 }
+
+func TestAModelForASecondLookIsConnected(t *testing.T) {
+	g := openGallery(t)
+	var broken, slow atomic.Bool
+	address := testsupport.NewJudgeServer(t, func(asked testsupport.JudgeRequest) (int, float64) {
+		switch likely := asked.Judged(); {
+		case asked.Key != "secret-key":
+			return http.StatusUnauthorized, 0
+		case broken.Load():
+			return http.StatusOK, 0.5
+		case likely >= 0:
+			return http.StatusOK, likely
+		}
+		if slow.Load() {
+			time.Sleep(20 * time.Millisecond)
+		}
+		return http.StatusOK, 0.3
+	})
+	input := NewProvider{Kind: search.ProviderSecondLook, Endpoint: strings.TrimSuffix(address, "/v1"), Credential: "secret-key", Model: &NewModel{ID: "model"}}
+	provider, err := g.server.Connect(g.ctx, g.admin, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if provider.Endpoint != address || provider.CanDescribe || len(provider.Models) != 0 || provider.Judges == nil || *provider.Judges != (JudgingModel{Model: "model", AtOnce: 4}) ||
+		provider.Speed == nil || provider.Speed.PerSecond <= 0 || provider.Speed.AllSeconds != 0 {
+		t.Fatalf("connected = %+v, %+v, %+v", provider, provider.Judges, provider.Speed)
+	}
+	if _, err := g.server.Connect(g.ctx, g.admin, input); !errors.Is(err, ErrAlreadyConnected) {
+		t.Fatalf("connected twice: %v", err)
+	}
+	judges, err := g.worker.Judges(g.ctx)
+	if err != nil || len(judges) != 1 || judges[0].Key != provider.Key || judges[0].Speed == nil {
+		t.Fatalf("judges = %+v, %v", judges, err)
+	}
+	if likely, err := g.worker.Judge(g.ctx, judges[0], "words", []byte("a picture"), nil); err != nil || likely != 0.3 {
+		t.Fatalf("likely = %v, %v", likely, err)
+	}
+	if models, err := g.server.SearchModels(g.ctx); err != nil || models.SpaceID != "" {
+		t.Fatalf("it is a model for the first look: %+v, %v", models, err)
+	}
+	if describers, err := g.server.Describers(g.ctx); err != nil || len(describers) != 0 {
+		t.Fatalf("it describes photos: %+v, %v", describers, err)
+	}
+
+	slow.Store(true)
+	measured, err := g.server.Measure(g.ctx, g.admin, provider.Key)
+	if err != nil || measured.Speed.PerSecond > 201 || measured.Speed.PerSecond >= provider.Speed.PerSecond {
+		t.Fatalf("measured = %+v, %v, first %+v", measured.Speed, err, provider.Speed)
+	}
+	// What was measured stays when something else changes, and this address is still allowed
+	// to have photos.
+	two := 2
+	changed, err := g.server.Change(g.ctx, g.admin, provider.Key, ProviderChange{Name: "At home", Endpoint: address, TimeoutSeconds: 30, DescribingOptions: DescribingOptions{AtOnce: &two}})
+	if err != nil || changed.Name != "At home" || changed.Judges.AtOnce != 2 || changed.Speed == nil || changed.Speed.Speed != measured.Speed.Speed {
+		t.Fatalf("changed = %+v, %+v, %v", changed, changed.Speed, err)
+	}
+	if after, err := g.worker.Judges(g.ctx); err != nil || after[0].ConfigDigest != judges[0].ConfigDigest {
+		t.Errorf("its address counts as another one: %+v, %v", after, err)
+	}
+
+	// Another address is another computer.
+	moved := testsupport.NewJudgeServer(t, func(asked testsupport.JudgeRequest) (int, float64) {
+		return http.StatusOK, asked.Judged() * asked.Judged()
+	})
+	if changed, err = g.server.Change(g.ctx, g.admin, provider.Key, ProviderChange{Name: "At home", Endpoint: moved, Credential: "secret-key", TimeoutSeconds: 30}); err != nil ||
+		changed.Speed == nil || changed.Speed.PerSecond <= measured.Speed.PerSecond {
+		t.Fatalf("at another address: %+v, %v", changed.Speed, err)
+	}
+	if _, err = g.server.Change(g.ctx, g.admin, provider.Key, ProviderChange{Name: "At home", Endpoint: address, Credential: "secret-key", TimeoutSeconds: 30}); err != nil {
+		t.Fatal(err)
+	}
+
+	broken.Store(true)
+	if checked, err := g.server.Check(g.ctx, g.admin, provider.Key); err != nil || checked.Judges.Problem == "" {
+		t.Errorf("a check of a broken model: %+v, %v", checked.Judges, err)
+	}
+	broken.Store(false)
+	if checked, err := g.server.Check(g.ctx, g.admin, provider.Key); err != nil || checked.Judges.Problem != "" {
+		t.Errorf("a check: %+v, %v", checked.Judges, err)
+	}
+	if err := g.server.Remove(g.ctx, g.admin, provider.Key); err != nil || len(g.providers(t)) != 0 {
+		t.Fatalf("remove: %v", err)
+	}
+	if judges, err := g.worker.Judges(g.ctx); err != nil || len(judges) != 0 {
+		t.Errorf("judges after removing it = %+v, %v", judges, err)
+	}
+
+	for name, change := range map[string]func(*NewProvider){
+		"extra fields":       func(input *NewProvider) { input.Extra = json.RawMessage(`{"seed": 1}`) },
+		"no model":           func(input *NewProvider) { input.Model = nil },
+		"too many at once":   func(input *NewProvider) { many := 100; input.AtOnce = &many },
+		"an unknown address": func(input *NewProvider) { input.Endpoint = "ftp://somewhere" },
+	} {
+		other := input
+		change(&other)
+		if _, err := g.server.Connect(g.ctx, g.admin, other); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+// A model that works is connected, also if its server does not take all pictures of the speed
+// test. Without any speed, nobody can choose it in a search.
+func TestAModelIsConnectedWithoutItsSpeed(t *testing.T) {
+	g := openGallery(t)
+	var asked, from atomic.Int32
+	address := testsupport.NewJudgeServer(t, func(request testsupport.JudgeRequest) (int, float64) {
+		if likely := request.Judged(); likely >= 0 {
+			return http.StatusOK, likely
+		}
+		if asked.Add(1) > from.Load() {
+			return http.StatusTooManyRequests, 0
+		}
+		return http.StatusOK, 0.3
+	})
+	provider, err := g.server.Connect(g.ctx, g.admin, NewProvider{Kind: search.ProviderSecondLook, Endpoint: address, Model: &NewModel{ID: "model"}})
+	if err != nil || provider.Speed != nil {
+		t.Fatalf("connected = %+v, %v", provider.Speed, err)
+	}
+	change := ProviderChange{Name: "Other name", Endpoint: address, TimeoutSeconds: 60}
+	if changed, err := g.server.Change(g.ctx, g.admin, provider.Key, change); err != nil || changed.Name != "Other name" || changed.Speed != nil {
+		t.Errorf("changed = %+v, %v", changed, err)
+	}
+	if _, err := g.server.Measure(g.ctx, g.admin, provider.Key); problemOf(err) == "" {
+		t.Errorf("a speed test without an answer: %v", err)
+	}
+	from.Store(asked.Load() + 10)
+	if measured, err := g.server.Measure(g.ctx, g.admin, provider.Key); err != nil || measured.Speed == nil || measured.Speed.PerSecond <= 0 {
+		t.Errorf("with ten answers: %+v, %v", measured.Speed, err)
+	}
+}
+
+// Only a check says whether a model is still the same.
+func TestASpeedTestDoesNotBringBackAnotherModel(t *testing.T) {
+	g := openGallery(t)
+	server := testsupport.NewEmbeddingServer(t, testsupport.EmbeddingModel{Name: "model"})
+	provider := g.connect(t, server, "model", "")
+	server.Load(testsupport.EmbeddingModel{Name: "model", Weights: "new"})
+	checked, err := g.server.Check(g.ctx, g.admin, provider.Key)
+	if err != nil || checked.Models[0].Problem == "" {
+		t.Fatalf("checked = %+v, %v", checked.Models, err)
+	}
+	measured, err := g.server.Measure(g.ctx, g.admin, provider.Key)
+	if err != nil || measured.Models[0] != checked.Models[0] {
+		t.Errorf("after the speed test: %+v, %v, before %+v", measured.Models, err, checked.Models)
+	}
+	if working, err := g.server.search.WorkingModels(g.ctx); err != nil || len(working) != 0 {
+		t.Errorf("working models = %+v, %v", working, err)
+	}
+}
+
+func TestTheSpeedOfAModelForSearch(t *testing.T) {
+	g := openGallery(t)
+	server := testsupport.NewEmbeddingServer(t, testsupport.EmbeddingModel{Name: "model"})
+	provider := g.connect(t, server, "model", "")
+	if provider.Speed == nil || provider.Speed.PerSecond <= 0 {
+		t.Fatalf("speed = %+v", provider.Speed)
+	}
+	space := g.space(t, provider)
+	if measured, err := g.server.Measure(g.ctx, g.admin, provider.Key); err != nil || measured.Speed == nil {
+		t.Fatalf("measured = %+v, %v", measured.Speed, err)
+	}
+	if after := g.space(t, provider); after.ID != space.ID || after.ProviderConfigDigest != space.ProviderConfigDigest {
+		t.Errorf("a speed test has made another model of it: %+v, before %+v", after, space)
+	}
+	if _, err := g.server.Measure(g.ctx, g.admin, "unknown"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an unknown provider: %v", err)
+	}
+	g.admin.SessionID = "00000000-0000-4000-8000-000000000001"
+	if _, err := g.server.Measure(g.ctx, g.admin, provider.Key); err == nil {
+		t.Error("somebody who is not signed in has changed it")
+	}
+}

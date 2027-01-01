@@ -17,6 +17,7 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/modelfiles"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/settings"
 )
@@ -25,6 +26,7 @@ type stubAISettings struct {
 	provider  aisettings.Provider
 	models    search.SearchModels
 	own       aisettings.OwnModel
+	judges    []providers.Judge
 	err       error
 	startErr  error
 	calls     []string
@@ -56,6 +58,15 @@ func (stub *stubAISettings) Remove(_ context.Context, actor settings.Actor, key 
 func (stub *stubAISettings) Check(_ context.Context, actor settings.Actor, key string) (aisettings.Provider, error) {
 	stub.calls, stub.actor = append(stub.calls, "check "+key), actor
 	return stub.provider, stub.err
+}
+
+func (stub *stubAISettings) Measure(_ context.Context, actor settings.Actor, key string) (aisettings.Provider, error) {
+	stub.calls, stub.actor = append(stub.calls, "measure "+key), actor
+	return stub.provider, stub.err
+}
+
+func (stub *stubAISettings) Judges(context.Context) ([]providers.Judge, error) {
+	return stub.judges, stub.err
 }
 
 func (stub *stubAISettings) SearchModels(context.Context) (search.SearchModels, error) {
@@ -140,6 +151,7 @@ func TestAIProvidersBelongToAdministrators(t *testing.T) {
 		{http.MethodPut, aiProviderPath, `{"name":"Model","endpoint":"","timeout_seconds":60}`},
 		{http.MethodDelete, aiProviderPath, ""},
 		{http.MethodPost, aiProviderPath + "/check", ""},
+		{http.MethodPost, aiProviderPath + "/speed", ""},
 		{http.MethodGet, aiSettingsPath + "/search", ""},
 		{http.MethodPut, aiSettingsPath + "/search", `{"space_id":"space"}`},
 	} {
@@ -190,6 +202,7 @@ func TestAnAdministratorManagesAIProviders(t *testing.T) {
 		{http.MethodPost, aiSettingsPath + "/providers", aiConnectBody, "connect", http.StatusCreated, aiProviderShape},
 		{http.MethodPut, aiProviderPath, `{"name":"Other","endpoint":"https://other.example.com","timeout_seconds":90}`, "change model-1", http.StatusOK, aiProviderShape},
 		{http.MethodPost, aiProviderPath + "/check", "", "check model-1", http.StatusOK, aiProviderShape},
+		{http.MethodPost, aiProviderPath + "/speed", "", "measure model-1", http.StatusOK, aiProviderShape},
 		{http.MethodDelete, aiProviderPath, "", "remove model-1", http.StatusNoContent, ""},
 		{http.MethodGet, aiSettingsPath + "/search", "", "models", http.StatusOK, searchModels},
 		{http.MethodPut, aiSettingsPath + "/search", `{"space_id":"next"}`, "choose next", http.StatusOK, searchModels},

@@ -51,27 +51,35 @@ async function next(reader: ReadableStreamDefaultReader<string>) {
 /** The server gave up in the middle of its work. */
 export class Stopped extends APIError {}
 
-/** For work that may take minutes. The server says how far it is, line by line, and the last line is its answer. */
-export async function follow<T>(path: string, body: unknown, onprogress: (done: number, all: number) => void): Promise<T> {
+/** What the server says line by line while it works. */
+export async function* lines<T>(path: string, body: unknown, signal?: AbortSignal): AsyncGenerator<T, void, undefined> {
   const response = await request(fetch, path, {
     method: 'POST',
     headers: { Accept: 'application/x-ndjson', 'Content-Type': 'application/json', 'X-CSRF-Token': session.current?.csrf_token ?? '' },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
+    signal
   });
   const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
   let rest = '';
-  let answer: T | undefined;
   for (let ended = false; !ended;) {
     const { value = '\n', done } = await next(reader);
     const lines = (rest + value).split('\n');
     rest = lines.pop() ?? '';
     for (const line of lines.filter(Boolean)) {
-      const said = JSON.parse(line) as T | { done: number; of: number } | { error: { code: string; message: string } };
+      const said = JSON.parse(line) as T | { error: { code: string; message: string } };
       if (said && typeof said === 'object' && 'error' in said) throw new Stopped(said.error.message, response.status, said.error.code);
-      if (said && typeof said === 'object' && 'of' in said) onprogress(said.done, said.of);
-      else answer = said as T;
+      yield said as T;
     }
     ended = done;
+  }
+}
+
+/** For work that may take minutes. The server says how far it is, and the last line is its answer. */
+export async function follow<T>(path: string, body: unknown, onprogress: (done: number, all: number) => void): Promise<T> {
+  let answer: T | undefined;
+  for await (const said of lines<T | { done: number; of: number }>(path, body)) {
+    if (said && typeof said === 'object' && 'of' in said) onprogress(said.done, said.of);
+    else answer = said as T;
   }
   if (answer === undefined) throw new BrokenOff();
   return answer;

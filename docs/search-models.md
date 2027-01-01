@@ -31,7 +31,9 @@ button then. It uses what is there.
 ## Another model
 
 An administrator connects one under **AI providers**. Carlina Gallery tests it with a
-fixed text and two generated pictures, and saves it if it works. It can be used at once,
+fixed text and two generated pictures, and saves it if it works. Up to 61 more of these
+pictures show how fast it is, except at Google, where each would cost something. The page then
+says how long it will need for all your photos. It can be used at once,
 without a restart. Connecting a model sends no photos. That begins when the owner or a
 manager of a library switches **Search by meaning** on for it. The model gets the medium
 preview, never the original, its name or where it was taken.
@@ -45,6 +47,9 @@ changes, or when somebody changes the folder. The library then shows that it has
 given again. The text of a search also goes to this model while an owner or manager of
 the library lets it have any of the photos, and so does the text in a smart album of that
 library.
+
+[A second model](second-look.md) can look at the best results again and put them in a better
+order.
 
 The gallery remembers what a model has made of the last texts, at most 1,000 of them and
 only until it is restarted, so the model is seldom asked for the same one again. If it does not answer, the page says so instead of showing no photos.

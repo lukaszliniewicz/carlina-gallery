@@ -71,12 +71,13 @@ type adapter interface {
 	embedText(context.Context, ProviderConfig, SpaceConfig, string) ([]float32, error)
 }
 
-// providerRuntime has an adapter for the spaces of a provider, or a chat if it describes
-// photos behind the interface of OpenAI.
+// providerRuntime has an adapter for the spaces of a provider, a chat if it describes
+// photos behind the interface of OpenAI, or a judge for a second look.
 type providerRuntime struct {
 	config  ProviderConfig
 	adapter adapter
 	chat    *chatAdapter
+	judge   *judgeAdapter
 }
 
 // Registry holds the connected providers, ready for use.
@@ -111,6 +112,7 @@ func (registry *Registry) Add(config ProviderConfig, credential []byte) error {
 func newProviderRuntime(config ProviderConfig, credential []byte, own OwnModel) (providerRuntime, error) {
 	var implementation adapter
 	var chat *chatAdapter
+	var judge *judgeAdapter
 	var identity string
 	var err error
 	switch config.Kind {
@@ -125,6 +127,9 @@ func newProviderRuntime(config ProviderConfig, credential []byte, own OwnModel) 
 	case search.ProviderOpenAICompatible:
 		chat = &chatAdapter{client: newProviderHTTPClient(config)}
 		chat.bearer, identity, err = bearerCredential(config.Kind, credential)
+	case search.ProviderSecondLook:
+		judge = &judgeAdapter{client: newProviderHTTPClient(config)}
+		judge.bearer, identity, err = bearerCredential(config.Kind, credential)
 	default:
 		err = fmt.Errorf("unsupported embedding provider kind %q", config.Kind)
 	}
@@ -132,7 +137,7 @@ func newProviderRuntime(config ProviderConfig, credential []byte, own OwnModel) 
 		return providerRuntime{}, fmt.Errorf("prepare embedding provider %q: %w", config.Key, err)
 	}
 	config.configDigest = privateCredentialIdentity("provider-config", []byte(config.destinationDigest()), []byte(identity))
-	return providerRuntime{config: config, adapter: implementation, chat: chat}, nil
+	return providerRuntime{config: config, adapter: implementation, chat: chat, judge: judge}, nil
 }
 
 // Definitions returns what the search tables store about one provider.

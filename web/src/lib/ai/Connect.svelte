@@ -6,8 +6,9 @@
 
   let { onconnected, oncancel }: { onconnected: (provider: Provider) => void; oncancel: () => void } = $props();
 
-  const choices = ['describing', 'google', 'search'] as const;
-  const examples = { describing: 'http://192.168.1.20:11434/v1', search: 'https://models.example.com' };
+  const choices = ['describing', 'google', 'looking', 'search'] as const;
+  const examples = { describing: 'http://192.168.1.20:11434/v1', looking: 'http://192.168.1.20:8331', search: 'https://models.example.com' };
+  const guide = 'https://github.com/lukaszliniewicz/carlina-gallery/blob/main/docs/second-look.md';
   const list = new Intl.ListFormat(locale, { type: 'conjunction' });
   const usualWait = 600;
   const usualTokens = 8192;
@@ -25,7 +26,7 @@
   let busy = $state(false);
   let problem = $state('');
 
-  const kind = $derived<Kind>(({ describing: 'openai_compatible', google: 'vertex', search: searchKind } as const)[choice]);
+  const kind = $derived<Kind>(({ describing: 'openai_compatible', google: 'vertex', looking: 'second_look', search: searchKind } as const)[choice]);
 
   function another() {
     endpoint = model = credential = problem = '';
@@ -72,6 +73,7 @@
       </label>
     {/each}
 
+    {#if choice === 'looking'}<p><a class="text-action" href={guide} target="_blank" rel="noreferrer">{t.ai.lookingGuide}</a></p>{/if}
     {#if choice === 'google'}
       <div class="field">
         <label for="google-key">{t.ai.keyFile}</label>
@@ -110,7 +112,7 @@
 
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}
     <div class="actions">
-      <button class="primary-action" type="submit">{busy ? t.ai.testing : t.ai.connect}</button>
+      <button class="primary-action" type="submit">{busy ? (choice === 'looking' || choice === 'search' ? t.ai.testingSpeed : t.ai.testing) : t.ai.connect}</button>
       <button class="secondary-action" type="button" onclick={oncancel}>{t.common.cancel}</button>
     </div>
   </fieldset>

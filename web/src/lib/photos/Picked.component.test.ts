@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
 import { session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos, summary } from '../../test/photos';
@@ -9,6 +9,9 @@ import type { Question } from './api';
 import { Chosen } from './chosen.svelte';
 import { PhotoList } from './list.svelte';
 import Picked from './Picked.svelte';
+
+const goto = vi.hoisted(() => vi.fn());
+vi.mock('$app/navigation', async (original) => ({ ...(await original()), goto }));
 
 const changes = 'POST /api/v1/photos/changes';
 const photos = monthOfPhotos('2024-07', 4);
@@ -27,6 +30,8 @@ beforeEach(() => {
   server = fakeServer({
     'GET /api/v1/photos/months': { months: [summary('2024-07', photos)], undated: { photos: 0, width: 0 } },
     'GET /api/v1/photos': () => ({ photos: photos.map((photo) => ({ ...photo, favourite })), next: null }),
+    // The gallery finds photos that are like the first one.
+    ...Object.fromEntries(photos.map(({ id }, index) => [`GET /api/v1/photos/${encodeURIComponent(id)}`, { may: { like: index === 0 } }])),
     [changes]: ({ body }: RecordedRequest) => {
       ({ favourite = favourite } = (body as { change: { favourite?: boolean } }).change);
       return { changed: 1, unchanged: 0, refused: [], refused_total: 0, pending: false };
@@ -87,6 +92,23 @@ describe('chosen photos', () => {
     await user.click(made);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(server.calls('POST /api/v1/albums')).toHaveLength(1);
+  });
+
+  it('lead to photos that are like one of them', async () => {
+    const { chosen, user } = await show();
+    const similar = () => screen.queryByRole('button', { name: 'Similar photos', hidden: true });
+    chosen.mark([photos[1]], true);
+    await waitFor(() => expect(server.calls(`GET /api/v1/photos/${encodeURIComponent(photos[1].id)}`)).toHaveLength(1));
+    expect(similar()).toBeNull();
+    chosen.mark([photos[1]], false);
+    chosen.mark([photos[0]], true);
+    await waitFor(() => expect(similar()).toBeTruthy());
+    chosen.mark([photos[1]], true);
+    await waitFor(() => expect(similar()).toBeNull());
+    chosen.mark([photos[1]], false);
+    await waitFor(() => expect(similar()).toBeTruthy());
+    await user.click(similar()!);
+    expect(goto).toHaveBeenLastCalledWith(`/?${new URLSearchParams({ like: photos[0].id })}`);
   });
 
   it('get a tag whose name differs from another one only by an accent', async () => {

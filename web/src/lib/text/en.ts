@@ -77,6 +77,26 @@ export const en = {
         : `${count(photos)} are not ready for this kind of search yet, so some may be missing here.`
   },
 
+  /** A model looks again at the photos that fit some words best. The times are such as "6 seconds". */
+  look: {
+    offer: (model: string) => `${model} can look at the best ones more closely and put them in a better order.`,
+    at: (photos: number, all: boolean, time: string) => `${all ? 'All' : 'Best'} ${photos.toLocaleString('en-GB')}, ${time}`,
+    with: 'with',
+    begun: (model: string) => `${model} is looking at the photos.`,
+    starting: (model: string, time: string) => `${model} is starting, which can take ${time}.`,
+    looking: (model: string, done: number, all: number) => `${model} has looked at ${done.toLocaleString('en-GB')} of ${count(all)}.`,
+    progress: 'Photos that it has looked at',
+    stop: 'Stop',
+    arranged: (model: string, photos: number) => (photos === 1 ? `${model} has looked at one photo.` : `${model} has looked at ${count(photos)} and put them in this order.`),
+    leftOut: (photos: number) => (photos === 1 ? 'One photo kept its place, because the model may not have it or cannot read it.' : `${count(photos)} kept their places, because the model may not have them or cannot read them.`),
+    found: (model: string) => `${model} has found another order for these photos.`,
+    first: 'The photos are in the first order.',
+    showFirst: 'Show the first order',
+    showNew: 'Show the new order',
+    silent: (model: string) => `${model} does not answer at the moment. The photos stay in the order they have.`,
+    problem: 'That did not work. The photos stay in the order they have. Try again in a moment.'
+  },
+
   /** What makes a new gallery better, offered above the photos one after the other */
   steps: {
     notNow: 'Not now',
