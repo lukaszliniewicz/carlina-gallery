@@ -691,7 +691,7 @@ func TestAModelForASecondLookIsConnected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if provider.Endpoint != address || provider.CanDescribe || len(provider.Models) != 0 || provider.Judges == nil || *provider.Judges != (JudgingModel{Model: "model", AtOnce: 4}) ||
+	if provider.Endpoint != address || provider.CanDescribe || len(provider.Models) != 0 || provider.Judges == nil || *provider.Judges != (JudgingModel{Model: "model", AtOnce: 2}) ||
 		provider.Speed == nil || provider.Speed.PerSecond <= 0 || provider.Speed.AllSeconds != 0 {
 		t.Fatalf("connected = %+v, %+v, %+v", provider, provider.Judges, provider.Speed)
 	}
