@@ -22,20 +22,22 @@
   /** For those who do not see the photos change their places. */
   let said = $state('');
   let under = $state.raw<AbortController>();
-  let result = $state.raw<{ model: string; numbers: ReadonlyMap<string, number>; leftOut: number }>();
-  let order = $state<'first' | 'new'>('first');
+  type Result = { key: string; model: string; numbers: ReadonlyMap<string, number>; leftOut: number };
+  let result = $state.raw<Result>();
+  /** The one whose order the photos have now. Without one it is the first order. */
+  let shown = $state.raw<Result>();
   let stop = $state<HTMLButtonElement>();
-  let other = $state<HTMLButtonElement>();
+  let row = $state<HTMLElement>();
 
   const id = $props.id();
   const model = $derived(models.find(({ key }) => key === chosen) ?? models[0]);
   /** With fewer photos than a level has, it takes less time, and the next one would be the same. */
   const levels = $derived.by(() => {
-    const known = (result?.model === model?.name && result?.numbers.size) || 0;
+    const known = result && result.key === model?.key ? result.numbers.size + result.leftOut : 0;
     return (model?.levels ?? [])
       .filter((_, index, every) => index === 0 || every[index - 1].photos < list.total)
       .map(({ photos, seconds }) => (photos < list.total ? { photos, seconds } : { photos: list.total, seconds: Math.ceil((seconds * list.total) / photos) }))
-      .filter(({ photos }) => photos > known + (result?.leftOut ?? 0));
+      .filter(({ photos }) => photos > known);
   });
 
   onMount(() => {
@@ -61,10 +63,9 @@
       if (mine.signal.aborted) return;
       if (trouble) problem = said = trouble === 'second_look_no_answer' ? t.look.silent(name) : t.look.problem;
       else {
-        result = { model: name, numbers, leftOut };
-        order = 'first';
+        result = { key, model: name, numbers, leftOut };
         if (engaged()) said = t.look.found(name);
-        else void show('new');
+        else void show(result);
       }
     } catch {
       if (!mine.signal.aborted) problem = said = t.look.problem;
@@ -78,7 +79,7 @@
     const here = document.activeElement === stop;
     under = undefined;
     await tick();
-    if (here) other?.focus({ preventScroll: true });
+    if (here) row?.querySelector('button')?.focus({ preventScroll: true });
   }
 
   function cancel() {
@@ -87,10 +88,11 @@
     void finish();
   }
 
-  async function show(next: 'first' | 'new', top = false) {
-    order = next;
-    list.arrange(next === 'new' ? result?.numbers : undefined);
-    said = next === 'new' && result ? t.look.arranged(result.model, result.numbers.size) : t.look.first;
+  /** Puts the photos in the order of a look, or in the first one. */
+  async function show(next?: Result, top = false) {
+    shown = next;
+    list.arrange(next?.numbers);
+    said = next ? t.look.arranged(next.model, next.numbers.size) : t.look.first;
     if (!top) return;
     // The page first follows the photo that was on the screen to its new place.
     await tick();
@@ -109,13 +111,12 @@
     {:else}
       <p id="{id}-title">
         {#if !result}{t.look.offer(model.name)}
-        {:else if order === 'new'}{[t.look.arranged(result.model, result.numbers.size), ...(result.leftOut ? [t.look.leftOut(result.leftOut)] : [])].join(' ')}
+        {:else if shown === result}{[t.look.arranged(result.model, result.numbers.size), ...(result.leftOut ? [t.look.leftOut(result.leftOut)] : [])].join(' ')}
         {:else}{t.look.found(result.model)}{/if}
       </p>
-      <div class="row">
-        {#if result}
-          <button bind:this={other} class="secondary-action" type="button" onclick={() => void show(order === 'new' ? 'first' : 'new', true)}>{order === 'new' ? t.look.showFirst : t.look.showNew}</button>
-        {/if}
+      <div class="row" bind:this={row}>
+        {#if shown !== result}<button class="secondary-action" type="button" onclick={() => void show(result, true)}>{t.look.showNew}</button>{/if}
+        {#if shown}<button class="secondary-action" type="button" onclick={() => void show(undefined, true)}>{t.look.showFirst}</button>{/if}
         {#each levels as level (level.photos)}
           <button class="secondary-action" type="button" onclick={() => look(level)}>{t.look.at(level.photos, level.photos === list.total, shortly(level.seconds))}</button>
         {/each}

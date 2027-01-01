@@ -73,7 +73,9 @@ and then generated ones for some seconds to see how fast it is. **Test the speed
 card of the model does that again, for example after a change of the graphics card.
 
 The speed decides how many photos the page offers. What a slow model cannot do in about 40
-seconds is not offered, except for the first 20 photos.
+seconds is not offered, except for the first 20 photos. If the test gets no answers, for example
+because a service takes only a few requests a minute, the model is connected, but searches offer
+it only after a test that works.
 
 ## What the model gets
 
@@ -82,7 +84,8 @@ manager for uploaded photos, the owner for folders on the server, and each perso
 own Nextcloud. Search by meaning has to be on in the library. When somebody then looks more
 closely, the model gets a copy of each of these photos with at most 384 pixels on the longer
 side, and the words of the search. It gets no names, dates or places. The gallery checks the
-permission again before each photo.
+permission again before each photo. Photos that it may not have keep their places among the
+others, and the page says how many they are.
 
 What the model has answered stays in the memory of the gallery until it is restarted, so the
 same search is faster the next time. Nothing of it is stored.

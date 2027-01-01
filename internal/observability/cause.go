@@ -10,15 +10,22 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var quoted = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 // Cause says for a log what went wrong. It leaves out the names of files, the addresses
-// of requests, and what a server has answered, which name people and their folders.
+// of requests and of the database, and what a server has answered, which name people and
+// their folders.
 func Cause(err error) string {
 	if err == nil {
 		return ""
+	}
+	var connection *pgconn.ConnectError
+	if errors.As(err, &connection) {
+		return "the database cannot be reached"
 	}
 	parts, answers := privateParts(err)
 	text := without(err.Error(), parts)

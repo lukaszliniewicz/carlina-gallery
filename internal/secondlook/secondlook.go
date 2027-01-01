@@ -8,8 +8,10 @@ package secondlook
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/access"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/catalog"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/photolist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
@@ -155,7 +158,7 @@ func (service *Service) Models(ctx context.Context, userID string) ([]Model, err
 		if err != nil {
 			return nil, err
 		}
-		if len(libraries) == 0 || judge.Speed == nil {
+		if len(libraries) == 0 || judge.Speed == nil || judge.Speed.PerSecond <= 0 {
 			continue
 		}
 		models = append(models, Model{
@@ -237,9 +240,16 @@ func (service *Service) Look(ctx context.Context, actor search.Actor, request Re
 	if err != nil {
 		return Ended{}, err
 	}
-	photos = photos[:min(len(photos), request.Photos)]
+	// The ones before the last of them that the model may not have are left out, and without
+	// enough others all of them.
+	leftOut := len(ids) - len(photos)
+	if len(photos) >= request.Photos {
+		photos = photos[:request.Photos]
+		leftOut = slices.Index(ids, photos[len(photos)-1].AssetID) + 1 - len(photos)
+	}
 	listener.Began(Began{Model: judge.DisplayName, Photos: len(photos)})
 	look := look{service: service, judge: judge, looking: looking, words: best.Words, pictures: pictures, answer: listener.Answer}
+	look.ended.LeftOut = leftOut
 	return look.at(ctx, photos), nil
 }
 
@@ -357,7 +367,7 @@ func (look *look) ask(ctx context.Context, places *places, photo search.Photo) (
 	}
 	picture, err := look.picture(ctx, photo)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %w", errNoPicture, err)
 	}
 	if err := places.Acquire(ctx, 1); err != nil {
 		return 0, err
@@ -381,9 +391,18 @@ func (look *look) note(photo search.Photo, likely float64, err error) error {
 		look.failures = 0
 		look.answer(Answer{Photo: photo.AssetID, Version: photo.RevisionID, Likely: likely})
 		return nil
-	case errors.Is(err, search.ErrNotPermitted), errors.Is(err, errNoPicture), errors.Is(err, catalog.ErrNotFound), errors.Is(err, storage.ErrObjectNotFound):
+	case errors.Is(err, search.ErrNotPermitted), errors.Is(err, errUnprepared), errors.Is(err, catalog.ErrNotFound), errors.Is(err, storage.ErrObjectNotFound):
 		look.ended.LeftOut++
 		return nil
+	case errors.Is(err, errNoPicture):
+		look.ended.LeftOut++
+		look.failures++
+		look.service.logger.Warn("read a small preview for a second look", "error", observability.Cause(err))
+		if look.failures < failuresInARow {
+			return nil
+		}
+		look.ended.Problem = "second_look_failed" // The disk is broken rather than one picture.
+		return errEnough
 	case errors.Is(err, access.ErrSignedOut):
 		look.ended.Problem = "authentication_required"
 		return errEnough
@@ -401,7 +420,7 @@ func (look *look) note(photo search.Photo, likely float64, err error) error {
 		look.ended.Problem = "second_look_no_answer"
 		return errEnough
 	default:
-		look.service.logger.Error("look again at a photo", "error", err)
+		look.service.logger.Error("look again at a photo", "error", observability.Cause(err))
 		look.ended.Problem = "second_look_failed"
 		return errEnough
 	}

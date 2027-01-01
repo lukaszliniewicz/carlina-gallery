@@ -31,7 +31,9 @@ button then. It uses what is there.
 ## Another model
 
 An administrator connects one under **AI providers**. Carlina Gallery tests it with a
-fixed text and two generated pictures, and saves it if it works. It can be used at once,
+fixed text and two generated pictures, and saves it if it works. Up to 61 more of these
+pictures show how fast it is, except at Google, where each would cost something. The page then
+says how long it will need for all your photos. It can be used at once,
 without a restart. Connecting a model sends no photos. That begins when the owner or a
 manager of a library switches **Search by meaning** on for it. The model gets the medium
 preview, never the original, its name or where it was taken.

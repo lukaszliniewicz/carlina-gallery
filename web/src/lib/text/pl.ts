@@ -81,7 +81,7 @@ export const pl: Text = {
     progress: 'Obejrzane zdjęcia',
     stop: 'Zatrzymaj',
     arranged: (model, photos) => `Tak ułożył je ${model}. Obejrzane zdjęcia: ${number(photos)}.`,
-    leftOut: (photos) => `Pominięte: ${number(photos)}.`,
+    leftOut: (photos) => `Zdjęcia, których model nie może dostać lub odczytać, zostały na swoich miejscach: ${number(photos)}.`,
     found: (model) => `${model} proponuje inną kolejność tych zdjęć.`,
     first: 'Zdjęcia są w pierwotnej kolejności.',
     showFirst: 'Pokaż pierwotną kolejność',

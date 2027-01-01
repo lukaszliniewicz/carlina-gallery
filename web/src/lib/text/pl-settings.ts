@@ -553,6 +553,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
       looks: (perSecond, photos, time) => `Zdjęcia na sekundę: ${few(perSecond)}. W ${time} obejrzy ich mniej więcej ${number(photos)}.`,
       search: (perSecond, time) => `Zdjęcia na sekundę: ${few(perSecond)}.${time ? ` Cała galeria zajmie mniej więcej ${time}.` : ''}`,
       loading: (time) => `Jeśli musi się najpierw uruchomić, trwa to dłużej o mniej więcej ${time}.`,
+      unknown: 'Nie udało się sprawdzić szybkości. Bez tego nikt nie może wybrać tego modelu przy wyszukiwaniu.',
       test: 'Sprawdź szybkość',
       testing: 'Sprawdzanie szybkości…',
       problem: 'Nie udało się sprawdzić szybkości. Spróbuj ponownie.'

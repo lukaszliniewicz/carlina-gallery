@@ -769,6 +769,56 @@ func TestAModelForASecondLookIsConnected(t *testing.T) {
 	}
 }
 
+// A model that works is connected, also if its server does not take all pictures of the speed
+// test. Without any speed, nobody can choose it in a search.
+func TestAModelIsConnectedWithoutItsSpeed(t *testing.T) {
+	g := openGallery(t)
+	var asked, from atomic.Int32
+	address := testsupport.NewJudgeServer(t, func(request testsupport.JudgeRequest) (int, float64) {
+		if likely := request.Judged(); likely >= 0 {
+			return http.StatusOK, likely
+		}
+		if asked.Add(1) > from.Load() {
+			return http.StatusTooManyRequests, 0
+		}
+		return http.StatusOK, 0.3
+	})
+	provider, err := g.server.Connect(g.ctx, g.admin, NewProvider{Kind: search.ProviderSecondLook, Endpoint: address, Model: &NewModel{ID: "model"}})
+	if err != nil || provider.Speed != nil {
+		t.Fatalf("connected = %+v, %v", provider.Speed, err)
+	}
+	change := ProviderChange{Name: "Other name", Endpoint: address, TimeoutSeconds: 60}
+	if changed, err := g.server.Change(g.ctx, g.admin, provider.Key, change); err != nil || changed.Name != "Other name" || changed.Speed != nil {
+		t.Errorf("changed = %+v, %v", changed, err)
+	}
+	if _, err := g.server.Measure(g.ctx, g.admin, provider.Key); problemOf(err) == "" {
+		t.Errorf("a speed test without an answer: %v", err)
+	}
+	from.Store(asked.Load() + 10)
+	if measured, err := g.server.Measure(g.ctx, g.admin, provider.Key); err != nil || measured.Speed == nil || measured.Speed.PerSecond <= 0 {
+		t.Errorf("with ten answers: %+v, %v", measured.Speed, err)
+	}
+}
+
+// Only a check says whether a model is still the same.
+func TestASpeedTestDoesNotBringBackAnotherModel(t *testing.T) {
+	g := openGallery(t)
+	server := testsupport.NewEmbeddingServer(t, testsupport.EmbeddingModel{Name: "model"})
+	provider := g.connect(t, server, "model", "")
+	server.Load(testsupport.EmbeddingModel{Name: "model", Weights: "new"})
+	checked, err := g.server.Check(g.ctx, g.admin, provider.Key)
+	if err != nil || checked.Models[0].Problem == "" {
+		t.Fatalf("checked = %+v, %v", checked.Models, err)
+	}
+	measured, err := g.server.Measure(g.ctx, g.admin, provider.Key)
+	if err != nil || measured.Models[0] != checked.Models[0] {
+		t.Errorf("after the speed test: %+v, %v, before %+v", measured.Models, err, checked.Models)
+	}
+	if working, err := g.server.search.WorkingModels(g.ctx); err != nil || len(working) != 0 {
+		t.Errorf("working models = %+v, %v", working, err)
+	}
+}
+
 func TestTheSpeedOfAModelForSearch(t *testing.T) {
 	g := openGallery(t)
 	server := testsupport.NewEmbeddingServer(t, testsupport.EmbeddingModel{Name: "model"})

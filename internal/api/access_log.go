@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/lukaszliniewicz/carlina-gallery/internal/observability"
 )
 
@@ -39,9 +37,8 @@ func accessLog(logger *slog.Logger, next http.Handler) http.Handler {
 }
 
 // errorFilter leaves out errors that only say that a request was given up.
-// Nothing is wrong then, and nobody waits for the answer. It also keeps the
-// address of the database and the name used there out of the log, and what else
-// observability.Cause leaves out, such as the names of files.
+// Nothing is wrong then, and nobody waits for the answer. It also keeps out of the log
+// what observability.Cause leaves out, such as the names of files.
 type errorFilter struct{ slog.Handler }
 
 func (handler errorFilter) Handle(ctx context.Context, record slog.Record) error {
@@ -50,12 +47,7 @@ func (handler errorFilter) Handle(ctx context.Context, record slog.Record) error
 	record.Attrs(func(attribute slog.Attr) bool {
 		if err, ok := attribute.Value.Any().(error); ok {
 			cancelled = cancelled || errors.Is(err, context.Canceled)
-			var connection *pgconn.ConnectError
-			if errors.As(err, &connection) {
-				attribute = slog.String(attribute.Key, "the database cannot be reached")
-			} else {
-				attribute = slog.String(attribute.Key, observability.Cause(err))
-			}
+			attribute = slog.String(attribute.Key, observability.Cause(err))
 		}
 		filtered.AddAttrs(attribute)
 		return true

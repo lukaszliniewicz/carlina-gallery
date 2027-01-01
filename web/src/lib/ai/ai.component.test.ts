@@ -81,6 +81,10 @@ describe('AI providers', () => {
     await user.click(within(card).getByRole('button', { name: 'Test the speed' }));
     expect(await within(card).findByText('It looks at one photo in 3.8 seconds. That makes about 10 in 40 seconds.')).toBeTruthy();
 
+    server.on(`POST ${path}/providers/second/speed`, { ...second, speed: undefined });
+    await user.click(within(card).getByRole('button', { name: 'Test the speed' }));
+    expect(await within(card).findByText(/^How fast it is could not be tested\./)).toBeTruthy();
+
     server.on(`PUT ${path}/providers/second`, { ...second, judges: { ...second.judges, at_once: 8 } });
     await user.click(within(card).getByRole('button', { name: 'Change' }));
     const atOnce = screen.getByRole('spinbutton', { name: 'Photos at once' });

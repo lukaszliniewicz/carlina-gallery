@@ -128,7 +128,7 @@
           : t.ai.speed.search(speed.per_second, speed.all_seconds ? roughly(speed.all_seconds / 60) : undefined)}
         {#if speed.loading_seconds}{t.ai.speed.loading(shortly(speed.loading_seconds))}{/if}
       </li>
-    {/if}
+    {:else if provider.judges}<li>{t.ai.speed.unknown}</li>{/if}
     {#if provider.can_describe && !provider.describes}<li>{t.ai.describesToo}</li>{/if}
   </ul>
   {#if message}<p class="form-message success" role="status">{message}</p>{/if}

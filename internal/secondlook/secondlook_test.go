@@ -8,10 +8,13 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"io/fs"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -29,6 +32,8 @@ type stub struct {
 	best      photolist.Best
 	libraries []string
 	refused   map[string]error // by photo, when it is about to leave
+	forbidden map[string]bool  // photos that the model may not have from the start
+	broken    func(preview string) error
 	reply     func(ctx context.Context, asked int) (float64, error)
 	asked     atomic.Int32
 	atOnce    atomic.Int32
@@ -63,7 +68,7 @@ func (stub *stub) LookLibraries(context.Context, string, string, string) ([]stri
 func (stub *stub) ToLookAt(_ context.Context, _ search.Looking, ids []string) ([]search.Photo, error) {
 	var photos []search.Photo
 	for _, id := range ids {
-		if len(stub.libraries) != 0 {
+		if len(stub.libraries) != 0 && !stub.forbidden[id] {
 			photos = append(photos, search.Photo{AssetID: id, RevisionID: "v" + id})
 		}
 	}
@@ -88,8 +93,13 @@ func (stub *stub) Judge(ctx context.Context, _ providers.Judge, words string, _ 
 	return stub.reply(ctx, int(stub.asked.Add(1)))
 }
 
-func (stub *stub) OpenPreview(context.Context, string, string, bool) (catalog.Delivery, error) {
+func (stub *stub) OpenPreview(_ context.Context, _, preview string, _ bool) (catalog.Delivery, error) {
 	stub.opened.Add(1)
+	if stub.broken != nil {
+		if err := stub.broken(preview); err != nil {
+			return catalog.Delivery{}, err
+		}
+	}
 	return catalog.Delivery{Reader: io.NopCloser(bytes.NewReader(aPicture(300, 200)))}, nil
 }
 
@@ -171,6 +181,48 @@ func TestALookEndsWhenTheModelDoesNotWork(t *testing.T) {
 				t.Errorf("ended %+v, %v, after %d questions and %d answers", ended, err, stub.asked.Load(), len(answers))
 			}
 		})
+	}
+}
+
+// One picture that cannot be read is no reason to give up all others, but a broken disk is.
+func TestAPictureThatCannotBeRead(t *testing.T) {
+	unreadable := fmt.Errorf("open an object: %w", &fs.PathError{Op: "open", Path: "/srv/private/ab/cd", Err: syscall.EIO})
+	for name, test := range map[string]struct {
+		broken func(preview string) error
+		want   Ended
+	}{
+		"one": {func(preview string) error {
+			if preview == "p3" {
+				return unreadable
+			}
+			return nil
+		}, Ended{Looked: 39, LeftOut: 1}},
+		"all": {func(string) error { return unreadable }, Ended{LeftOut: 3, Problem: "second_look_failed"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := newStub(40)
+			stub.broken = test.broken
+			var log bytes.Buffer
+			service := New(stub, stub, stub, stub, slog.New(slog.NewTextHandler(&log, nil)))
+			_, _, ended, err := lookAt(t.Context(), service, 40)
+			if ended.LeftOut = min(ended.LeftOut, 3); err != nil || ended != test.want {
+				t.Errorf("ended %+v, %v, want %+v", ended, err, test.want)
+			}
+			if text := log.String(); !strings.Contains(text, "input/output error") || strings.Contains(text, "private") {
+				t.Errorf("the log says %s", text)
+			}
+		})
+	}
+}
+
+func TestPhotosThatTheModelMayNotHaveAreLeftOut(t *testing.T) {
+	stub := newStub(30)
+	stub.forbidden = map[string]bool{"0": true, "4": true, "25": true}
+	service := stub.service()
+	for photos, want := range map[int]Ended{20: {Looked: 20, LeftOut: 2}, 30: {Looked: 27, LeftOut: 3}} {
+		if _, _, ended, err := lookAt(t.Context(), service, photos); err != nil || ended != want {
+			t.Errorf("at %d photos: %+v, %v, want %+v", photos, ended, err, want)
+		}
 	}
 }
 
@@ -272,7 +324,7 @@ func TestThePictureIsSmall(t *testing.T) {
 			t.Errorf("%d x %d became %d x %d, %v", test.width, test.height, size.Width, size.Height, err)
 		}
 	}
-	if _, err := smaller([]byte("no picture")); !errors.Is(err, errNoPicture) {
+	if _, err := smaller([]byte("no picture")); !errors.Is(err, errUnprepared) {
 		t.Errorf("error = %v", err)
 	}
 }

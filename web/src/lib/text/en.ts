@@ -88,7 +88,7 @@ export const en = {
     progress: 'Photos that it has looked at',
     stop: 'Stop',
     arranged: (model: string, photos: number) => (photos === 1 ? `${model} has looked at one photo.` : `${model} has looked at ${count(photos)} and put them in this order.`),
-    leftOut: (photos: number) => (photos === 1 ? 'One photo was left out.' : `${count(photos)} were left out.`),
+    leftOut: (photos: number) => (photos === 1 ? 'One photo kept its place, because the model may not have it or cannot read it.' : `${count(photos)} kept their places, because the model may not have them or cannot read them.`),
     found: (model: string) => `${model} has found another order for these photos.`,
     first: 'The photos are in the first order.',
     showFirst: 'Show the first order',

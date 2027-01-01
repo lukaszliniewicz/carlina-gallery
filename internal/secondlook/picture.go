@@ -15,8 +15,12 @@ import (
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 )
 
-// errNoPicture means that a photo has no preview yet, or none that can be read.
-var errNoPicture = errors.New("there is no picture of this photo")
+var (
+	// errUnprepared means that a photo has no preview yet, or none that is a picture.
+	errUnprepared = errors.New("this photo is not prepared")
+	// errNoPicture means that the picture of a photo cannot be read, for whatever reason.
+	errNoPicture = errors.New("there is no picture of this photo")
+)
 
 // maximumPicture is far more than a small preview has.
 const maximumPicture = 4 << 20
@@ -26,7 +30,7 @@ const maximumPicture = 4 << 20
 func (look *look) picture(ctx context.Context, photo search.Photo) ([]byte, error) {
 	previewID := look.pictures[photo.RevisionID]
 	if previewID == "" {
-		return nil, errNoPicture
+		return nil, errUnprepared
 	}
 	preview, err := look.service.pictures.OpenPreview(ctx, look.looking.UserID, previewID, false)
 	if err != nil {
@@ -44,7 +48,7 @@ func (look *look) picture(ctx context.Context, photo search.Photo) ([]byte, erro
 func smaller(contents []byte) ([]byte, error) {
 	whole, err := jpeg.Decode(bytes.NewReader(contents))
 	if err != nil {
-		return nil, errNoPicture
+		return nil, errUnprepared
 	}
 	size := whole.Bounds().Size()
 	longer := max(size.X, size.Y)

@@ -9,8 +9,6 @@ import (
 	"image/jpeg"
 	"sync"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 )
 
 // plainPicture is a JPEG with one colour.
@@ -37,7 +35,7 @@ func colourfulPicture(number, width, height int) ([]byte, error) {
 }
 
 // measureSpeed asks about one picture after the other, or some at once, for as long as
-// given.
+// given. Pictures without an answer do not count. Only without any answer there is no speed.
 func measureSpeed(ctx context.Context, atOnce int, during time.Duration, ask func(ctx context.Context, number int) error) (Speed, error) {
 	began := time.Now()
 	if err := ask(ctx, 0); err != nil {
@@ -46,30 +44,34 @@ func measureSpeed(ctx context.Context, atOnce int, during time.Duration, ask fun
 	first := time.Since(began)
 	began = time.Now()
 	var mutex sync.Mutex
-	asked, answered, latest := 0, 0, began
-	group, ctx := errgroup.WithContext(ctx)
+	asked, answered, failures, latest := 0, 0, 0, began
+	var failure error
+	var group sync.WaitGroup
 	for range atOnce {
-		group.Go(func() error {
+		group.Go(func() {
 			for {
 				mutex.Lock()
-				if asked == speedPictures || asked >= atOnce && time.Since(began) >= during {
+				if asked == speedPictures || failures >= speedFailures || asked >= atOnce && time.Since(began) >= during {
 					mutex.Unlock()
-					return nil
+					return
 				}
 				asked++
 				number := asked
 				mutex.Unlock()
-				if err := ask(ctx, number); err != nil {
-					return err
-				}
+				err := ask(ctx, number)
 				mutex.Lock()
-				answered, latest = answered+1, time.Now()
+				if err == nil {
+					answered, failures, latest = answered+1, 0, time.Now()
+				} else {
+					failures, failure = failures+1, err
+				}
 				mutex.Unlock()
 			}
 		})
 	}
-	if err := group.Wait(); err != nil {
-		return Speed{}, err
+	group.Wait()
+	if answered == 0 {
+		return Speed{}, failure
 	}
 	took := max(latest.Sub(began), time.Millisecond)
 	speed := Speed{PerSecond: float64(answered) / took.Seconds(), MeasuredAt: time.Now().UTC().Truncate(time.Second)}

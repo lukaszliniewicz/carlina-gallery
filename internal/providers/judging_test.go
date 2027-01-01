@@ -195,12 +195,28 @@ func TestTheSpeedIsThatOfSeveralPictures(t *testing.T) {
 		t.Fatalf("speed = %+v, %v, after %d pictures", speed, err, asked.Load())
 	}
 
+	// A server that refuses a picture now and then still has a speed, and so has one that
+	// takes no more after some.
 	broken := errors.New("broken")
-	if _, err := measureSpeed(t.Context(), 2, time.Second, func(_ context.Context, number int) error {
-		if number == 3 {
+	for name, works := range map[string]func(number int) bool{
+		"now and then": func(number int) bool { return number%3 != 2 },
+		"at first":     func(number int) bool { return number < 10 },
+	} {
+		if speed, err := measureSpeed(t.Context(), 2, 100*time.Millisecond, func(_ context.Context, number int) error {
+			time.Sleep(5 * time.Millisecond)
+			if works(number) {
+				return nil
+			}
 			return broken
+		}); err != nil || speed.PerSecond < 20 || speed.PerSecond > 401 {
+			t.Errorf("%s: speed = %+v, %v", name, speed, err)
 		}
-		return nil
+	}
+	if _, err := measureSpeed(t.Context(), 2, time.Second, func(_ context.Context, number int) error {
+		if number == 0 {
+			return nil
+		}
+		return broken
 	}); !errors.Is(err, broken) {
 		t.Errorf("error = %v", err)
 	}

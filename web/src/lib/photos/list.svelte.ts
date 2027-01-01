@@ -121,7 +121,7 @@ export class PhotoList {
     this.problem = '';
   }
 
-  /** Puts the photos that fit best in the order of a second look, or back in the first one. Those without a number come last. */
+  /** Puts the photos that fit best in the order of a second look, or back in the first one. Those without a number keep their places. */
   arrange(likely?: ReadonlyMap<string, number>) {
     this.likely = likely;
     const photos = this.loaded.get(whole);
@@ -130,8 +130,11 @@ export class PhotoList {
 
   private inOrder(photos: Photo[]) {
     const place = ({ id }: Photo) => this.places.get(id) ?? Infinity;
-    const number = ({ version }: Photo) => this.likely?.get(version) ?? -1;
-    return photos.toSorted((one, other) => number(other) - number(one) || place(one) - place(other));
+    const number = ({ version }: Photo) => this.likely?.get(version);
+    const first = photos.toSorted((one, other) => place(one) - place(other));
+    const seen = first.filter((photo) => number(photo) !== undefined).sort((one, other) => number(other)! - number(one)!);
+    let next = 0;
+    return first.map((photo) => (number(photo) === undefined ? photo : seen[next++]));
   }
 
   /** The loaded months with some of these photos */

@@ -118,7 +118,7 @@ describe('page with photos', () => {
       expect(order().slice(0, 4)).toEqual([0, 1, 2, 3]);
       say(likely(2, 0.9), { looked: 3, left_out: 1 });
       end();
-      expect(await screen.findByText('d1-2b has looked at 3 photos and put them in this order. One photo was left out.')).toBeTruthy();
+      expect(await screen.findByText('d1-2b has looked at 3 photos and put them in this order. One photo kept its place, because the model may not have it or cannot read it.')).toBeTruthy();
       expect(order().slice(0, 4)).toEqual([2, 1, 0, 3]);
       const back = screen.getByRole('button', { name: 'Show the first order' });
       expect(document.activeElement).toBe(back);
@@ -134,7 +134,7 @@ describe('page with photos', () => {
       const { likely, say, end } = await found();
       await userEvent.click(await screen.findByRole('button', { name: /^Best 20/ }));
       screen.getAllByRole('link', { name: /^Photo/ })[5].focus();
-      say({ model: 'd1-2b', photos: 20 }, likely(3, 0.9), { looked: 1, left_out: 0 });
+      say({ model: 'd1-2b', photos: 20 }, likely(0, 0.1), likely(3, 0.9), { looked: 2, left_out: 0 });
       end();
       await userEvent.click(await screen.findByRole('button', { name: 'Show the new order' }));
       expect(order()[0]).toBe(3);
@@ -166,6 +166,45 @@ describe('page with photos', () => {
       end();
       expect((await screen.findAllByText(text)).length).toBeGreaterThan(0);
       expect(order()[0]).toBe(0);
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Best 20/ }));
+    });
+
+    it('keeps the places of photos that the model has not seen', async () => {
+      const { likely, say, end } = await found();
+      await userEvent.click(await screen.findByRole('button', { name: /^Best 20/ }));
+      say({ model: 'd1-2b', photos: 20 }, likely(0, 0.1), likely(2, 0.3), likely(3, 0.9), { looked: 3, left_out: 17 });
+      end();
+      await screen.findByRole('button', { name: 'Show the first order' });
+      expect(order().slice(0, 5)).toEqual([3, 1, 2, 0, 4]);
+    });
+
+    it('says which order is there when a longer look comes to somebody at the photos', async () => {
+      const { likely, say, end } = await found();
+      await userEvent.click(await screen.findByRole('button', { name: /^Best 20/ }));
+      say({ model: 'd1-2b', photos: 20 }, likely(2, 0.9), likely(0, 0.1), { looked: 2, left_out: 0 });
+      end();
+      await screen.findByRole('button', { name: 'Show the first order' });
+      await userEvent.click(screen.getByRole('button', { name: /^All 30/ }));
+      screen.getAllByRole('link', { name: /^Photo/ })[5].focus();
+      say({ model: 'd1-2b', photos: 30 }, likely(4, 0.9), likely(0, 0.1), { looked: 2, left_out: 0 });
+      end();
+      const fresh = await screen.findByRole('button', { name: 'Show the new order' });
+      expect(order()[0]).toBe(2);
+      expect(screen.getByRole('button', { name: 'Show the first order' })).toBeTruthy();
+      await userEvent.click(fresh);
+      expect(order()[0]).toBe(4);
+      await userEvent.click(screen.getByRole('button', { name: 'Show the first order' }));
+      expect(order()[0]).toBe(0);
+    });
+
+    it('knows two computers with the same model apart', async () => {
+      const { likely, say, end } = await found([home, { ...home, key: 'attic' }]);
+      await userEvent.click(await screen.findByRole('button', { name: /^Best 20/ }));
+      say({ model: 'd1-2b', photos: 20 }, ...Array.from({ length: 20 }, (_, index) => likely(index, 0.5)), { looked: 20, left_out: 0 });
+      end();
+      await screen.findByRole('button', { name: 'Show the first order' });
+      expect(screen.queryByRole('button', { name: /^Best 20/ })).toBeNull();
+      await userEvent.selectOptions(screen.getByRole('combobox', { name: 'with' }), 'attic');
       expect(screen.getByRole('button', { name: /^Best 20/ })).toBeTruthy();
     });
 

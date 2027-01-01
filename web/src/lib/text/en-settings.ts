@@ -570,6 +570,7 @@ export const settingsTexts = {
       looks: (perSecond: number, photos: number, time: string) => `It looks at ${pace(perSecond)}. That makes about ${number(photos)} in ${time}.`,
       search: (perSecond: number, time?: string) => `It looks at ${pace(perSecond)}${time ? `, so about ${time} for all of the gallery` : ''}.`,
       loading: (time: string) => `It needs about ${time} more when it has to be started first.`,
+      unknown: 'How fast it is could not be tested. Nobody can choose it in a search before that is known.',
       test: 'Test the speed',
       testing: 'Testing the speed…',
       problem: 'The speed could not be tested. Try again.'

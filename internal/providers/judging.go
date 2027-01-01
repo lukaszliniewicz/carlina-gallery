@@ -300,6 +300,7 @@ const (
 	// that gets one picture for each place.
 	speedTime     = 8 * time.Second
 	speedPictures = 60
+	speedFailures = 3 // in a row
 )
 
 // MeasureSpeed lets a model for search or for a second look work on generated pictures

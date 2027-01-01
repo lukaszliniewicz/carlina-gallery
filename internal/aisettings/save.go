@@ -79,7 +79,7 @@ func (service *Service) Connect(ctx context.Context, actor settings.Actor, input
 	} else if config, err = verified(ctx, config, []byte(credential)); err != nil {
 		return Provider{}, err
 	}
-	if config.Speed, err = timed(ctx, config, []byte(credential)); err != nil {
+	if config.Speed, err = timedIfPossible(ctx, config, []byte(credential)); err != nil {
 		return Provider{}, err
 	}
 	err = service.save(ctx, actor, config, credential, func(saved *record, _ map[string]storedKey) error {
@@ -138,7 +138,7 @@ func (service *Service) Change(ctx context.Context, actor settings.Actor, key st
 		config, err = service.recognised(ctx, config, material)
 	}
 	if err == nil {
-		config.Speed, err = timed(ctx, config, material)
+		config.Speed, err = timedIfPossible(ctx, config, material)
 	}
 	if err != nil {
 		return Provider{}, err
@@ -154,19 +154,28 @@ func (service *Service) replace(ctx context.Context, actor settings.Actor, forme
 	config providers.ProviderConfig, credential string,
 ) error {
 	return service.save(ctx, actor, config, credential, func(saved *record, keys map[string]storedKey) error {
-		index := saved.find(former.Key)
-		if index < 0 {
-			return ErrNotFound
+		index, err := saved.unchanged(keys, former, stored)
+		if err == nil {
+			saved.Providers[index] = config
 		}
-		if !reflect.DeepEqual(saved.Providers[index], former) || !bytes.Equal(keys[former.Key].ciphertext, stored.ciphertext) {
-			return ErrChangedMeanwhile
-		}
-		saved.Providers[index] = config
-		return nil
+		return err
 	})
 }
 
-// Measure finds out how fast a provider is now, and saves that.
+// unchanged finds a provider, unless somebody has changed it or its key.
+func (saved *record) unchanged(keys map[string]storedKey, former providers.ProviderConfig, stored storedKey) (int, error) {
+	index := saved.find(former.Key)
+	if index < 0 {
+		return 0, ErrNotFound
+	}
+	if !reflect.DeepEqual(saved.Providers[index], former) || !bytes.Equal(keys[former.Key].ciphertext, stored.ciphertext) {
+		return 0, ErrChangedMeanwhile
+	}
+	return index, nil
+}
+
+// Measure finds out how fast a provider is now, and saves only that. Whether it still has
+// the same model, a check has to say.
 func (service *Service) Measure(ctx context.Context, actor settings.Actor, key string) (Provider, error) {
 	current, err := service.load(ctx)
 	if err != nil {
@@ -177,8 +186,8 @@ func (service *Service) Measure(ctx context.Context, actor settings.Actor, key s
 		return Provider{}, ErrNotFound
 	}
 	former := current.record.Providers[index]
-	if former.Kind == search.ProviderOwn || former.Describes != nil {
-		return Provider{}, ErrInvalid // The photos themselves show how long these take.
+	if !canBeTimed(former) {
+		return Provider{}, ErrInvalid
 	}
 	stored, hasKey := current.keys[key]
 	var credential []byte
@@ -192,10 +201,27 @@ func (service *Service) Measure(ctx context.Context, actor settings.Actor, key s
 	if former.Speed != nil {
 		config.Speed = &providers.Speed{LoadingSeconds: former.Speed.LoadingSeconds}
 	}
-	if config.Speed, err = timed(ctx, config, credential); err != nil {
+	speed, err := timed(ctx, config, credential)
+	if err != nil {
 		return Provider{}, err
 	}
-	if err := service.replace(ctx, actor, former, stored, config, ""); err != nil {
+	err = service.records.Change(ctx, actor, topic, func(ctx context.Context, transaction pgx.Tx, value []byte) (any, error) {
+		var saved record
+		if err := json.Unmarshal(value, &saved); err != nil {
+			return nil, fmt.Errorf("read the AI providers: %w", err)
+		}
+		keys, err := readKeys(ctx, transaction)
+		if err != nil {
+			return nil, err
+		}
+		index, err := saved.unchanged(keys, former, stored)
+		if err != nil {
+			return nil, err
+		}
+		saved.Providers[index].Speed = speed
+		return saved, nil
+	})
+	if err != nil {
 		return Provider{}, err
 	}
 	return service.provider(ctx, key)
@@ -365,14 +391,29 @@ func asked(ctx context.Context, config providers.ProviderConfig, credential []by
 	return config, testOutcome(err)
 }
 
-// timed finds out how fast a provider is that has just passed its test, unless that is
-// known. The speed of Google does not depend on this computer, and a test would cost money.
-// How long a model needs for a description, the queue shows with the photos themselves.
-func timed(ctx context.Context, config providers.ProviderConfig, credential []byte) (*providers.Speed, error) {
-	known := config.Speed
-	if known != nil && known.PerSecond > 0 || config.Kind == search.ProviderVertex || config.Kind == search.ProviderOwn || config.Describes != nil {
-		return known, nil
+// canBeTimed says whether generated pictures can show how fast a provider is. The speed of
+// Google does not depend on this computer, and a test would cost money. How long the others
+// need, the photos themselves show.
+func canBeTimed(config providers.ProviderConfig) bool {
+	return config.Kind != search.ProviderVertex && config.Kind != search.ProviderOwn && config.Describes == nil
+}
+
+// timedIfPossible finds out how fast a provider is that has just passed its test, unless
+// that is known. One that works can be used without that, so it may stay unknown.
+func timedIfPossible(ctx context.Context, config providers.ProviderConfig, credential []byte) (*providers.Speed, error) {
+	if !canBeTimed(config) || config.Speed != nil && config.Speed.PerSecond > 0 {
+		return config.Speed, nil
 	}
+	speed, err := timed(ctx, config, credential)
+	var failed *TestError
+	if errors.As(err, &failed) {
+		return config.Speed, nil
+	}
+	return speed, err
+}
+
+// timed finds out how fast a provider is now.
+func timed(ctx context.Context, config providers.ProviderConfig, credential []byte) (*providers.Speed, error) {
 	ctx, cancel := context.WithTimeout(ctx, testTimeout)
 	defer cancel()
 	speed, err := providers.MeasureSpeed(ctx, config, credential)
@@ -380,8 +421,8 @@ func timed(ctx context.Context, config providers.ProviderConfig, credential []by
 		return nil, testOutcome(err)
 	}
 	// The test before this one may have found the model asleep.
-	if known != nil && speed.LoadingSeconds == 0 {
-		speed.LoadingSeconds = known.LoadingSeconds
+	if config.Speed != nil && speed.LoadingSeconds == 0 {
+		speed.LoadingSeconds = config.Speed.LoadingSeconds
 	}
 	return &speed, nil
 }

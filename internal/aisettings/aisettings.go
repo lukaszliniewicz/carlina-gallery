@@ -429,9 +429,9 @@ func (service *Service) Providers(ctx context.Context) ([]Provider, error) {
 		if model := config.Judges; model != nil {
 			provider.Judges = &JudgingModel{Model: model.ID, AtOnce: model.AtOnce, Problem: current.problems[config.Key]}
 		}
-		if config.Speed != nil {
+		if config.Speed != nil && config.Speed.PerSecond > 0 {
 			provider.Speed = &Speed{Speed: *config.Speed}
-			if len(config.Spaces) != 0 && config.Speed.PerSecond > 0 {
+			if len(config.Spaces) != 0 {
 				provider.Speed.AllSeconds = int64(math.Ceil(float64(photos) / config.Speed.PerSecond))
 			}
 		}
