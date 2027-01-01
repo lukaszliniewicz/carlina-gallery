@@ -64,6 +64,22 @@ export class Chosen {
     this.last = undefined;
   }
 
+  /** What lets go of the photos that are chosen now. Those that somebody chooses before it is called stay. */
+  release() {
+    const { turn, everything } = this;
+    const exceptions = everything ? [...this.marked.keys()] : [];
+    return () => {
+      if (!this.everything) {
+        for (const [id, since] of [...this.marked]) if (since <= turn) this.marked.delete(id);
+        if (!this.count) this.clear();
+      } else if (everything) {
+        const since = exceptions.filter((id) => this.has(id));
+        this.clear();
+        for (const id of since) this.marked.set(id, this.turn);
+      }
+    };
+  }
+
   /** After a change, some of them may not belong to this page any more. Nobody should go on with photos that they do not see. */
   async settle() {
     const { selection } = this.list.question;

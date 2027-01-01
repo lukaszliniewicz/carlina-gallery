@@ -12,7 +12,7 @@ type Rights = {
 };
 
 /** The number of photos has those in all folders below it as well. */
-export type Subfolder = FolderName & { photos: number };
+export type Subfolder = FolderName & { photos: number; /** Whether there are other folders in it. */ has_folders?: boolean };
 
 /** The folder that somebody has chosen as a source of photos. */
 export type SourceFolder = Subfolder & Rights & { library: string; kind: 'nextcloud' | 'server' };

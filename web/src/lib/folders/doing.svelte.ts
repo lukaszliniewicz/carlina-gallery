@@ -1,5 +1,6 @@
 import { goto } from '$app/navigation';
 import { APIError } from '../auth';
+import type { Folder } from './api';
 import { takeBack } from '../photos/changes';
 import { refreshLists } from '../photos/list.svelte';
 import { refusalWords } from '../photos/refusals';
@@ -9,6 +10,8 @@ import { message } from '../ui/message.svelte';
 /** Another number means that folders have changed, so a page with one asks for it again. */
 class Folders {
   changes = $state(0);
+  /** The one whose page is open. */
+  here = $state.raw<Folder>();
 }
 
 export const folders = new Folders();

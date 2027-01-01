@@ -43,8 +43,9 @@
   async function run(action: () => Promise<boolean>, gone = false) {
     if (busy) return;
     busy = true;
+    const release = chosen.release();
     try {
-      if ((await action()) && gone) chosen.clear();
+      if ((await action()) && gone) release();
     } finally {
       busy = false;
     }
@@ -265,7 +266,14 @@
     gap: 2px;
   }
 
-  @media (max-width: 1380px) {
+  /* On a phone, the actions could not leave a container for the lower edge. */
+  @media (min-width: 701px) {
+    .picked {
+      container-type: inline-size;
+    }
+  }
+
+  @container (max-width: 1172px) {
     .actions button:not(.wordy) {
       padding: 0;
     }
@@ -307,6 +315,7 @@
 
     .actions button:not(.wordy) {
       flex-direction: column;
+      padding: 0;
       gap: 3px;
       font-size: 12px;
     }

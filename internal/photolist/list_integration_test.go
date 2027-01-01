@@ -396,6 +396,10 @@ func TestFoldersCountWhatAPersonSees(t *testing.T) {
 				if folder.Photos == 0 || folder.Photos != below[folder.ID] || folder.Name != folders[folder.ID].name || folders[folder.ID].parent != parent {
 					t.Errorf("person %d, in %q: %+v, want %d photos and %+v", person, parent, folder, below[folder.ID], folders[folder.ID])
 				}
+				// Nobody learns of folders in it that they do not see.
+				if inside := below[folder.ID] > direct[folder.ID]; folder.HasFolders != inside {
+					t.Errorf("person %d: %+v has folders: %t, want %t", person, folder, folder.HasFolders, inside)
+				}
 				names = append(names, strings.ToLower(folder.Name))
 			}
 			want := 0

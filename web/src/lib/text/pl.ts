@@ -638,6 +638,7 @@ export const pl: Text = {
   },
 
   folders: {
+    carry: 'Upuść nad folderem. Przeniosą się same pliki, więc inne programy też znajdą je w nowym miejscu.',
     kinds: { nextcloud: 'w Nextcloud', server: 'na serwerze' },
     none: 'Nie podłączono żadnego folderu',
     noneHelp: 'Galeria może pokazywać zdjęcia z folderów, które już masz, w Nextcloud albo na serwerze. Pliki pozostają na swoim miejscu.',

@@ -1,5 +1,6 @@
 import { APIError } from '../auth';
 import { BrokenOff, Stopped } from '../request';
+import { folders } from '../folders/doing.svelte';
 import { t } from '../text';
 import { message, type Action } from '../ui/message.svelte';
 import { session } from '../session.svelte';
@@ -59,6 +60,8 @@ export async function act(
   let changed = 0;
   let along = 0;
   let told = false;
+  /** The folders have other numbers then. */
+  const moves = changes.some((change) => 'move' in change || 'trash' in change || 'restore' in change);
   const refused = new Map<string, Refusal>();
   let refusals = 0;
   const back = () => (undo.length ? [{ label: t.common.undo, run: () => void goBack(undo, [...months]).then((complete) => complete && target.back?.()) }] : []);
@@ -83,9 +86,11 @@ export async function act(
     else explain(error);
     // Some of the photos may have changed all the same.
     void refreshLists([...months, ...list.monthsWith(meant)]);
+    if (moves) folders.changes++;
     return false;
   }
   void refreshLists([...months]);
+  if (changed && moves) folders.changes++;
 
   const words: string[] = [];
   if (changed && said) words.push(said(t.photos.count(changed), along));
@@ -119,6 +124,7 @@ async function goBack(steps: Back[], months: string[]): Promise<boolean> {
     complete = false;
   }
   message.say(complete ? t.done.undone : t.done.undoProblem);
+  folders.changes++;
   await refreshLists(months);
   return complete;
 }

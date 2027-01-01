@@ -6,7 +6,7 @@
   import type { Photo } from './api';
   import type { Tile } from './wall';
 
-  let { tile, href, stop, chosen, choosing, onopen, onpick }: {
+  let { tile, href, stop, chosen, choosing, onopen, onpick, oncarry }: {
     tile: Tile;
     href: string;
     /** Tab reaches this photo. */
@@ -18,6 +18,8 @@
     onopen: (photo: Photo) => void;
     /** With `stretch`, everything from the last chosen photo to this one. */
     onpick: (photo: Photo, stretch: boolean) => void;
+    /** Somebody begins to drag the photo with a mouse. */
+    oncarry?: (photo: Photo, event: DragEvent) => void;
   } = $props();
 
   const photo = $derived(tile.photo);
@@ -57,6 +59,7 @@
     {href} tabindex={stop ? 0 : -1} data-photo={photo.id} aria-keyshortcuts="x" onclick={click} onpointerdown={down} onpointerup={() => clearTimeout(press)}
     onpointercancel={() => clearTimeout(press)} oncontextmenu={(event) => { if (touched) event.preventDefault(); }}
     onkeydown={({ key }) => { if (key === 'x') onpick(photo, false); }}
+    ondragstart={(event) => { if (oncarry && touched) event.preventDefault(); else oncarry?.(photo, event); }}
   ><Picture {photo} width={tile.width} {alt} /></a>
   <!-- With the keyboard, x does the same. -->
   <button class="tick" type="button" tabindex="-1" aria-label={t.actions.choose(alt)} aria-pressed={chosen} onclick={({ shiftKey }) => onpick(photo, shiftKey)}>

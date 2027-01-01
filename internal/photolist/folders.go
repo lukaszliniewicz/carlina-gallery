@@ -27,6 +27,8 @@ type Subfolder struct {
 	FolderName
 	// Photos counts what is in the folder and in all folders below it.
 	Photos int `json:"photos"`
+	// HasFolders says that this person finds other folders in it.
+	HasFolders bool `json:"has_folders,omitempty"`
 }
 
 // FolderRights is what somebody may do with files in a folder.
@@ -197,12 +199,16 @@ type countedFolder struct {
 // countFolders counts the photos of folders in the order of their names. The
 // given query says which folders belong to each of them. The list of photos may
 // be behind, so one photo of each has to pass the rule for photos. A folder without
-// photos counts for somebody with rights there.
+// photos counts for somebody with rights there, and nobody else learns that it is there.
 func (search *search) countFolders(ctx context.Context, rights map[string]FolderRights, folders string, argument any) ([]countedFolder, error) {
 	rows, _ := search.transaction.Query(ctx, `
-		SELECT top.folder_id::text, top.path, top.source_binding_id::text, counted.photos, COALESCE(counted.example::text, '')
+		SELECT top.folder_id::text, top.path, top.source_binding_id::text, counted.photos, COALESCE(counted.example::text, ''),
+			counted.below OR top.source_binding_id = ANY($2::uuid[]) AND EXISTS (
+				SELECT FROM carlina.source_folders AS inside
+				WHERE inside.parent_id = top.folder_id AND inside.absent_since IS NULL AND NOT inside.in_trash)
 		FROM (
-			SELECT inside.top, count(photo.asset_id)::integer AS photos, any_value(photo.asset_id) AS example
+			SELECT inside.top, count(photo.asset_id)::integer AS photos, any_value(photo.asset_id) AS example,
+				COALESCE(bool_or(photo.folder_id <> inside.top), false) AS below
 			FROM (`+folders+`) AS inside LEFT JOIN carlina.listed_photos AS photo ON photo.folder_id = inside.folder_id AND photo.trashed_at IS NULL
 			GROUP BY inside.top
 		) AS counted JOIN carlina.source_folders AS top ON top.folder_id = counted.top
@@ -212,7 +218,7 @@ func (search *search) countFolders(ctx context.Context, rights map[string]Folder
 	var examples, shownBy []string
 	var folder countedFolder
 	var path, example string
-	if _, err := pgx.ForEachRow(rows, []any{&folder.ID, &path, &folder.source, &folder.Photos, &example}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&folder.ID, &path, &folder.source, &folder.Photos, &example, &folder.HasFolders}, func() error {
 		folder.Name = folderName(path)
 		counted = append(counted, folder)
 		if example != "" {

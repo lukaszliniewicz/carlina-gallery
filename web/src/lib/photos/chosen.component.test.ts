@@ -39,6 +39,35 @@ describe('chosen photos', () => {
     expect(chosen.count).toBe(0);
   });
 
+  it('are let go when something is done with them, without those that somebody has chosen since', async () => {
+    const [one, two, three] = photos['2024-09'];
+    chosen.mark([one, two], true);
+    let release = chosen.release();
+    chosen.mark([three], true);
+    chosen.mark([two], true);
+    release();
+    expect(chosen.which()).toEqual({ photos: expect.arrayContaining([two.id, three.id]) });
+    expect(chosen.count).toBe(2);
+
+    chosen.release()();
+    expect(chosen.count).toBe(0);
+    chosen.all();
+    chosen.release()();
+    expect(chosen.count).toBe(0);
+    chosen.mark([one], true);
+    release = chosen.release();
+    chosen.all();
+    release();
+    expect(chosen.everything).toBe(true);
+
+    // All but two of them, and one of these two is chosen since.
+    chosen.mark([one, two], false);
+    release = chosen.release();
+    chosen.mark([two], true);
+    release();
+    expect(chosen.which()).toEqual({ photos: [two.id] });
+  });
+
   it('are asked for once when the page loads them already, and only the last one is chosen if that fails', async () => {
     list.want(list.blocks.filter(({ months }) => months.some(({ month }) => month === '2024-08')));
     await chosen.pick(photos['2024-07'][0]);

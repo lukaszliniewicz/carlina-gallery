@@ -23,7 +23,7 @@ it('has the list of settings beside the places, and leads back to where somebody
   visit('/settings/account');
   const list = await screen.findByRole('navigation', { name: 'Settings' });
   expect(within(list).getByRole('link', { name: 'My account' }).getAttribute('aria-current')).toBe('page');
-  expect(root.dataset.column).toBe('');
+  expect(root.dataset.column).toBe('settings');
   visit('/settings/map');
   await tick();
   expect(screen.getByRole('link', { name: 'Back to the gallery' }).getAttribute('href')).toBe('/albums/a?order=name');

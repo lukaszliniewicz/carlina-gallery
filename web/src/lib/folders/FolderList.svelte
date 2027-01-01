@@ -1,18 +1,21 @@
 <script lang="ts">
+  import { takesPhotos } from '../photos/carried.svelte';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
   import type { Subfolder } from './api';
 
-  let { folders }: {
+  let { folders, above }: {
     /** With a note, where the name alone does not say which folder it is. */
     folders: (Subfolder & { note?: string })[];
+    /** The folders in which these lie, if somebody can drag photos into them. */
+    above?: string[];
   } = $props();
 </script>
 
 <ul>
   {#each folders as { id, name, photos, note } (id)}
     <li>
-      <a href="/folders/{id}">
+      <a href="/folders/{id}" {@attach takesPhotos(above && { id, name, above })}>
         <Icon name="folder" />
         <span><b>{name}</b>{#if note}<small>{note}</small>{/if}<small>{t.photos.count(photos)}</small></span>
       </a>
@@ -44,6 +47,11 @@
 
   a:hover {
     background: var(--press);
+  }
+
+  a:global(.over) {
+    outline: 2px solid var(--thistle);
+    background: var(--thistle-soft);
   }
 
   a :global(svg) {
