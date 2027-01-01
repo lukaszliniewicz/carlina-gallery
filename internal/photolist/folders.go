@@ -88,11 +88,10 @@ func (search *search) folderRights(ctx context.Context) (map[string]FolderRights
 func (repository *Repository) Folders(ctx context.Context, userID string) ([]SourceFolder, error) {
 	folders := []SourceFolder{}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, repository.Model, userID, Selection{})
+		search, err := newSearch(ctx, transaction, repository, userID, Selection{})
 		if err != nil {
 			return err
 		}
-		search.serverFolder = repository.ServerFolder
 		rights, err := search.folderRights(ctx)
 		if err != nil {
 			return err
@@ -125,11 +124,10 @@ func (repository *Repository) Folder(ctx context.Context, userID, id string) (Fo
 	}
 	folder := Folder{Path: []FolderName{}, Folders: []Subfolder{}}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, repository.Model, userID, Selection{})
+		search, err := newSearch(ctx, transaction, repository, userID, Selection{})
 		if err != nil {
 			return err
 		}
-		search.serverFolder = repository.ServerFolder
 		rows, _ := transaction.Query(ctx, `
 			WITH RECURSIVE above AS (
 				SELECT folder_id, parent_id, path, source_binding_id FROM carlina.source_folders

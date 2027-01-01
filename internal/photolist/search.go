@@ -95,12 +95,15 @@ func Origins(ctx context.Context, transaction pgx.Tx, userID string) ([]string, 
 	return ids, err
 }
 
-func newSearch(ctx context.Context, transaction pgx.Tx, model Model, userID string, selection Selection) (*search, error) {
+func newSearch(ctx context.Context, transaction pgx.Tx, repository *Repository, userID string, selection Selection) (*search, error) {
 	origins, err := originsOf(ctx, transaction, userID)
 	if err != nil {
 		return nil, err
 	}
-	search := &search{transaction: transaction, model: model, userID: userID, origins: origins, from: "carlina.listed_photos AS photo", plain: map[string][]string{}}
+	search := &search{
+		transaction: transaction, model: repository.Model, serverFolder: repository.ServerFolder, userID: userID, origins: origins,
+		from: "carlina.listed_photos AS photo", plain: map[string][]string{},
+	}
 	search.where = search.of(anyOrigin)
 	if !selection.trash {
 		search.where += " AND photo.trashed_at IS NULL"

@@ -121,11 +121,10 @@ func (repository *Repository) Suggestions(ctx context.Context, userID, text, wan
 	var suggestions []Suggestion
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
 		suggestions = []Suggestion{} // This can be another round.
-		search, err := newSearch(ctx, transaction, repository.Model, userID, selection)
+		search, err := newSearch(ctx, transaction, repository, userID, selection)
 		if err != nil {
 			return err
 		}
-		search.serverFolder = repository.ServerFolder
 		if canHaveMeaning && (wanted == "" || wanted == "meaning") {
 			if _, libraries, err := search.byMeaning(ctx); err != nil {
 				return err
@@ -611,11 +610,10 @@ func (repository *Repository) Labels(ctx context.Context, userID, text string) (
 		return labels, err
 	}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, repository.Model, userID, Selection{trash: true})
+		search, err := newSearch(ctx, transaction, repository, userID, Selection{trash: true})
 		if err != nil {
 			return err
 		}
-		search.serverFolder = repository.ServerFolder
 		labels, err = search.labels(ctx, json.RawMessage(text))
 		return err
 	})

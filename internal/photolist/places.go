@@ -28,7 +28,7 @@ type Town struct {
 func (repository *Repository) PlacesOfPhotos(ctx context.Context, userID string) ([]Town, error) {
 	towns := []Town{}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, repository.Model, userID, Selection{})
+		search, err := newSearch(ctx, transaction, repository, userID, Selection{})
 		if err != nil {
 			return err
 		}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
@@ -959,6 +960,14 @@ func TestAWholeFolderOfTheServerHasItsName(t *testing.T) {
 	found, err := lists.Suggestions(t.Context(), person, "called", "folder", photolist.Selection{})
 	if err != nil || len(found) != 1 || found[0].Label != name {
 		t.Errorf("a search for it finds %+v, %v", found, err)
+	}
+	id, err := albums.NewRepository(g.pool).Create(t.Context(), albums.Actor{UserID: person, SessionID: g.session.ID},
+		albums.New{Name: "All of it", Library: g.library, Selection: []byte(`{"folder": "` + tops[0].ID + `", "subfolders": true}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if album, err := lists.Album(t.Context(), person, id); err != nil || len(album.Fills) != 1 || album.Fills[0].Label != name {
+		t.Errorf("the album with all of it is filled by %+v, %v", album.Fills, err)
 	}
 }
 
