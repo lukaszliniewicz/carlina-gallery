@@ -578,6 +578,8 @@ export const polishSettingsTexts: typeof settingsTexts = {
     atOnceHelp: 'Dla większości domowych komputerów odpowiednie jest jedno. Wynajęta usługa poradzi sobie z większą liczbą, do 16.',
     wait: 'Najdłuższe oczekiwanie na odpowiedź, w sekundach',
     waitHelp: 'Komputer bez karty graficznej może potrzebować wielu minut na jedno zdjęcie.',
+    tokens: 'Najdłuższa odpowiedź, w tokenach',
+    tokensHelp: 'Model, który najpierw myśli, może potrzebować więcej. Ustaw mniej, jeśli usługa zgłasza, że to za dużo dla jej modelu.',
     extra: 'Dodatkowe pola w każdym zapytaniu, jako JSON',
     extraHelp: 'Niektóre modele najpierw długo myślą, a opisy rzadko są dzięki temu lepsze. W wielu z nich można to wyłączyć tak:',
     extraProblem: 'Dodatkowe pola muszą być obiektem JSON, w nawiasach klamrowych.',

@@ -23,6 +23,9 @@ type DescribingModel struct {
 	ID string `json:"id"`
 	// AtOnce is how many photos the model gets at the same time.
 	AtOnce int `json:"at_once"`
+	// AnswerTokens is how long an answer may be. Without a number, it is the usual one.
+	// A server that has another name for it gets that with the extra fields.
+	AnswerTokens int `json:"answer_tokens,omitempty"`
 	// Extra are fields that a request needs besides those of the gallery, for example
 	// {"chat_template_kwargs": {"enable_thinking": false}}.
 	Extra json.RawMessage `json:"extra,omitempty"`
@@ -41,9 +44,11 @@ const (
 const (
 	maximumAtOnce     = 16
 	maximumExtraBytes = 4096
-	// maximumAnswerTokens stops a model that does not find an end. A server that wants
-	// another number, or has another name for it, gets that with the extra fields.
-	maximumAnswerTokens = 4096
+	// A limit stops a model that does not find an end. The usual one leaves room for a long
+	// text in a picture, or for some thoughts before the answer.
+	usualAnswerTokens   = 8192
+	minimumAnswerTokens = 256
+	maximumAnswerTokens = 65_536
 )
 
 func (model DescribingModel) normalize() (*DescribingModel, error) {
@@ -53,6 +58,12 @@ func (model DescribingModel) normalize() (*DescribingModel, error) {
 	}
 	if model.AtOnce < 1 || model.AtOnce > maximumAtOnce {
 		return nil, fmt.Errorf("a model can get from 1 to %d photos at once", maximumAtOnce)
+	}
+	if model.AnswerTokens == 0 {
+		model.AnswerTokens = usualAnswerTokens
+	}
+	if model.AnswerTokens < minimumAnswerTokens || model.AnswerTokens > maximumAnswerTokens {
+		return nil, fmt.Errorf("an answer can have from %d to %d tokens", minimumAnswerTokens, maximumAnswerTokens)
 	}
 	if !slices.Contains([]string{answersBySchema, answersAsObject, answersAsText}, model.Answers) {
 		return nil, errors.New("it is not known how the model answers")
@@ -89,7 +100,7 @@ type chatResponse struct {
 
 // describe asks the model about a picture, or without one if it is missing.
 func (adapter *chatAdapter) describe(ctx context.Context, provider ProviderConfig, input VisionRequest) (VisionResponse, error) {
-	body := map[string]any{"max_tokens": maximumAnswerTokens}
+	body := map[string]any{"max_tokens": provider.Describes.AnswerTokens}
 	var extra map[string]json.RawMessage
 	if len(provider.Describes.Extra) != 0 {
 		if err := json.Unmarshal(provider.Describes.Extra, &extra); err != nil {
@@ -229,7 +240,9 @@ func (adapter *chatAdapter) explain(ctx context.Context, provider ProviderConfig
 	// Words alone come first. Some servers list a model under another name than the one to
 	// which it answers.
 	wordsOnly := provider
-	wordsOnly.Describes = &DescribingModel{ID: provider.Describes.ID, Extra: provider.Describes.Extra, Answers: answersAsText}
+	asText := *provider.Describes
+	asText.Answers = answersAsText
+	wordsOnly.Describes = &asText
 	_, err := adapter.describe(ctx, wordsOnly, VisionRequest{Instructions: "Answer with an empty JSON object.", ResponseSchema: json.RawMessage(`{"type":"object"}`)})
 	if err == nil || ErrorCode(err) == "vision.response_invalid" {
 		return &ProviderError{Code: "provider.capability_mismatch", Err: ErrProviderUnavailable}

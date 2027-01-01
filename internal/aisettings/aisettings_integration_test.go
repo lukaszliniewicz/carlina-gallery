@@ -603,7 +603,7 @@ func TestAModelThatDescribesPhotosIsConnected(t *testing.T) {
 		return strings.ReplaceAll(string(text), address, "ADDRESS")
 	}
 	shape := `{"key":"` + provider.Key + `","kind":"openai_compatible","name":"At home","endpoint":"ADDRESS","has_credential":true,"timeout_seconds":600,` +
-		`"can_describe":true,"models":[],"describes":{"model":"model","at_once":3,"extra":{"seed":1},"problem":""}}`
+		`"can_describe":true,"models":[],"describes":{"model":"model","at_once":3,"answer_tokens":8192,"extra":{"seed":1},"problem":""}}`
 	if got := strings.ReplaceAll(show(provider), `{"seed": 1}`, `{"seed":1}`); got != shape {
 		t.Fatalf("connected: %s\nwant: %s", got, shape)
 	}
@@ -643,10 +643,10 @@ func TestAModelThatDescribesPhotosIsConnected(t *testing.T) {
 	if err != nil || changed.Name != "In the cellar" || changed.TimeoutSeconds != 3600 || changed.Describes.AtOnce != 3 || len(changed.Describes.Extra) == 0 {
 		t.Fatalf("changed = %+v, %v", changed, err)
 	}
-	one := 1
+	one, long := 1, 20_000
 	changed, err = g.server.Change(g.ctx, g.admin, provider.Key, ProviderChange{Name: "In the cellar", Endpoint: address, TimeoutSeconds: 3600,
-		DescribingOptions: DescribingOptions{AtOnce: &one, Extra: json.RawMessage(`{}`)}})
-	if err != nil || changed.Describes.AtOnce != 1 || len(changed.Describes.Extra) != 0 {
+		DescribingOptions: DescribingOptions{AtOnce: &one, AnswerTokens: &long, Extra: json.RawMessage(`{}`)}})
+	if err != nil || changed.Describes.AtOnce != 1 || changed.Describes.AnswerTokens != long || len(changed.Describes.Extra) != 0 {
 		t.Fatalf("changed = %+v, %v", changed.Describes, err)
 	}
 	if err := g.server.Remove(g.ctx, g.admin, provider.Key); err != nil || len(g.providers(t)) != 0 {
@@ -657,6 +657,8 @@ func TestAModelThatDescribesPhotosIsConnected(t *testing.T) {
 		"extra fields for search": func(input *NewProvider) { input.Kind = search.ProviderLlamaCPP },
 		"no model":                func(input *NewProvider) { input.Model = nil },
 		"too many at once":        func(input *NewProvider) { many := 100; input.AtOnce = &many },
+		"no answer":               func(input *NewProvider) { none := 0; input.AnswerTokens = &none },
+		"an endless answer":       func(input *NewProvider) { endless := 1_000_000; input.AnswerTokens = &endless },
 		"a wait of two hours":     func(input *NewProvider) { input.TimeoutSeconds = 7200 },
 	} {
 		other := input

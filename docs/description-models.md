@@ -26,10 +26,14 @@ A model that you run or rent yourself has some more settings:
   more, up to 16.
 - **Longest wait for an answer**, up to an hour. A computer without a graphics card can need
   many minutes for a photo. The check gives the model as long for each of its two pictures.
+- **Longest answer**, 8192 tokens unless you choose another number from 256 to 65536. This
+  stops a model that does not find an end. What a model thinks before its answer counts too.
+  Some services refuse a question if the picture, the text and this number together are more
+  than their model can hold. Take a smaller number then.
 - **Extra fields** that go into every request, as a JSON object. Some models think for a long
   time before they answer, which seldom makes a description better. For many of them,
-  `{"chat_template_kwargs": {"enable_thinking": false}}` switches that off. An answer has up
-  to 4096 tokens, unless you set `max_tokens` or `max_completion_tokens` here.
+  `{"chat_template_kwargs": {"enable_thinking": false}}` switches that off. If you set
+  `max_tokens` or `max_completion_tokens` here, that counts instead of the longest answer.
 
 ## With a program that you have already
 

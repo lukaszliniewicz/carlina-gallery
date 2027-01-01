@@ -18,7 +18,7 @@ const google = {
 };
 const cellar = {
   key: 'cellar', kind: 'openai_compatible', name: 'qwen', endpoint: 'http://ollama.home:11434/v1', has_credential: false, timeout_seconds: 600, can_describe: true,
-  models: [], describes: { model: 'qwen', at_once: 1, extra: { seed: 1 }, problem: '' }
+  models: [], describes: { model: 'qwen', at_once: 1, answer_tokens: 8192, extra: { seed: 1 }, problem: '' }
 };
 const siglip = {
   key: 'own-siglip2', kind: 'own', name: 'SigLIP 2', endpoint: '', has_credential: false, timeout_seconds: 60, can_describe: false,
@@ -132,7 +132,7 @@ describe('AI providers', () => {
     await user.click(screen.getByRole('button', { name: 'Connect' }));
     expect(await screen.findByText('qwen, for descriptions')).toBeTruthy();
     expect(server.calls(`POST ${path}/providers`)[1].body).toEqual({
-      kind: 'openai_compatible', endpoint: 'http://ollama.home:11434/v1', model: { id: 'qwen' }, at_once: 1, timeout_seconds: 600, extra: { seed: 1 }
+      kind: 'openai_compatible', endpoint: 'http://ollama.home:11434/v1', model: { id: 'qwen' }, at_once: 1, timeout_seconds: 600, answer_tokens: 8192, extra: { seed: 1 }
     });
     expect(screen.getByRole('link', { name: 'Have photos described' })).toBeTruthy();
   });
@@ -169,10 +169,13 @@ describe('AI providers', () => {
     const atOnce = screen.getByRole('spinbutton', { name: 'Photos at once' });
     await user.clear(atOnce);
     await user.type(atOnce, '4');
+    const tokens = screen.getByRole('spinbutton', { name: 'Longest answer, in tokens' });
+    await user.clear(tokens);
+    await user.type(tokens, '20000');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(server.calls(`PUT ${path}/providers/cellar`)).toHaveLength(1));
     expect(server.calls(`PUT ${path}/providers/cellar`)[0].body).toEqual({
-      name: 'qwen', endpoint: 'http://ollama.home:11434/v1', timeout_seconds: 600, at_once: 4, extra: {}
+      name: 'qwen', endpoint: 'http://ollama.home:11434/v1', timeout_seconds: 600, at_once: 4, answer_tokens: 20000, extra: {}
     });
   });
 
