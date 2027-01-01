@@ -26,7 +26,8 @@
   const itself = $derived(shownByBrowsers.test(photo.name) && photo.width * photo.height <= mostPixels && refused !== version);
   const known = $derived(previewed(photo));
   const previews = $derived(previewStore.of(known));
-  const address = $derived(itself ? originalOf(photo.id) : previews.full && previewURL(previews.full));
+  // The browser may show the same address from its memory, without asking for a newer file.
+  const address = $derived(itself ? `${originalOf(photo.id)}?version=${version}` : previews.full && previewURL(previews.full));
 
   $effect(() => (itself ? undefined : previewStore.want(known, 'full')));
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
@@ -278,7 +279,8 @@ func (worker *MediaWorker) makePictures(
 		if err != nil {
 			return err
 		}
-		id := ids[len(pictures)]
+		// The largest comes first, but the ending of each name belongs to its size.
+		id := ids[slices.Index(work.Sizes, file.Size)]
 		key, err := storage.PreviewObjectKey(id, work.Encoding.For(file.Size).Format.Ending())
 		if err != nil {
 			return err

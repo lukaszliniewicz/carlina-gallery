@@ -224,7 +224,7 @@ for (const format of ['png', 'jpeg']) test(`upload a large ${format} and zoom in
   // The pictures are made while somebody looks at the page.
   await picturesOf(tiles(page).locator('img'));
   const originals = [];
-  page.on('request', (request) => { if (request.url().endsWith('/original')) originals.push(request); });
+  page.on('request', (request) => { if (request.url().includes('/original?')) originals.push(request); });
   await tiles(page).first().click();
   await picturesOf(page.locator('dialog .strip img'));
   const middle = { x: page.viewportSize().width / 2, y: page.viewportSize().height / 2 };

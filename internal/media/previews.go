@@ -219,8 +219,8 @@ func longestEdge(sizes []PreviewSize, width, height int) int {
 //
 // The bytes for a pixel are a little more than the hardest files of 24 to 96 megapixels
 // needed that each format allows, such as a progressive JPEG in CMYK, an interlaced PNG or
-// a progressive JPEG XL. That is on top of about 100 MiB. Writing previews takes up to
-// 183 MiB.
+// a progressive JPEG XL. That is on top of about 100 MiB. Writing previews comes after that
+// and takes up to 183 MiB, or 300 MiB for one in full size.
 func PhotoMemory(format imageformat.Format, width, height int, plain bool) int64 {
 	if width < 1 || height < 1 {
 		return 0

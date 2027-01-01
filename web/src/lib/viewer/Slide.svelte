@@ -23,9 +23,9 @@
   const choices = $derived(pictureChoices(previews, 'viewer'));
   const whole = $derived(fit(photo, room));
   const place = $derived(box ?? whole);
-  const most = $derived((choices.at(-1)?.width ?? 0) * 1.1);
+  const widest = $derived(choices.at(-1)?.width ?? 0);
   // Loading begins with the first step towards the photo, and what is there stays until somebody goes on.
-  const closer = $derived(!near && box && box.width > whole.width && (previews.large || previews.failed) && photo.width > most);
+  const closer = $derived(!near && box && box.width > whole.width && (previews.large || previews.failed) && photo.width > widest);
   let opened = $state.raw<string>();
   $effect(() => {
     if (closer) opened = photo.id;
@@ -44,7 +44,7 @@
   {:else}
     <p>{previews.failed ? t.photo.failed : t.photo.preparing}</p>
   {/if}
-  {#if !near && opened === photo.id}<Original {photo} needed={place.width * window.devicePixelRatio > most} />{/if}
+  {#if !near && opened === photo.id}<Original {photo} needed={place.width * window.devicePixelRatio > widest * 1.1} />{/if}
 </div>
 
 <style>

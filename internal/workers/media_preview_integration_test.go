@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -108,7 +109,7 @@ func (f *previewFixture) RenderPreviews(
 	if f.verify && hex.EncodeToString(digest.Sum(nil)) != source.SHA256 {
 		return &media.InspectionError{Code: "media.source_integrity", Message: "the original is damaged"}
 	}
-	for _, size := range sizes {
+	for _, size := range slices.Backward(sizes) { // the largest first, as the real one does it
 		file := media.PreviewFile{Size: size, Width: 3, Height: 2, Reader: strings.NewReader(string(size) + encoding.For(size).Format.Ending())}
 		if size == media.PreviewSmall {
 			file.Fingerprint = new(uint64(1 << 63))

@@ -7,7 +7,7 @@ import { previewStore, type Previews } from '../previews.svelte';
 import Original from './Original.svelte';
 
 const requests = 'POST /api/v1/previews/requests';
-const itself = '/api/v1/gallery/assets/p/original';
+const itself = '/api/v1/gallery/assets/p/original?version=one';
 const photo = (more: Partial<Photo>): Photo => ({ ...monthOfPhotos('2024-07', 1)[0], id: 'p', version: 'one', name: 'a.jpg', width: 6000, height: 4000, ...more });
 const picture = () => document.querySelector('img');
 const address = () => picture()?.getAttribute('src');

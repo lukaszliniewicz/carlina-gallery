@@ -10,6 +10,9 @@ DROP TABLE carlina.deep_zoom_eviction_blobs, carlina.deep_zoom_evictions, carlin
 DROP FUNCTION carlina.reject_purged_blob_reference_eviction(), carlina.reject_purged_blob_reference_eviction_head(),
     carlina.reject_purged_blob_reference_source(), carlina.reject_purged_blob_reference_tile();
 
+-- Without this, each deleted blob makes PostgreSQL read all uploads.
+CREATE INDEX managed_ingests_blob ON carlina.managed_ingests (blob_id);
+
 -- A backup that is restored within a week still finds the files.
 WITH piece AS (
     DELETE FROM carlina.blobs AS blob

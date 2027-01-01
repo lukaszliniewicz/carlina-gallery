@@ -157,6 +157,11 @@ export class PreviewStore {
     const answer = (await response.json()) as { photos: PreviewedPhoto[] };
     if (csrfToken !== this.csrfToken) return;
     for (const photo of answer.photos) this.made.set(photo.revision_id, photo.previews);
+    if (need !== 'full') return;
+    // There is none for a photo in the trash, or one that this person may not see any more.
+    for (const photo of photos) {
+      if (!answer.photos.some((known) => known.revision_id === photo.revision_id)) this.made.set(photo.revision_id, { ...this.of(photo), failed: true });
+    }
   }
 }
 

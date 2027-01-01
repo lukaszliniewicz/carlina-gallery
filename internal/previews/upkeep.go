@@ -150,7 +150,9 @@ func (repository *Repository) CleanUp(
 	ctx context.Context, end time.Time, deleteFile func(ctx context.Context, storeKey, objectKey string) error,
 ) (complete bool, err error) {
 	if err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
-		return files.Remove(ctx, transaction, `size = 'full' AND created_at < now() - $1::interval`, keepFull)
+		return files.Remove(ctx, transaction, `preview_id IN (
+			SELECT preview_id FROM carlina.previews WHERE size = 'full' AND created_at < now() - $1::interval
+			LIMIT $2 FOR UPDATE SKIP LOCKED)`, keepFull, cleanUpBatch)
 	}); err != nil {
 		return false, fmt.Errorf("remove old previews in full size: %w", err)
 	}
