@@ -91,6 +91,10 @@ Once the gallery runs, an assistant can
 - You can choose [another model for the search](docs/search-models.md), or
   [a model that describes your photos](docs/description-models.md), at home or from a provider.
   I have [compared the search models](docs/search-model-comparison.md) on 3,600 photos.
+- Choose a photo and look under "More" for **Similar photos**. The details of an opened photo have
+  the same link.
+- With a graphics card in any computer at home, a second model can
+  [look more closely at the best results](docs/second-look.md) of a search.
 
 ## How it is built
 

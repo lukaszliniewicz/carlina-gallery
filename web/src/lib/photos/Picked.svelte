@@ -5,12 +5,14 @@
   import Start, { sayBegun } from '../descriptions/Start.svelte';
   import { change, mostPhotos, sort, type Person } from '../people/api';
   import { make } from '../people/doing';
+  import { addressOf } from '../search/labels';
   import { session } from '../session.svelte';
   import { locale, t } from '../text';
   import Icon, { type IconName } from '../ui/Icon.svelte';
   import Menu from '../ui/Menu.svelte';
   import { message } from '../ui/message.svelte';
   import { act, download } from './actions';
+  import { detailsOf } from './api';
   import Asking, { type Question } from './Asking.svelte';
   import type { Chosen } from './chosen.svelte';
   import type { PhotoList } from './list.svelte';
@@ -87,6 +89,20 @@
     return true;
   });
 
+  const alone = $derived(!trashed && !chosen.everything && chosen.count === 1 ? chosen.one() : undefined);
+  /** The chosen photo, if the gallery can find others that are like it. */
+  let comparable = $state<string>();
+  $effect(() => {
+    const id = alone;
+    if (!id) return;
+    const under = new AbortController();
+    detailsOf(id, under.signal).then(({ may }) => { if (may.like && !under.signal.aborted) comparable = id; }, () => {});
+    return () => under.abort();
+  });
+  async function findAlike(id: string) {
+    await goto(addressOf('/', [['like', id]]));
+  }
+
   type Button = {
     icon: IconName; name: string; title: string; run: () => void;
     /** Whether this person may do it here. */
@@ -103,6 +119,7 @@
       { icon: 'download', name: t.actions.download, title: t.actions.downloadLong, run: save },
       { icon: 'date', name: t.actions.date, title: t.actions.dateLong, run: () => (asking = 'date'), when: mayChange, rare: Boolean(mine) },
       { icon: 'place', name: t.actions.place, title: t.actions.placeLong, run: () => (asking = 'place'), when: session.mayPlace(), rare: Boolean(mine) },
+      { icon: 'search', name: t.search.similar, title: t.search.similar, run: () => void (alone && findAlike(alone)), when: Boolean(alone) && comparable === alone, rare: true },
       { icon: 'person', name: t.people.add, title: t.people.add, run: addPerson, when: mayChange && Boolean(session.config?.people) && !chosen.everything, rare: true },
       { icon: 'folder', name: t.actions.folder, title: t.actions.folderLong, run: () => (asking = 'folder'), when: mayChange && Boolean(session.config?.manage_files), rare: true },
       { icon: 'words', name: t.actions.describe, title: t.actions.describeLong, run: () => (describing = true), when: mayChange && !trashed, rare: true },

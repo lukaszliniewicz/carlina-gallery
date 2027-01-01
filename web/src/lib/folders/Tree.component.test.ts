@@ -129,7 +129,8 @@ describe('folders in the sidebar', () => {
     let answer = (_: unknown) => {};
     const server = fakeServer({
       ...answers, 'GET /api/v1/photos/months': { months: [summary('2026-07', photos)], undated: { photos: 0, width: 0 } }, 'GET /api/v1/photos': { photos, next: null },
-      'POST /api/v1/photos/changes': () => new Promise((resolve) => (answer = resolve)), 'POST /api/v1/previews/requests': status(204)
+      'POST /api/v1/photos/changes': () => new Promise((resolve) => (answer = resolve)), 'POST /api/v1/previews/requests': status(204),
+      ...Object.fromEntries(photos.map(({ id }) => [`GET /api/v1/photos/${encodeURIComponent(id)}`, { may: { like: false } }]))
     });
     visit('/folders/h');
     render(Tree);
