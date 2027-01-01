@@ -13,11 +13,11 @@ const names = (role: 'owner' | 'viewer', system_role: 'admin' | 'user') =>
 
 describe('list of settings', () => {
   it('shows each person what they may change', () => {
-    expect(names('viewer', 'user')).toEqual(['account', 'folders']);
-    expect(names('owner', 'user')).toEqual(['account', 'folders', 'library', 'tags', 'descriptions']);
-    expect(settingsPages(session({ user: { programs: true } }), config).map(({ name }) => name).slice(0, 3)).toEqual(['account', 'programs', 'folders']);
+    expect(names('viewer', 'user')).toEqual(['account', 'progress', 'folders']);
+    expect(names('owner', 'user')).toEqual(['account', 'progress', 'folders', 'library', 'tags', 'descriptions']);
+    expect(settingsPages(session({ user: { programs: true } }), config).map(({ name }) => name).slice(0, 3)).toEqual(['account', 'programs', 'progress']);
     expect(names('viewer', 'admin')).toEqual([
-      'account', 'folders', 'accounts', 'ai', 'nextcloud', 'map', 'importing', 'previews', 'faces', 'webhook'
+      'account', 'progress', 'folders', 'accounts', 'ai', 'nextcloud', 'map', 'importing', 'previews', 'faces', 'webhook'
     ]);
   });
 });

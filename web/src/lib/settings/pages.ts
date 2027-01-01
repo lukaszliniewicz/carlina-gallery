@@ -12,8 +12,9 @@ export function settingsPages(auth: AuthenticatedSession, config: PublicConfig):
   return [
     page('account', t.settings.account),
     ...(auth.user.programs ? [page('programs', t.settings.programs)] : []),
-    ...(config.source_management_enabled ? [page('folders', t.settings.folders, true)] : []),
-    ...(manages ? [page('library', t.settings.library, !config.source_management_enabled)] : []),
+    ...(config.source_management_enabled || changes || administrator ? [page('progress', t.settings.progress, true)] : []),
+    ...(config.source_management_enabled ? [page('folders', t.settings.folders)] : []),
+    ...(manages ? [page('library', t.settings.library)] : []),
     ...(manages && config.taxonomy_tags_enabled ? [page('tags', t.settings.tags)] : []),
     ...(changes ? [page('descriptions', t.settings.descriptions)] : []),
     ...(administrator
