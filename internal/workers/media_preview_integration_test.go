@@ -109,7 +109,7 @@ func (f *previewFixture) RenderPreviews(
 		return &media.InspectionError{Code: "media.source_integrity", Message: "the original is damaged"}
 	}
 	for _, size := range sizes {
-		file := media.PreviewFile{Size: size, Width: 3, Height: 2, Reader: strings.NewReader(string(size) + encoding.Format.Ending())}
+		file := media.PreviewFile{Size: size, Width: 3, Height: 2, Reader: strings.NewReader(string(size) + encoding.For(size).Format.Ending())}
 		if size == media.PreviewSmall {
 			file.Fingerprint = new(uint64(1 << 63))
 		}
@@ -175,7 +175,7 @@ func (f *previewFixture) upload(t *testing.T) (photo testsupport.Photo) {
 func (f *previewFixture) request(t *testing.T, photo testsupport.Photo) (state previews.State) {
 	t.Helper()
 	f.in(t, func(tx pgx.Tx) error {
-		states, err := previews.Request(t.Context(), tx, []string{photo.AssetID}, false, previews.PriorityOpen)
+		states, err := previews.Request(t.Context(), tx, []string{photo.AssetID}, media.PreviewMedium, previews.PriorityOpen)
 		state = states[photo.AssetID]
 		return err
 	})
@@ -266,7 +266,7 @@ func TestTheOrderOfTheJobsForPhotos(t *testing.T) {
 	for _, priority := range []int16{previews.PriorityRest, previews.PriorityAI, previews.PriorityNext, previews.PriorityOpen} {
 		photo := f.unseenPhoto(t)
 		f.in(t, func(tx pgx.Tx) error {
-			_, err := previews.Request(t.Context(), tx, []string{photo.AssetID}, false, priority)
+			_, err := previews.Request(t.Context(), tx, []string{photo.AssetID}, media.PreviewMedium, priority)
 			return err
 		})
 	}
@@ -369,6 +369,38 @@ func TestPreviewWorkerWritesTheChosenFormat(t *testing.T) {
 	f.maintain(t)
 	if files := f.files(t); len(files) != 6 {
 		t.Errorf("files that belong to a photo were deleted: %v", files)
+	}
+}
+
+// What is made of a RAW photo later shows the picture that it was read from. That for a close
+// look is a JPEG in any case.
+func TestPreviewWorkerMakesThePictureForACloseLook(t *testing.T) {
+	for _, fromCamera := range []bool{false, true} {
+		f := newPreviewFixture(t)
+		testsupport.Exec(t, f.pool, `INSERT INTO carlina.settings (topic, value) VALUES ('previews', '{"format": "jxl", "quality": "compact", "round": 1}')`)
+		photo := f.unseenPhoto(t)
+		testsupport.Exec(t, f.pool, `UPDATE carlina.asset_revisions SET camera_picture = $2 WHERE revision_id = $1::uuid`, photo.RevisionID, fromCamera)
+		if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+			_, err := previews.Request(t.Context(), tx, []string{photo.AssetID}, media.PreviewFull, previews.PriorityOpen)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		f.fromCamera.Store(!fromCamera)
+		f.run(t, MediaSummary{Claimed: 1, Succeeded: 1})
+		if f.fromCamera.Load() != fromCamera {
+			t.Errorf("it is made from the camera's picture: %v, want %v", f.fromCamera.Load(), fromCamera)
+		}
+		set := f.set(t, photo)
+		for id, want := range map[string]string{set.Large.ID: "large.jxl", set.Full.ID: "full.jpg"} {
+			file, err := f.previews.Authorize(t.Context(), f.UserID, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if content, err := os.ReadFile(filepath.Join(f.root, filepath.FromSlash(file.ObjectKey))); err != nil || string(content) != want {
+				t.Errorf("file = %q, %v, want %s", content, err, want)
+			}
+		}
 	}
 }
 

@@ -52,7 +52,7 @@ func TestRevisionSourceInputPriorityInheritancePostgreSQL(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix+strconv.Itoa(int(test.consumer)), false)
-			consumer := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"-new-"+strconv.Itoa(int(test.consumer)), 2, test.consumer)
+			consumer := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"-new-"+strconv.Itoa(int(test.consumer)), test.consumer)
 			assertRevisionInputPriorityDeferred(t, ctx, repository, consumer, fixture.RevisionID)
 			head := readRevisionInputPriorityHead(t, ctx, pool, fixture)
 			fixture.trackJob(head.jobID)
@@ -66,7 +66,7 @@ func TestRevisionSourceInputPriorityInheritancePostgreSQL(t *testing.T) {
 
 	t.Run("queued shared head promotes monotonically and wins the real source claim", func(t *testing.T) {
 		fixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix+"shared", false)
-		background := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"background", 2, 5)
+		background := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"background", 5)
 		assertRevisionInputPriorityDeferred(t, ctx, repository, background, fixture.RevisionID)
 		head := readRevisionInputPriorityHead(t, ctx, pool, fixture)
 		fixture.trackJob(head.jobID)
@@ -91,7 +91,7 @@ func TestRevisionSourceInputPriorityInheritancePostgreSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 		fixture.trackJob(materialization.Job.ID)
-		foreground := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"foreground", 3, 900)
+		foreground := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"foreground", 900)
 		assertRevisionInputPriorityDeferred(t, ctx, repository, foreground, fixture.RevisionID)
 		after := revisionInputPriorityJob(t, ctx, queue, head.jobID)
 		assertRevisionInputOnlyPriorityChanged(t, before, after, 900)
@@ -102,7 +102,7 @@ func TestRevisionSourceInputPriorityInheritancePostgreSQL(t *testing.T) {
 		if err := pool.QueryRow(ctx, `SELECT xmin::text FROM carlina.jobs WHERE job_id=$1::uuid`, head.jobID).Scan(&promotedVersion); err != nil {
 			t.Fatal(err)
 		}
-		lower := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"lower", 4, 20)
+		lower := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"lower", 20)
 		assertRevisionInputPriorityDeferred(t, ctx, repository, lower, fixture.RevisionID)
 		assertRevisionInputOnlyPriorityChanged(t, after, revisionInputPriorityJob(t, ctx, queue, head.jobID), 900)
 		var lowerVersion string
@@ -127,12 +127,12 @@ func TestRevisionSourceInputPriorityInheritancePostgreSQL(t *testing.T) {
 
 	t.Run("locked queued head defers without waiting and promotes after release", func(t *testing.T) {
 		fixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix+"locked", false)
-		background := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"locked-background", 2, 5)
+		background := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"locked-background", 5)
 		assertRevisionInputPriorityDeferred(t, ctx, repository, background, fixture.RevisionID)
 		head := readRevisionInputPriorityHead(t, ctx, pool, fixture)
 		fixture.trackJob(head.jobID)
 		before := revisionInputPriorityJob(t, ctx, queue, head.jobID)
-		foreground := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"locked-foreground", 3, 900)
+		foreground := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"locked-foreground", 900)
 		barrier, err := pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -153,7 +153,7 @@ func TestRevisionSourceInputPriorityInheritancePostgreSQL(t *testing.T) {
 		if err := barrier.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
-		retry := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"unlocked-foreground", 4, 900)
+		retry := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"unlocked-foreground", 900)
 		assertRevisionInputPriorityDeferred(t, ctx, repository, retry, fixture.RevisionID)
 		assertRevisionInputOnlyPriorityChanged(t, before, revisionInputPriorityJob(t, ctx, queue, head.jobID), 900)
 		assertRevisionInputPrioritySingleGeneration(t, ctx, pool, fixture, head)
@@ -162,7 +162,7 @@ func TestRevisionSourceInputPriorityInheritancePostgreSQL(t *testing.T) {
 	for _, state := range []jobs.State{jobs.StateRunning, jobs.StateWaiting} {
 		t.Run(string(state)+" acquisition retains priority and lease state", func(t *testing.T) {
 			fixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix+string(state), false)
-			background := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+string(state)+"-background", 2, 5)
+			background := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+string(state)+"-background", 5)
 			assertRevisionInputPriorityDeferred(t, ctx, repository, background, fixture.RevisionID)
 			head := readRevisionInputPriorityHead(t, ctx, pool, fixture)
 			fixture.trackJob(head.jobID)
@@ -181,7 +181,7 @@ func TestRevisionSourceInputPriorityInheritancePostgreSQL(t *testing.T) {
 				}
 			}
 			before := revisionInputPriorityJob(t, ctx, queue, head.jobID)
-			foreground := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+string(state)+"-foreground", 3, 900)
+			foreground := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+string(state)+"-foreground", 900)
 			assertRevisionInputPriorityDeferred(t, ctx, repository, foreground, fixture.RevisionID)
 			assertRevisionInputOnlyPriorityChanged(t, before, revisionInputPriorityJob(t, ctx, queue, head.jobID), 70)
 			if observed := readRevisionInputPriorityHead(t, ctx, pool, fixture); observed != head {
@@ -192,12 +192,12 @@ func TestRevisionSourceInputPriorityInheritancePostgreSQL(t *testing.T) {
 
 	t.Run("stale and foreign consumers cannot promote a shared head", func(t *testing.T) {
 		fixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix+"authority", false)
-		background := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"authority-background", 2, 5)
+		background := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"authority-background", 5)
 		assertRevisionInputPriorityDeferred(t, ctx, repository, background, fixture.RevisionID)
 		head := readRevisionInputPriorityHead(t, ctx, pool, fixture)
 		fixture.trackJob(head.jobID)
 		before := revisionInputPriorityJob(t, ctx, queue, head.jobID)
-		live := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"stale", 3, 900)
+		live := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"stale", 900)
 		stale := live
 		if err := pool.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&stale.Token); err != nil {
 			t.Fatal(err)
@@ -206,7 +206,7 @@ func TestRevisionSourceInputPriorityInheritancePostgreSQL(t *testing.T) {
 			t.Fatalf("stale consumer error=%v, want lease lost", err)
 		}
 		foreignFixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix+"foreign", false)
-		foreign := newRevisionInputPriorityConsumer(t, ctx, pool, queue, foreignFixture, suffix+"foreign-consumer", 2, 900)
+		foreign := newRevisionInputPriorityConsumer(t, ctx, pool, queue, foreignFixture, suffix+"foreign-consumer", 900)
 		foreignBefore := revisionInputPriorityJob(t, ctx, queue, foreign.JobID)
 		if _, err := repository.AcquireRevisionSourceInput(ctx, foreign, fixture.RevisionID); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("foreign consumer error=%v, want not found", err)
@@ -222,7 +222,7 @@ func TestRevisionSourceInputPriorityInheritancePostgreSQL(t *testing.T) {
 
 	t.Run("mismatched queued acquisition payload cannot inherit priority", func(t *testing.T) {
 		fixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix+"payload", false)
-		background := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"payload-background", 2, 5)
+		background := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"payload-background", 5)
 		assertRevisionInputPriorityDeferred(t, ctx, repository, background, fixture.RevisionID)
 		head := readRevisionInputPriorityHead(t, ctx, pool, fixture)
 		fixture.trackJob(head.jobID)
@@ -230,7 +230,7 @@ func TestRevisionSourceInputPriorityInheritancePostgreSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := revisionInputPriorityJob(t, ctx, queue, head.jobID)
-		foreground := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"payload-foreground", 3, 900)
+		foreground := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"payload-foreground", 900)
 		assertRevisionInputPriorityDeferred(t, ctx, repository, foreground, fixture.RevisionID)
 		assertRevisionInputOnlyPriorityChanged(t, before, revisionInputPriorityJob(t, ctx, queue, head.jobID), 70)
 		assertRevisionInputPrioritySingleGeneration(t, ctx, pool, fixture, head)
@@ -240,7 +240,7 @@ func TestRevisionSourceInputPriorityInheritancePostgreSQL(t *testing.T) {
 		fixture := newRevisionSourceInputFixture(t, ctx, pool, repository, suffix+"ready", true)
 		head := readRevisionInputPriorityHead(t, ctx, pool, fixture)
 		before := revisionInputPriorityJob(t, ctx, queue, head.jobID)
-		foreground := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"ready-foreground", 2, 900)
+		foreground := newRevisionInputPriorityConsumer(t, ctx, pool, queue, fixture, suffix+"ready-foreground", 900)
 		input, err := repository.AcquireRevisionSourceInput(ctx, foreground, fixture.RevisionID)
 		if err != nil || input.Hold == nil || input.DeferredJob != nil {
 			t.Fatalf("ready input hold=%+v deferred=%+v error=%v", input.Hold, input.DeferredJob, err)
@@ -275,10 +275,10 @@ func readRevisionInputPriorityHead(t *testing.T, ctx context.Context, pool *pgxp
 }
 
 func newRevisionInputPriorityConsumer(t *testing.T, ctx context.Context, pool *pgxpool.Pool, queue *jobs.Repository,
-	fixture revisionSourceInputFixture, suffix string, generation int, priority int16,
+	fixture revisionSourceInputFixture, suffix string, priority int16,
 ) jobs.Lease {
 	t.Helper()
-	lease := newRevisionSourceInputPyramidLease(t, ctx, pool, queue, fixture, suffix, generation)
+	lease := newRevisionSourceInputFaceLease(t, ctx, pool, queue, fixture, suffix)
 	result, err := pool.Exec(ctx, `UPDATE carlina.jobs SET priority=$4
 		WHERE job_id=$1::uuid AND state='running' AND lease_owner=$2 AND lease_token=$3::uuid`,
 		lease.JobID, lease.WorkerID, lease.Token, priority)

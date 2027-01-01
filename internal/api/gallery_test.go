@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -135,234 +134,6 @@ func TestGalleryOriginalUsesSafeCanonicalMediaTypeAndAttachment(t *testing.T) {
 	}
 }
 
-func TestGalleryDeepZoomPrepareRequiresCSRFAndAnExactEmptyJSONObject(t *testing.T) {
-	t.Parallel()
-
-	gallery := &stubGalleryService{deepZoomInfo: catalog.DeepZoomInfo{
-		Context: "http://iiif.io/api/image/3/context.json", Protocol: "http://iiif.io/api/image", Type: "ImageService3", Profile: "level0",
-		AssetID: authTestUUID(12), RevisionID: authTestUUID(13), Width: 6048, Height: 4024,
-		Tiles:            []catalog.DeepZoomTileInfo{{Width: 512, ScaleFactors: []int{1, 2, 4, 8, 16}}},
-		PreferredFormats: []string{"jpg"}, State: "queued", TilesTotal: 100, TilesReady: 0, Created: true,
-	}}
-	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-	path := "/api/v1/gallery/assets/" + authTestUUID(12) + "/deep-zoom/prepare"
-
-	denied := httptest.NewRecorder()
-	handler.ServeHTTP(denied, authenticatedRequest(http.MethodPost, path, `{}`, false))
-	if denied.Code != http.StatusForbidden || gallery.deepZoomPrepareCalls != 0 {
-		t.Fatalf("without CSRF status=%d calls=%d", denied.Code, gallery.deepZoomPrepareCalls)
-	}
-	for _, body := range []string{"", `[]`, `{"unexpected":true}`, `{"x":1,"x":2}`} {
-		response := httptest.NewRecorder()
-		request := authenticatedRequest(http.MethodPost, path, body, true)
-		if body == "" {
-			request.Header.Set("Content-Type", "application/json")
-		}
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusBadRequest || gallery.deepZoomPrepareCalls != 0 ||
-			!strings.Contains(response.Body.String(), "invalid_json") {
-			t.Fatalf("invalid preparation body=%q status=%d calls=%d response=%s", body, response.Code, gallery.deepZoomPrepareCalls, response.Body.String())
-		}
-	}
-	accepted := httptest.NewRecorder()
-	handler.ServeHTTP(accepted, authenticatedRequest(http.MethodPost, path, `{}`, true))
-	if accepted.Code != http.StatusAccepted || accepted.Header().Get("Cache-Control") != "no-store" ||
-		accepted.Header().Get("Retry-After") != "1" || gallery.deepZoomPrepareCalls != 1 ||
-		gallery.deepZoomAssetID != authTestUUID(12) || !strings.Contains(accepted.Body.String(), `"protocol":"http://iiif.io/api/image"`) || !strings.Contains(accepted.Body.String(), `"profile":"level0"`) ||
-		!strings.Contains(accepted.Body.String(), `"id":"/api/v1/gallery/assets/`+authTestUUID(12)+`/deep-zoom"`) ||
-		strings.Contains(accepted.Body.String(), "object_key") || strings.Contains(accepted.Body.String(), "source_path") {
-		t.Fatalf("prepare status=%d calls=%d headers=%v body=%s", accepted.Code, gallery.deepZoomPrepareCalls, accepted.Header(), accepted.Body.String())
-	}
-}
-
-func TestGalleryDeepZoomPrepareRejectsUnsupportedDimensions(t *testing.T) {
-	t.Parallel()
-
-	gallery := &stubGalleryService{deepZoomPrepareErr: catalog.ErrUnsupportedDeepZoom}
-	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-	path := "/api/v1/gallery/assets/" + authTestUUID(12) + "/deep-zoom/prepare"
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, authenticatedRequest(http.MethodPost, path, `{}`, true))
-	if response.Code != http.StatusUnprocessableEntity || gallery.deepZoomPrepareCalls != 1 ||
-		!strings.Contains(response.Body.String(), "deep_zoom_unsupported") || response.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("unsupported deep zoom status=%d calls=%d headers=%v body=%s", response.Code, gallery.deepZoomPrepareCalls, response.Header(), response.Body.String())
-	}
-}
-
-func TestGalleryDeepZoomCacheReclaimIsPrivateBodylessAndClosed(t *testing.T) {
-	t.Parallel()
-
-	assetID := authTestUUID(12)
-	gallery := &stubGalleryService{deepZoomReclaim: catalog.DeepZoomReclaimResult{State: "queued"}}
-	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-	path := "/api/v1/gallery/assets/" + assetID + "/deep-zoom/cache"
-
-	unauthenticated := httptest.NewRecorder()
-	handler.ServeHTTP(unauthenticated, httptest.NewRequest(http.MethodDelete, path, nil))
-	if unauthenticated.Code != http.StatusUnauthorized || gallery.deepZoomReclaimCalls != 0 {
-		t.Fatalf("unauthenticated status=%d calls=%d", unauthenticated.Code, gallery.deepZoomReclaimCalls)
-	}
-	withoutCSRF := httptest.NewRecorder()
-	handler.ServeHTTP(withoutCSRF, authenticatedRequest(http.MethodDelete, path, "", false))
-	if withoutCSRF.Code != http.StatusForbidden || gallery.deepZoomReclaimCalls != 0 {
-		t.Fatalf("without CSRF status=%d calls=%d", withoutCSRF.Code, gallery.deepZoomReclaimCalls)
-	}
-	crossSiteRequest := authenticatedRequest(http.MethodDelete, path, "", true)
-	crossSiteRequest.Header.Set("Origin", "https://cross-site.invalid")
-	crossSite := httptest.NewRecorder()
-	handler.ServeHTTP(crossSite, crossSiteRequest)
-	if crossSite.Code != http.StatusForbidden || gallery.deepZoomReclaimCalls != 0 {
-		t.Fatalf("cross-site status=%d calls=%d", crossSite.Code, gallery.deepZoomReclaimCalls)
-	}
-	for _, request := range []*http.Request{
-		authenticatedRequest(http.MethodDelete, path, "unexpected", true),
-		authenticatedRequest(http.MethodDelete, path+"?pyramid_id="+authTestUUID(13), "", true),
-	} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusBadRequest || gallery.deepZoomReclaimCalls != 0 ||
-			!strings.Contains(response.Body.String(), "invalid_deep_zoom_cache_request") {
-			t.Fatalf("invalid reclaim status=%d calls=%d body=%s", response.Code, gallery.deepZoomReclaimCalls, response.Body.String())
-		}
-	}
-	chunked := authenticatedRequest(http.MethodDelete, path, "", true)
-	chunked.ContentLength = -1
-	chunked.TransferEncoding = []string{"chunked"}
-	chunked.Body = io.NopCloser(strings.NewReader(""))
-	chunkedResponse := httptest.NewRecorder()
-	handler.ServeHTTP(chunkedResponse, chunked)
-	if chunkedResponse.Code != http.StatusBadRequest || gallery.deepZoomReclaimCalls != 0 {
-		t.Fatalf("chunked reclaim status=%d calls=%d", chunkedResponse.Code, gallery.deepZoomReclaimCalls)
-	}
-	accepted := httptest.NewRecorder()
-	handler.ServeHTTP(accepted, authenticatedRequest(http.MethodDelete, path, "", true))
-	if accepted.Code != http.StatusAccepted || accepted.Header().Get("Cache-Control") != "no-store" || accepted.Header().Get("Retry-After") != "1" ||
-		gallery.deepZoomReclaimCalls != 1 || gallery.deepZoomAssetID != assetID || !strings.Contains(accepted.Body.String(), `"state":"queued"`) ||
-		strings.Contains(accepted.Body.String(), "pyramid_id") || strings.Contains(accepted.Body.String(), "object_key") || strings.Contains(accepted.Body.String(), "job_id") {
-		t.Fatalf("accepted reclaim status=%d calls=%d headers=%v body=%s", accepted.Code, gallery.deepZoomReclaimCalls, accepted.Header(), accepted.Body.String())
-	}
-	gallery.deepZoomReclaim = catalog.DeepZoomReclaimResult{State: "unchanged"}
-	unchanged := httptest.NewRecorder()
-	handler.ServeHTTP(unchanged, authenticatedRequest(http.MethodDelete, path, "", true))
-	if unchanged.Code != http.StatusOK || unchanged.Header().Get("Retry-After") != "" || !strings.Contains(unchanged.Body.String(), `"state":"unchanged"`) {
-		t.Fatalf("unchanged reclaim status=%d headers=%v body=%s", unchanged.Code, unchanged.Header(), unchanged.Body.String())
-	}
-}
-
-func TestGalleryDeepZoomCacheReclaimMapsClosedErrors(t *testing.T) {
-	t.Parallel()
-
-	assetID := authTestUUID(12)
-	path := "/api/v1/gallery/assets/" + assetID + "/deep-zoom/cache"
-	for _, test := range []struct {
-		name string
-		err  error
-		want int
-		code string
-	}{
-		{name: "hidden", err: catalog.ErrNotFound, want: http.StatusNotFound, code: "gallery_asset_not_found"},
-		{name: "busy", err: catalog.ErrDeepZoomReclaimBusy, want: http.StatusConflict, code: "deep_zoom_cache_busy"},
-		{name: "unavailable", err: errors.New("private backend failed"), want: http.StatusServiceUnavailable, code: "deep_zoom_cache_unavailable"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			gallery := &stubGalleryService{deepZoomReclaimErr: test.err}
-			response := httptest.NewRecorder()
-			galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery).ServeHTTP(response, authenticatedRequest(http.MethodDelete, path, "", true))
-			if response.Code != test.want || gallery.deepZoomReclaimCalls != 1 || !strings.Contains(response.Body.String(), test.code) ||
-				strings.Contains(response.Body.String(), "private backend") {
-				t.Fatalf("%s reclaim status=%d calls=%d body=%s", test.name, response.Code, gallery.deepZoomReclaimCalls, response.Body.String())
-			}
-		})
-	}
-}
-
-func TestGalleryDeepZoomInfoAndStaticTileAreStrictAndPrivate(t *testing.T) {
-	t.Parallel()
-
-	assetID := authTestUUID(12)
-	gallery := &stubGalleryService{body: []byte("deep zoom jpeg"), deepZoomInfo: catalog.DeepZoomInfo{
-		Context: "http://iiif.io/api/image/3/context.json", Protocol: "http://iiif.io/api/image", Type: "ImageService3", Profile: "level0",
-		AssetID: assetID, RevisionID: authTestUUID(13), Width: 1025, Height: 513,
-		Tiles:            []catalog.DeepZoomTileInfo{{Width: 512, ScaleFactors: []int{1, 2, 4}}},
-		PreferredFormats: []string{"jpg"}, State: "ready", TilesTotal: 9, TilesReady: 9,
-	}}
-	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-	infoPath := "/api/v1/gallery/assets/" + assetID + "/deep-zoom/info.json"
-	info := httptest.NewRecorder()
-	handler.ServeHTTP(info, authenticatedRequest(http.MethodGet, infoPath, "", false))
-	if info.Code != http.StatusOK || info.Header().Get("Cache-Control") != "no-store" || gallery.deepZoomInfoCalls != 1 ||
-		!strings.Contains(info.Body.String(), `"protocol":"http://iiif.io/api/image"`) || !strings.Contains(info.Body.String(), `"profile":"level0"`) || strings.Contains(info.Body.String(), "pyramid_id") ||
-		!strings.Contains(info.Body.String(), `"id":"/api/v1/gallery/assets/`+assetID+`/deep-zoom"`) || strings.Contains(info.Body.String(), "backend_key") {
-		t.Fatalf("info status=%d calls=%d headers=%v body=%s", info.Code, gallery.deepZoomInfoCalls, info.Header(), info.Body.String())
-	}
-	for _, path := range []string{
-		infoPath + "?revision_id=" + authTestUUID(13),
-		"/api/v1/gallery/assets/" + assetID + "/deep-zoom/00,0,512,512/512,512/0/default.jpg",
-		"/api/v1/gallery/assets/" + assetID + "/deep-zoom/0,0,512,512/512,/0/default.jpg",
-		"/api/v1/gallery/assets/" + assetID + "/deep-zoom/0,0,512,512/512,512/90/default.jpg",
-		"/api/v1/gallery/assets/" + assetID + "/deep-zoom/full/257,/0/default.jpg",
-	} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
-		if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "00,0") || strings.Contains(response.Body.String(), "revision_id") {
-			t.Fatalf("strict deep zoom path=%q status=%d body=%s", path, response.Code, response.Body.String())
-		}
-	}
-	tilePath := "/api/v1/gallery/assets/" + assetID + "/deep-zoom/0,0,512,512/512,512/0/default.jpg"
-	tile := httptest.NewRecorder()
-	handler.ServeHTTP(tile, authenticatedRequest(http.MethodGet, tilePath, "", false))
-	if tile.Code != http.StatusOK || tile.Body.String() != "deep zoom jpeg" || tile.Header().Get("Cache-Control") != "private, no-cache" ||
-		tile.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" || tile.Header().Get("Content-Type") != "image/jpeg" ||
-		tile.Header().Get("Content-Length") != "14" || gallery.deepZoomTileCalls != 1 ||
-		gallery.deepZoomTileRequest.RegionWidth != 512 || gallery.deepZoomTileRequest.OutputWidth != 512 || gallery.deepZoomTileRequest.OutputHeight != 512 {
-		t.Fatalf("tile status=%d calls=%d request=%+v headers=%v body=%q", tile.Code, gallery.deepZoomTileCalls, gallery.deepZoomTileRequest, tile.Header(), tile.Body.String())
-	}
-	// Pinned libvips/OSD IIIF3 uses exact output pairs rather than `w,`.
-	remainderPath := "/api/v1/gallery/assets/" + assetID + "/deep-zoom/1024,0,1,513/1,257/0/default.jpg"
-	remainder := httptest.NewRecorder()
-	handler.ServeHTTP(remainder, authenticatedRequest(http.MethodGet, remainderPath, "", false))
-	if remainder.Code != http.StatusOK || remainder.Body.String() != "deep zoom jpeg" || gallery.deepZoomTileCalls != 2 ||
-		gallery.deepZoomTileRequest.RegionX != 1024 || gallery.deepZoomTileRequest.RegionY != 0 ||
-		gallery.deepZoomTileRequest.RegionWidth != 1 || gallery.deepZoomTileRequest.RegionHeight != 513 ||
-		gallery.deepZoomTileRequest.OutputWidth != 1 || gallery.deepZoomTileRequest.OutputHeight != 257 {
-		t.Fatalf("remainder tile status=%d calls=%d request=%+v body=%q", remainder.Code, gallery.deepZoomTileCalls, gallery.deepZoomTileRequest, remainder.Body.String())
-	}
-	fullPath := "/api/v1/gallery/assets/" + assetID + "/deep-zoom/full/257,129/0/default.jpg"
-	full := httptest.NewRecorder()
-	handler.ServeHTTP(full, authenticatedRequest(http.MethodGet, fullPath, "", false))
-	if full.Code != http.StatusOK || full.Body.String() != "deep zoom jpeg" || gallery.deepZoomTileCalls != 3 ||
-		!gallery.deepZoomTileRequest.Full || gallery.deepZoomTileRequest.OutputWidth != 257 || gallery.deepZoomTileRequest.OutputHeight != 129 {
-		t.Fatalf("full tile status=%d calls=%d request=%+v body=%q", full.Code, gallery.deepZoomTileCalls, gallery.deepZoomTileRequest, full.Body.String())
-	}
-}
-
-func TestGalleryDeepZoomFullMaxRouteIsStrict(t *testing.T) {
-	t.Parallel()
-
-	assetID := authTestUUID(12)
-	gallery := &stubGalleryService{body: []byte("deep zoom jpeg")}
-	handler := galleryTestHandler(t, authenticatedStub(identity.SystemRoleUser), gallery)
-	path := "/api/v1/gallery/assets/" + assetID + "/deep-zoom/full/max/0/default.jpg"
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, path, "", false))
-	if response.Code != http.StatusOK || gallery.deepZoomTileCalls != 1 || !gallery.deepZoomTileRequest.Full || !gallery.deepZoomTileRequest.Max ||
-		gallery.deepZoomTileRequest.OutputWidth != 0 || gallery.deepZoomTileRequest.OutputHeight != 0 {
-		t.Fatalf("full/max status=%d calls=%d request=%+v body=%q", response.Code, gallery.deepZoomTileCalls, gallery.deepZoomTileRequest, response.Body.String())
-	}
-	for _, invalid := range []string{
-		"/api/v1/gallery/assets/" + assetID + "/deep-zoom/0,0,1,1/max/0/default.jpg",
-		"/api/v1/gallery/assets/" + assetID + "/deep-zoom/full/Max/0/default.jpg",
-		"/api/v1/gallery/assets/" + assetID + "/deep-zoom/full/max,/0/default.jpg",
-		path + "?debug=1",
-	} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, invalid, "", false))
-		if response.Code != http.StatusNotFound || gallery.deepZoomTileCalls != 1 {
-			t.Fatalf("invalid full/max route=%q status=%d calls=%d", invalid, response.Code, gallery.deepZoomTileCalls)
-		}
-	}
-}
-
 func TestGalleryDeliveryRejectsMalformedRangeWithoutInventingLength(t *testing.T) {
 	t.Parallel()
 
@@ -416,21 +187,9 @@ type stubGalleryService struct {
 	// Methods that a test does not need.
 	catalog.GalleryService
 
-	body                 []byte
-	filename             string
-	mediaType            string
-	deepZoomInfo         catalog.DeepZoomInfo
-	deepZoomReclaim      catalog.DeepZoomReclaimResult
-	deepZoomPrepareErr   error
-	deepZoomReclaimErr   error
-	deepZoomInfoErr      error
-	deepZoomPrepareCalls int
-	deepZoomReclaimCalls int
-	deepZoomInfoCalls    int
-	deepZoomTileCalls    int
-	deepZoomAssetID      string
-	deepZoomTileRequest  catalog.DeepZoomIIIFRequest
-	deepZoomTileErr      error
+	body      []byte
+	filename  string
+	mediaType string
 }
 
 func (service *stubGalleryService) OpenOriginal(_ context.Context, _, _ string, requested catalog.ByteRange) (catalog.Delivery, error) {
@@ -438,36 +197,6 @@ func (service *stubGalleryService) OpenOriginal(_ context.Context, _, _ string, 
 		return catalog.Delivery{}, storage.ErrRangeNotSatisfiable
 	}
 	return service.delivery(requested, true), nil
-}
-
-func (service *stubGalleryService) PrepareDeepZoom(_ context.Context, _ string, assetID string) (catalog.DeepZoomInfo, error) {
-	service.deepZoomPrepareCalls++
-	service.deepZoomAssetID = assetID
-	return service.deepZoomInfo, service.deepZoomPrepareErr
-}
-
-func (service *stubGalleryService) ReclaimDeepZoomCache(_ context.Context, _ string, assetID string) (catalog.DeepZoomReclaimResult, error) {
-	service.deepZoomReclaimCalls++
-	service.deepZoomAssetID = assetID
-	return service.deepZoomReclaim, service.deepZoomReclaimErr
-}
-
-func (service *stubGalleryService) DeepZoomInfo(_ context.Context, _ string, assetID string) (catalog.DeepZoomInfo, error) {
-	service.deepZoomInfoCalls++
-	service.deepZoomAssetID = assetID
-	return service.deepZoomInfo, service.deepZoomInfoErr
-}
-
-func (service *stubGalleryService) OpenDeepZoomTile(_ context.Context, _ string, assetID string, request catalog.DeepZoomIIIFRequest) (catalog.Delivery, error) {
-	service.deepZoomTileCalls++
-	service.deepZoomAssetID = assetID
-	service.deepZoomTileRequest = request
-	if service.deepZoomTileErr != nil {
-		return catalog.Delivery{}, service.deepZoomTileErr
-	}
-	delivery := service.delivery(catalog.ByteRange{}, false)
-	delivery.MediaType = "image/jpeg"
-	return delivery, nil
 }
 
 func (service *stubGalleryService) delivery(requested catalog.ByteRange, original bool) catalog.Delivery {

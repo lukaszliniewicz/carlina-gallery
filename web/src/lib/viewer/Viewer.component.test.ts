@@ -189,7 +189,6 @@ describe('viewer', () => {
       session.signedIn(signedIn({ memberships: [{ ...library, library_id: photo.library }] }));
       server.on('GET /api/v1/people', { people: [{ id: 'anna', library: photo.library, name: 'Anna', photos: 4, unsure: 0, hidden: false }], groups: [], small: 0, hidden: 0, doubts: [] });
       server.on(address, { undo: 'u' });
-      server.on(`POST /api/v1/gallery/assets/${encodeURIComponent(photo.id)}/deep-zoom/prepare`, status(202));
     });
 
     it('lets somebody put it into the frame and say who it is', async () => {

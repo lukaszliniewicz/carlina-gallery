@@ -328,7 +328,7 @@ func (repository *Repository) PublishSourceInputTx(
 }
 
 // HoldSourceInputTx pins a ready input to one live media-consumer lease. The
-// caller MUST revalidate the owning inspection, preview or pyramid
+// caller MUST revalidate the owning inspection, preview or face
 // target and its source authorization in this same transaction before calling.
 // This method proves lease/resource ownership only; it never authorizes reading
 // managed originals, cache keys, or a catalog source. Each input retains at
@@ -766,7 +766,7 @@ func (repository *Repository) lockSourceInputLeaseTx(
 			return jobs.Job{}, ErrInvalidSourceInput
 		}
 	} else if job.Kind != "media.inspect" && job.Kind != "media.preview" && job.Kind != "media.faces" &&
-		job.Kind != "media.face_mark" && job.Kind != "media.deep_zoom_pyramid" {
+		job.Kind != "media.face_mark" {
 		return jobs.Job{}, ErrInvalidSourceInput
 	}
 	return job, nil

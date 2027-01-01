@@ -89,7 +89,7 @@ func TestPagesRequestAndOpenPreviews(t *testing.T) {
 	gallery.WithdrawFolder(t)
 	asked := []string{finished.AssetID, foreignPhoto.AssetID, fresh.AssetID, trashed.AssetID, failed.AssetID, folder.AssetID}
 	session := gallery.SignIn(t, gallery.UserID)
-	photos, err := browser.RequestPreviews(ctx, gallery.UserID, session.SessionID, asked, false, previews.PriorityOpen)
+	photos, err := browser.RequestPreviews(ctx, gallery.UserID, session.SessionID, asked, media.PreviewMedium, previews.PriorityOpen)
 	if err != nil || len(photos) != 3 || photos[0].AssetID != finished.AssetID || photos[0].Previews.Small.ID != small ||
 		photos[1] != (PreviewedPhoto{AssetID: fresh.AssetID, RevisionID: fresh.RevisionID}) || !photos[2].Previews.Failed {
 		t.Fatalf("RequestPreviews = %+v, %v", photos, err)
@@ -107,7 +107,7 @@ func TestPagesRequestAndOpenPreviews(t *testing.T) {
 	if got := jobs(previews.PriorityOpen, false); got != 1 {
 		t.Fatalf("%d jobs, want one for the photo without previews", got)
 	}
-	if _, err := browser.RequestPreviews(ctx, gallery.UserID, session.SessionID, []string{finished.AssetID}, true, previews.PriorityNext); err != nil {
+	if _, err := browser.RequestPreviews(ctx, gallery.UserID, session.SessionID, []string{finished.AssetID}, media.PreviewLarge, previews.PriorityNext); err != nil {
 		t.Fatal(err)
 	}
 	if got := jobs(previews.PriorityNext, true); got != 1 {
@@ -117,7 +117,7 @@ func TestPagesRequestAndOpenPreviews(t *testing.T) {
 	// The session ends while a request is on the way.
 	late := gallery.AddPhoto(t, original())
 	testsupport.Exec(t, pool, `UPDATE carlina.sessions SET revoked_at = now(), revocation_reason = 'signed_out' WHERE session_id = $1::uuid`, session.SessionID)
-	if photos, err := browser.RequestPreviews(ctx, gallery.UserID, session.SessionID, []string{late.AssetID}, false, previews.PriorityOpen); !errors.Is(err, access.ErrSignedOut) || photos != nil {
+	if photos, err := browser.RequestPreviews(ctx, gallery.UserID, session.SessionID, []string{late.AssetID}, media.PreviewMedium, previews.PriorityOpen); !errors.Is(err, access.ErrSignedOut) || photos != nil {
 		t.Fatalf("without a session: %+v, %v", photos, err)
 	}
 	if got := jobs(previews.PriorityOpen, false); got != 1 {

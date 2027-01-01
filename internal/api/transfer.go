@@ -11,10 +11,6 @@ const (
 	// A client gets this long for each chunk, so a slow download may take as
 	// long as it needs and one that has stopped does not hold a connection.
 	transferChunkTimeout = time.Minute
-
-	// Browsers may keep pictures, but have to ask every time whether the person
-	// may still see them. The answer is usually an empty 304.
-	revalidatedCacheControl = "private, no-cache"
 )
 
 // sendBody streams a response body of known length. The server's own write

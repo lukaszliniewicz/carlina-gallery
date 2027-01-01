@@ -51,9 +51,9 @@ func TestTopUpTakesTheNewestPhotosFirst(t *testing.T) {
 	f.SetTrashed(t, trashed.AssetID, true)
 	f.AddFolderPhoto(t, f.original())
 	f.WithdrawFolder(t)
-	f.request(t, complete, false, PriorityOpen)
+	f.request(t, complete, media.PreviewMedium, PriorityOpen)
 	f.make(t)
-	f.request(t, failed, false, PriorityOpen)
+	f.request(t, failed, media.PreviewMedium, PriorityOpen)
 	if _, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.preview_encode"}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestRetryFailedRevivesEveryFailedPhoto(t *testing.T) {
 	f := newFixture(t)
 	first, second, trashed := f.photo(t), f.photo(t), f.photo(t)
 	for _, photo := range []testsupport.Photo{first, second, trashed} {
-		f.request(t, photo, false, PriorityOpen)
+		f.request(t, photo, media.PreviewMedium, PriorityOpen)
 		if _, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.preview_encode"}); err != nil {
 			t.Fatal(err)
 		}
@@ -204,15 +204,15 @@ func TestTopUpWaitsForAFolderThatIsOutOfReach(t *testing.T) {
 func TestCleanUpDeletesFinishedJobsAfterAWeek(t *testing.T) {
 	f := newFixture(t)
 	finished, failed, forgotten, waiting := f.photo(t), f.photo(t), f.photo(t), f.photo(t)
-	f.request(t, finished, false, PriorityOpen)
+	f.request(t, finished, media.PreviewMedium, PriorityOpen)
 	f.make(t)
 	for _, photo := range []testsupport.Photo{failed, forgotten} {
-		f.request(t, photo, false, PriorityOpen)
+		f.request(t, photo, media.PreviewMedium, PriorityOpen)
 		if _, err := f.queue.Fail(t.Context(), f.claim(t).CurrentLease(), jobs.Failure{Code: "media.preview_encode"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	f.request(t, waiting, false, PriorityOpen)
+	f.request(t, waiting, media.PreviewMedium, PriorityOpen)
 	if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
 		return Forget(t.Context(), tx, []string{forgotten.AssetID})
 	}); err != nil {

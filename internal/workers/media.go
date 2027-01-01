@@ -48,11 +48,6 @@ type mediaInspector interface {
 	Inspect(context.Context, media.InspectionSource) (media.Inspection, error)
 }
 
-// DeepZoomRenderer makes all tiles of one photo.
-type DeepZoomRenderer interface {
-	BeginDeepZoom(context.Context, media.Original, media.DeepZoomPlan) (media.DeepZoomPyramid, error)
-}
-
 // MediaOptions bounds one explicit worker run. A service-mode polling loop can
 // wrap this later without changing job semantics.
 type MediaOptions struct {
@@ -65,12 +60,10 @@ type MediaOptions struct {
 	AtOnce func(context.Context) (int, error)
 	// Memory is for the photos that are read at a time.
 	Memory                 importsettings.Memory
-	DeepZoomRenderer       DeepZoomRenderer
 	Previews               *previews.Repository
 	PreviewRenderer        PreviewRenderer
 	Faces                  *faces.Repository
 	FaceFinder             FaceFinder
-	MaximumTileBytes       int64
 	MaximumSourcePixels    int64
 	MaximumSourceDimension int
 }
@@ -91,13 +84,12 @@ type MediaSummary struct {
 
 // MediaWorker consumes media.inspect jobs using configured opaque stores.
 type MediaWorker struct {
-	catalog          *catalog.Repository
-	jobs             *jobs.Repository
-	stores           map[string]storage.ObjectStore
-	inspector        mediaInspector
-	deepZoomRenderer DeepZoomRenderer
-	sharedMemory     *semaphore.Weighted
-	waitedMemory     *semaphore.Weighted
+	catalog      *catalog.Repository
+	jobs         *jobs.Repository
+	stores       map[string]storage.ObjectStore
+	inspector    mediaInspector
+	sharedMemory *semaphore.Weighted
+	waitedMemory *semaphore.Weighted
 	// waiting is how many photos wait for sharedMemory.
 	waiting atomic.Int32
 	// recoverEvery is mediaRecoveryInterval except in tests.
@@ -142,12 +134,6 @@ func NewMedia(
 	if options.Memory == (importsettings.Memory{}) {
 		options.Memory = importsettings.MemoryOn(computer.Computer{})
 	}
-	if options.MaximumTileBytes == 0 {
-		options.MaximumTileBytes = 512 << 20
-	}
-	if options.MaximumTileBytes < 1 || options.MaximumTileBytes > 2<<30 {
-		return nil, fmt.Errorf("maximum tile bytes must be between 1 and 2147483648")
-	}
 	if (options.MaximumSourcePixels == 0) != (options.MaximumSourceDimension == 0) ||
 		options.MaximumSourcePixels < 0 || options.MaximumSourcePixels > 2_000_000_000 ||
 		options.MaximumSourceDimension < 0 || options.MaximumSourceDimension > 1_000_000 {
@@ -168,7 +154,7 @@ func NewMedia(
 	}
 	worker := &MediaWorker{
 		catalog: catalogRepository, jobs: jobRepository, stores: storeMap,
-		inspector: inspector, deepZoomRenderer: options.DeepZoomRenderer,
+		inspector:    inspector,
 		sharedMemory: semaphore.NewWeighted(options.Memory.Shared), waitedMemory: semaphore.NewWeighted(options.Memory.Waited),
 		recoverEvery: mediaRecoveryInterval, options: options,
 	}
@@ -359,10 +345,6 @@ func (worker *MediaWorker) process(ctx context.Context, job jobs.Job, summary *M
 		return worker.processPictures(jobContext, job, summary, worker.useMarkedFace)
 	case people.JobKind:
 		return worker.processPictures(jobContext, job, summary, worker.sortPeople)
-	case mediaDeepZoomPyramidJobKind:
-		return worker.processDeepZoomPyramid(jobContext, job, summary)
-	case mediaDeepZoomReclaimJobKind:
-		return worker.processDeepZoomReclaim(jobContext, job, summary)
 	default:
 		return worker.recordGenericFailure(jobContext, job.CurrentLease(), jobs.Failure{
 			Code: "media.unsupported_job", Message: "unsupported media job kind", Retryable: false,

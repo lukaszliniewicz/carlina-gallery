@@ -24,8 +24,8 @@ const (
 	// codeWorkerStopped is the failure of a job whose worker stops. Another one can
 	// take it at once.
 	codeWorkerStopped = "media.worker_stopped"
-	// maximumPreviewBytes is far above the largest picture of 2,560 pixels.
-	maximumPreviewBytes = 64 << 20
+	// maximumPreviewBytes is far above the largest picture, which has 64 megapixels.
+	maximumPreviewBytes = 128 << 20
 	// cleanUpTime is how long the deletion of old files may keep the queue from getting
 	// more photos.
 	cleanUpTime = 2 * time.Second
@@ -279,7 +279,7 @@ func (worker *MediaWorker) makePictures(
 			return err
 		}
 		id := ids[len(pictures)]
-		key, err := storage.PreviewObjectKey(id, work.Encoding.Format.Ending())
+		key, err := storage.PreviewObjectKey(id, work.Encoding.For(file.Size).Format.Ending())
 		if err != nil {
 			return err
 		}

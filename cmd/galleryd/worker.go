@@ -143,10 +143,9 @@ func openEmbeddingStores(cfg config.Config) ([]storage.ObjectStore, error) {
 // too large instead of filling the memory. How large a file may be is decided
 // when it comes in, so its bytes are only bound by the highest setting.
 const (
-	maximumImageBytes         = importsettings.LargestAllowedBytes
-	maximumImagePixels  int64 = 250_000_000
-	maximumImageSide          = 65_535
-	maximumPreviewBytes int64 = 512 << 20
+	maximumImageBytes        = importsettings.LargestAllowedBytes
+	maximumImagePixels int64 = 250_000_000
+	maximumImageSide         = 65_535
 
 	// Every program for images has one thread, because there are several at a time.
 	imageToolThreads      = 1
@@ -255,8 +254,8 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 	renderer, err := media.NewRenderer(media.RendererOptions{
 		VIPSCommand: tools.VIPS, ICCProfile: tools.ICCProfile,
 		VIPSConcurrency:    imageToolThreads,
-		MaximumSourceBytes: maximumImageBytes, MaximumOutputBytes: maximumPreviewBytes,
-		PicturesCommand: tools.Pictures, FacesCommand: tools.Faces, FaceModel: tools.FaceModel, SFaceModel: tools.SFaceModel,
+		MaximumSourceBytes: maximumImageBytes,
+		PicturesCommand:    tools.Pictures, FacesCommand: tools.Faces, FaceModel: tools.FaceModel, SFaceModel: tools.SFaceModel,
 		BuffaloLModel: filepath.Join(cfg.ModelDirectory, faces.BuffaloLFile), CameraPictureCommand: tools.LibRaw,
 	})
 	if err != nil {
@@ -293,7 +292,6 @@ func runMediaWorker(args []string, stdout io.Writer, stderr io.Writer) error {
 			Memory:   importsettings.MemoryOn(here),
 			Previews: previewRepository, PreviewRenderer: renderer,
 			Faces: faces.New(pool, jobRepository, previewRepository), FaceFinder: renderer,
-			DeepZoomRenderer: renderer, MaximumTileBytes: maximumPreviewBytes,
 			MaximumSourcePixels:    maximumImagePixels,
 			MaximumSourceDimension: maximumImageSide,
 		},

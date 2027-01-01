@@ -25,7 +25,7 @@ func TestANewJPEGReadOnceIsLikeReadTwice(t *testing.T) {
 	if os.Getenv("CARLINA_PREVIEW_TEST_ENABLED") != "1" {
 		t.Skip("CARLINA_PREVIEW_TEST_ENABLED is not set")
 	}
-	vips, profile, root := cmp.Or(os.Getenv("CARLINA_DEEP_ZOOM_TEST_VIPS"), "vips"), os.Getenv("CARLINA_PREVIEW_TEST_ICC_PROFILE"), t.TempDir()
+	vips, profile, root := cmp.Or(os.Getenv("CARLINA_TEST_VIPS_COMMAND"), "vips"), os.Getenv("CARLINA_PREVIEW_TEST_ICC_PROFILE"), t.TempDir()
 	inspector, err := NewVIPSInspector(InspectionOptions{
 		VIPSCommand: vips, VIPSHeaderCommand: "carlina-vipsheader-fields", RawCaptureMetadataCommand: "carlina-libraw-capabilities",
 		PicturesCommand: PicturesProgram, ICCProfile: profile, TemporaryRoot: root,

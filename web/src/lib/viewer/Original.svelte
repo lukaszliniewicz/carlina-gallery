@@ -1,63 +1,65 @@
 <!--
-  The original in pieces, laid over the preview of an enlarged photo. The server cuts them when somebody looks that closely
-  for the first time.
+  Every pixel of an enlarged photo, laid over its preview: the original itself, or a picture in full size that the server
+  makes if the browser cannot show that or may not have it.
 -->
 <script lang="ts">
+  import { originalOf } from '../photos/actions';
   import type { Photo } from '../photos/api';
-  import { tiles, type Box, type Room } from '../photos/zoom';
-  import { ask } from '../request';
+  import { previewStore, previewURL } from '../previews.svelte';
   import { t } from '../text';
+  import { previewed } from '../ui/picture';
 
-  let { photo, box, room }: { photo: Photo; box: Box; room: Room } = $props();
+  let { photo, needed }: {
+    photo: Photo;
+    /** Somebody looks so closely that the preview has too few pixels. Before that, this only loads. */
+    needed: boolean;
+  } = $props();
 
-  type Answer = { state: string; tiles_total: number; tiles_ready: number; revision_id: string };
+  // If a name promises too much, the picture fails to load, and the server makes one.
+  const shownByBrowsers = /\.(jpe?g|webp)$/i;
+  // Each needs 4 bytes, and a browser on a phone gives up when that is too much. The server has the same limit.
+  const mostPixels = 64_000_000;
 
-  let answer = $state.raw<Answer>();
-  let failed = $state(false);
-  const { id, version } = $derived(photo);
-  // The file may have been replaced since the page has heard of the photo, or since the pieces were cut.
-  const ready = $derived(answer?.state === 'ready' && answer.revision_id === version);
-  const pieces = $derived(ready ? tiles(photo, box, room, window.devicePixelRatio) : []);
+  let refused = $state.raw<string>();
+  let loaded = $state.raw<string>();
+  const { version } = $derived(photo);
+  const itself = $derived(shownByBrowsers.test(photo.name) && photo.width * photo.height <= mostPixels && refused !== version);
+  const known = $derived(previewed(photo));
+  const previews = $derived(previewStore.of(known));
+  const address = $derived(itself ? originalOf(photo.id) : previews.full && previewURL(previews.full));
 
-  $effect(() => {
-    const path = `/api/v1/gallery/assets/${encodeURIComponent(id)}/deep-zoom`;
-    const wanted = version;
-    failed = false;
-    const under = new AbortController();
-    const { signal } = under;
-    let again: ReturnType<typeof setTimeout>;
-    async function look(first: boolean) {
-      try {
-        answer = await (first
-          ? ask<Answer>(`${path}/prepare`, { method: 'POST', body: {}, signal })
-          : ask<Answer>(`${path}/info.json`, { signal }));
-        if (answer.state === 'queued' || answer.state === 'processing') again = setTimeout(() => void look(false), 700);
-        else failed = answer.state !== 'ready' || answer.revision_id !== wanted;
-      } catch {
-        failed = !signal.aborted;
-      }
-    }
-    void look(true);
-    return () => {
-      under.abort();
-      clearTimeout(again);
-    };
-  });
+  $effect(() => (itself ? undefined : previewStore.want(known, 'full')));
+
+  function show({ currentTarget }: Event) {
+    const { naturalWidth, naturalHeight } = currentTarget as HTMLImageElement;
+    // The file may have been replaced since the page has heard of the photo.
+    const other = Math.abs((naturalWidth * photo.height) / (naturalHeight * photo.width) - 1) > 0.01;
+    if (itself && other) refused = version;
+    else loaded = version;
+  }
+
+  function fail() {
+    if (itself) refused = version;
+    else if (previews.full) previewStore.broken(known, previews.full);
+  }
 </script>
 
-{#each pieces as piece (piece.address)}
-  <img
-    src={piece.address} alt="" decoding="async" draggable="false" onerror={(event) => (event.currentTarget as HTMLElement).remove()}
-    style:left="{piece.left * 100}%" style:top="{piece.top * 100}%" style:width="{piece.width * 100}%" style:height="{piece.height * 100}%"
-  />
-{/each}
-{#if !ready}
-  <p role="status">{failed ? t.photo.notSharper : t.photo.sharper(answer?.tiles_total ? Math.floor((answer.tiles_ready / answer.tiles_total) * 100) : 0)}</p>
+{#if address}
+  {#key `${version} ${address}`}
+    <img src={address} alt="" decoding="async" draggable="false" onload={show} onerror={fail} />
+  {/key}
+{/if}
+{#if needed && loaded !== version}
+  <p role="status">{!itself && previews.failed ? t.photo.notSharper : t.photo.sharper}</p>
 {/if}
 
 <style>
   img {
     position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    color: transparent;
   }
 
   /* The slide is moved by a transformation, so this is fixed to the slide. */

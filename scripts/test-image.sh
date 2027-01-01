@@ -17,14 +17,12 @@ for package in media searchmodel; do
   CGO_ENABLED=0 go test -c -tags integration -o "$folder/$package.test" "./internal/$package"
 done
 models=()
-[ $# -lt 2 ] || models=(--volume "$(realpath "$2"):/models:ro" --env CARLINA_SEARCH_MODEL=/models)
+[ $# -lt 2 ] || models=(--volume "$(realpath "$2"):/models:ro,z" --env CARLINA_SEARCH_MODEL=/models)
 
 # The image has no HEIF encoder to make a test file.
-docker run --rm --user 0:0 --workdir /tmp --volume "$folder:/test:ro" \
-  --volume "$PWD/internal/media:/media:ro" \
+docker run --rm --user 0:0 --workdir /tmp --volume "$folder:/test:ro,z" \
+  --volume "$PWD/internal/media:/media:ro,z" \
   --env CARLINA_PREVIEW_TEST_ENABLED=1 \
-  --env CARLINA_DEEP_ZOOM_TEST_ENABLED=1 \
-  --env CARLINA_DEEP_ZOOM_TEST_VIPS=/usr/local/bin/vips \
   --env CARLINA_TEST_VIPS_COMMAND=/usr/local/bin/vips \
   --env CARLINA_TEST_VIPSHEADER_COMMAND=/usr/local/bin/carlina-vipsheader-fields \
   "${models[@]}" --entrypoint sh "$1" -c 'apt-get update -qq &&

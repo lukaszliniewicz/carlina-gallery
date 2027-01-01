@@ -1,4 +1,4 @@
-<!-- One photo on the stage: what is there at once, then the large preview, then the original where it is enlarged. -->
+<!-- One photo on the stage: what is there at once, then the large preview, then the original when it is enlarged. -->
 <script lang="ts">
   import type { Photo } from '../photos/api';
   import { fit, type Box, type Room } from '../photos/zoom';
@@ -23,8 +23,13 @@
   const choices = $derived(pictureChoices(previews, 'viewer'));
   const whole = $derived(fit(photo, room));
   const place = $derived(box ?? whole);
-  const most = $derived(choices.at(-1)?.width ?? 0);
-  const sharper = $derived(box && box.width > whole.width && box.width * window.devicePixelRatio > most * 1.1 && photo.width > most);
+  const most = $derived((choices.at(-1)?.width ?? 0) * 1.1);
+  // Loading begins with the first step towards the photo, and what is there stays until somebody goes on.
+  const closer = $derived(!near && box && box.width > whole.width && (previews.large || previews.failed) && photo.width > most);
+  let opened = $state.raw<string>();
+  $effect(() => {
+    if (closer) opened = photo.id;
+  });
 
   $effect(() => previewStore.want(known, near ? 'next' : 'viewer'));
 </script>
@@ -39,7 +44,7 @@
   {:else}
     <p>{previews.failed ? t.photo.failed : t.photo.preparing}</p>
   {/if}
-  {#if sharper}<Original {photo} box={place} {room} />{/if}
+  {#if !near && opened === photo.id}<Original {photo} needed={place.width * window.devicePixelRatio > most} />{/if}
 </div>
 
 <style>

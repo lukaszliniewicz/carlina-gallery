@@ -58,6 +58,8 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 		var wanted struct {
 			AssetIDs []string `json:"asset_ids"`
 			Large    bool     `json:"large"`
+			// Full also asks for the picture with all pixels.
+			Full bool `json:"full"`
 			// Next asks for the neighbours of an open photo, after what
 			// somebody looks at.
 			Next bool `json:"next"`
@@ -77,7 +79,13 @@ func registerPreviewRoutes(mux *routes, dependencies Dependencies) {
 		if wanted.Next {
 			priority = previews.PriorityNext
 		}
-		photos, err := dependencies.Gallery.RequestPreviews(request.Context(), session.User.ID, session.ID, wanted.AssetIDs, wanted.Large, priority)
+		upTo := media.PreviewMedium
+		if wanted.Full {
+			upTo = media.PreviewFull
+		} else if wanted.Large {
+			upTo = media.PreviewLarge
+		}
+		photos, err := dependencies.Gallery.RequestPreviews(request.Context(), session.User.ID, session.ID, wanted.AssetIDs, upTo, priority)
 		if errors.Is(err, access.ErrSignedOut) {
 			writeError(writer, request, http.StatusUnauthorized, "authentication_required", "authentication is required")
 			return

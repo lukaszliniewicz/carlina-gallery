@@ -71,33 +71,3 @@ export function squareAround({ x, y, width, height }: Area, photo: Photo): Area 
   const part = (start: number, size: number, all: number) => between(0, start + (size - side / all) / 2, 1 - side / all);
   return { x: part(x, width, photo.width), y: part(y, height, photo.height), width: side / photo.width, height: side / photo.height };
 }
-
-export type Tile = Box & { address: string };
-
-const tileSize = 512;
-
-/**
- * The pieces of the original that are on the screen, in shares of the photo. Each level has half the pixels of the one
- * before. The server knows only these pieces, so their addresses have to be exact.
- */
-export function tiles({ id, width, height }: Photo, box: Box, room: Room, density: number): Tile[] {
-  let level = 1;
-  while (width / (level * 2) >= box.width * density) level *= 2;
-  const step = tileSize * level;
-  const ratio = width / box.width;
-  const first = (start: number) => Math.max(0, Math.floor((-start * ratio) / step));
-  const last = (start: number, space: number, size: number) => Math.min(Math.ceil(size / step), Math.ceil(((space - start) * ratio) / step));
-  const found: Tile[] = [];
-  for (let row = first(box.top); row < last(box.top, room.height, height); row += 1) {
-    for (let column = first(box.left); column < last(box.left, room.width, width); column += 1) {
-      const [x, y] = [column * step, row * step];
-      const [w, h] = [Math.min(step, width - x), Math.min(step, height - y)];
-      const region = w === width && h === height ? 'full' : `${x},${y},${w},${h}`;
-      found.push({
-        address: `/api/v1/gallery/assets/${id}/deep-zoom/${region}/${Math.ceil(w / level)},${Math.ceil(h / level)}/0/default.jpg`,
-        left: x / width, top: y / height, width: w / width, height: h / height
-      });
-    }
-  }
-  return found;
-}

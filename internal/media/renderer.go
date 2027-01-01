@@ -13,13 +13,12 @@ import (
 )
 
 // RendererOptions names the supervised libvips command and bounds every private
-// source copy and every tile of a deep zoom.
+// source copy.
 type RendererOptions struct {
 	VIPSCommand        string
 	VIPSConcurrency    int
 	ICCProfile         string
 	MaximumSourceBytes int64
-	MaximumOutputBytes int64
 	TemporaryRoot      string
 	// PicturesCommand is scripts/pictures.c, and FacesCommand scripts/faces.c. The
 	// models are files: FaceModel finds faces, and SFaceModel or BuffaloLModel tells them
@@ -77,12 +76,11 @@ func ClassifyRenderError(err error) (code, message string, retryable bool) {
 	return "media.preview_failed", "preview generation failed", true
 }
 
-// Renderer makes the previews and the deep zoom of a photo: pictures in sRGB, without
-// other metadata, and never larger than the photo.
+// Renderer makes the previews of a photo: pictures in sRGB, without other metadata, and
+// never larger than the photo.
 type Renderer struct {
 	options        RendererOptions
 	runner         commandRunner
-	deepZoomRunner deepZoomCommandRunner
 	profile        []byte
 	detector       faceDetector
 	markedDetector faceDetector
@@ -107,14 +105,8 @@ func newRenderer(options RendererOptions, runner commandRunner) (*Renderer, erro
 	if options.MaximumSourceBytes == 0 {
 		options.MaximumSourceBytes = defaultInspectionMaximumBytes
 	}
-	if options.MaximumOutputBytes == 0 {
-		options.MaximumOutputBytes = 512 << 20
-	}
 	if options.MaximumSourceBytes < 1 || options.MaximumSourceBytes >= int64(^uint64(0)>>1) {
 		return nil, fmt.Errorf("source byte limit must be positive")
-	}
-	if options.MaximumOutputBytes < 1 || options.MaximumOutputBytes > 2<<30 {
-		return nil, fmt.Errorf("output byte limit must be between 1 and 2147483648")
 	}
 	if runner == nil {
 		return nil, fmt.Errorf("render command runner is required")
@@ -134,14 +126,8 @@ func newRenderer(options RendererOptions, runner commandRunner) (*Renderer, erro
 	if err != nil {
 		return nil, fmt.Errorf("sRGB profile is unavailable or invalid")
 	}
-	var deepZoomRunner deepZoomCommandRunner = execDeepZoomCommandRunner{}
-	if options.VIPSConcurrency > 0 {
-		deepZoomRunner = vipsConcurrencyDeepZoomCommandRunner{
-			runner: deepZoomRunner, vipsCommand: options.VIPSCommand, concurrency: options.VIPSConcurrency,
-		}
-	}
 	return &Renderer{
-		options: options, runner: runner, deepZoomRunner: deepZoomRunner, profile: profile,
+		options: options, runner: runner, profile: profile,
 		detector:       newFaceProgram(options.FacesCommand, "find", options.FaceModel, strconv.FormatFloat(minimumFaceScore, 'f', -1, 64)),
 		markedDetector: newFaceProgram(options.FacesCommand, "find", options.FaceModel, strconv.FormatFloat(markedFaceScore, 'f', -1, 64)),
 		describers: map[string]faceDescriber{
@@ -161,19 +147,6 @@ func validateOriginal(source Original, maximumSourceBytes int64) error {
 		return renderFailure("media.source_facts", "the facts of the original are invalid", false)
 	}
 	return nil
-}
-
-func normalizeEncoderVersion(value string) (string, error) {
-	value = strings.TrimSpace(value)
-	if value == "" || len(value) > 200 {
-		return "", fmt.Errorf("invalid encoder version")
-	}
-	for _, character := range value {
-		if character < 0x20 || character == 0x7f {
-			return "", fmt.Errorf("invalid encoder version")
-		}
-	}
-	return value, nil
 }
 
 func writePrivateFile(path string, contents []byte) error {

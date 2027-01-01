@@ -132,7 +132,7 @@ export const en = {
     goneHelp: 'It may have been moved to the trash, or you may not be allowed to see it.',
     failed: 'There is no picture of this photo, because its file could not be read.',
     preparing: 'The picture is being made…',
-    sharper: (done: number) => (done > 0 ? `Loading every detail, ${done}%` : 'Loading every detail…'),
+    sharper: 'Loading every detail…',
     notSharper: 'More detail is not available for this photo.',
 
     date: 'Date',
