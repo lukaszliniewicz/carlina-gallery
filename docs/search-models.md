@@ -60,6 +60,10 @@ only until it is restarted, so the model is seldom asked for the same one again.
 A model of your own is connected by the address and its name, which has to be the name
 the server uses. If it has another one, the page says so.
 
+[Which model finds photos best?](search-model-comparison.md) compares the one of the gallery
+with larger ones: what they find, in English and in Polish, how fast they are, and how much
+memory they need.
+
 The address ends after the name or the port, without `/v1`. It can be the name of a
 container, such as `http://llama:8080`. Plain `http://` works on the same computer, in
 your own network and in a VPN such as Tailscale. Anywhere else it has to be `https://`

@@ -90,6 +90,7 @@ Once the gallery runs, an assistant can
   that.
 - You can choose [another model for the search](docs/search-models.md), or
   [a model that describes your photos](docs/description-models.md), at home or from a provider.
+  I have [compared the search models](docs/search-model-comparison.md) on 3,600 photos.
 
 ## How it is built
 
