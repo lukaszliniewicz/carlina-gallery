@@ -92,7 +92,7 @@ func (repository *Repository) Album(ctx context.Context, userID, id string) (Alb
 func (repository *Repository) albums(ctx context.Context, userID string, id *string) ([]Album, error) {
 	albums := []Album{}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, repository.Model, userID, Selection{})
+		search, err := newSearch(ctx, transaction, repository, userID, Selection{})
 		if err != nil {
 			return err
 		}
@@ -240,7 +240,7 @@ func CheckSmartAlbum(ctx context.Context, transaction pgx.Tx, userID, library, t
 	if selection.mine && !private {
 		return InputError("an album for the library cannot depend on your own favourites or stars")
 	}
-	search, err := newSearch(ctx, transaction, nil, userID, Selection{})
+	search, err := newSearch(ctx, transaction, &Repository{}, userID, Selection{})
 	if err != nil {
 		return err
 	}

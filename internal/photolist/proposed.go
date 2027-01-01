@@ -37,7 +37,7 @@ const maximumProposed = 200
 func (repository *Repository) Proposed(ctx context.Context, userID string) ([]Proposed, error) {
 	names := []Proposed{}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, repository.Model, userID, Selection{})
+		search, err := newSearch(ctx, transaction, repository, userID, Selection{})
 		if err != nil {
 			return err
 		}
@@ -82,7 +82,7 @@ func (repository *Repository) Proposed(ctx context.Context, userID string) ([]Pr
 // ProposedIn returns the photos for which models have proposed a name.
 func (repository *Repository) ProposedIn(ctx context.Context, userID, name string) (ids []string, err error) {
 	err = repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, repository.Model, userID, Selection{})
+		search, err := newSearch(ctx, transaction, repository, userID, Selection{})
 		if err != nil {
 			return err
 		}

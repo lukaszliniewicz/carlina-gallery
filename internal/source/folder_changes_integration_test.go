@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/lukaszliniewicz/carlina-gallery/internal/albums"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelist"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/changelog"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
@@ -934,6 +935,40 @@ func TestWhoSeesWhichFolders(t *testing.T) {
 	want("somebody who looks", viewer, photolist.FolderRights{}, false, "in")
 	g.exec(t, `UPDATE carlina.source_bindings SET may_change = FALSE`)
 	want("the owner of a folder that may only be read", owner, photolist.FolderRights{}, false, "in")
+}
+
+// A folder of the server that is there as a whole has the path "/", as a whole Nextcloud has.
+func TestAWholeFolderOfTheServerHasItsName(t *testing.T) {
+	g := newChanging(t)
+	g.save(t, "in/a.jpg", "a", 0)
+	g.work(t)
+	lists := photolist.New(g.pool)
+	lists.ServerFolder = func(rootID string) string { return "called " + rootID }
+	const name = "called photos"
+	person, photo := g.session.User.ID, g.photo("in/a.jpg")
+	tops, err := lists.Folders(t.Context(), person)
+	if err != nil || len(tops) != 2 || tops[0].Name != name || tops[0].Kind != "server" { // and an empty one in Nextcloud
+		t.Fatalf("the sources are %+v, %v", tops, err)
+	}
+	inside, err := lists.Folder(t.Context(), person, g.at("in"))
+	if err != nil || inside.Name != "in" || len(inside.Path) != 1 || inside.Path[0].Name != name {
+		t.Errorf("the folder in it is %+v, %v", inside, err)
+	}
+	if details, err := lists.Details(t.Context(), person, photo); err != nil || details.File.Source != name || details.File.Folder.Path != "in" {
+		t.Errorf("the photo is in %+v, %v", details.File, err)
+	}
+	found, err := lists.Suggestions(t.Context(), person, "called", "folder", photolist.Selection{})
+	if err != nil || len(found) != 1 || found[0].Label != name {
+		t.Errorf("a search for it finds %+v, %v", found, err)
+	}
+	id, err := albums.NewRepository(g.pool).Create(t.Context(), albums.Actor{UserID: person, SessionID: g.session.ID},
+		albums.New{Name: "All of it", Library: g.library, Selection: []byte(`{"folder": "` + tops[0].ID + `", "subfolders": true}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if album, err := lists.Album(t.Context(), person, id); err != nil || len(album.Fills) != 1 || album.Fills[0].Label != name {
+		t.Errorf("the album with all of it is filled by %+v, %v", album.Fills, err)
+	}
 }
 
 // A photo that cannot be fetched is tried again after its folder has moved, and then given

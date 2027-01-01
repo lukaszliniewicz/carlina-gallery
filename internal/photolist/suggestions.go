@@ -121,7 +121,7 @@ func (repository *Repository) Suggestions(ctx context.Context, userID, text, wan
 	var suggestions []Suggestion
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
 		suggestions = []Suggestion{} // This can be another round.
-		search, err := newSearch(ctx, transaction, repository.Model, userID, selection)
+		search, err := newSearch(ctx, transaction, repository, userID, selection)
 		if err != nil {
 			return err
 		}
@@ -358,7 +358,7 @@ func (search *search) albums(ctx context.Context) ([]thing, error) {
 func (search *search) folders(ctx context.Context) ([]thing, error) {
 	rows, _ := search.transaction.Query(ctx, `
 		SELECT folder.folder_id::text, COALESCE(folder.parent_id::text, ''), CASE WHEN folder.parent_id IS NULL THEN folder.path ELSE ltrim(right(folder.path, -length(top.path)), '/') END,
-			top.path, owner.display_name, library.name
+			top.path, `+rootIDSQL+`, owner.display_name, library.name
 		FROM carlina.source_folders AS folder
 		JOIN carlina.source_folders AS top ON top.source_binding_id = folder.source_binding_id AND top.parent_id IS NULL
 		JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = folder.source_binding_id
@@ -368,15 +368,15 @@ func (search *search) folders(ctx context.Context) ([]thing, error) {
 	var things []thing
 	known, above := map[string]int{}, map[string]string{}
 	var tops, owners, libraries []string
-	var id, parent, path, top, owner, library string
-	if _, err := pgx.ForEachRow(rows, []any{&id, &parent, &path, &top, &owner, &library}, func() error {
-		name := folderName(path)
+	var id, parent, path, top, rootID, owner, library string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &parent, &path, &top, &rootID, &owner, &library}, func() error {
+		name := search.folderName(path, rootID)
 		if parent == "" {
 			path = name
 		}
 		known[id], above[id] = len(things), parent
 		things = append(things, thing{label: path, search: placenames.Searchable(name), condition: map[string]any{"folder": id, "subfolders": true}, source: parent == "", keys: []string{id}})
-		tops, owners, libraries = append(tops, folderName(top)), append(owners, owner), append(libraries, library)
+		tops, owners, libraries = append(tops, search.folderName(top, rootID)), append(owners, owner), append(libraries, library)
 		return nil
 	}); err != nil {
 		return nil, err
@@ -610,7 +610,7 @@ func (repository *Repository) Labels(ctx context.Context, userID, text string) (
 		return labels, err
 	}
 	err := repository.read(ctx, func(transaction pgx.Tx) error {
-		search, err := newSearch(ctx, transaction, repository.Model, userID, Selection{trash: true})
+		search, err := newSearch(ctx, transaction, repository, userID, Selection{trash: true})
 		if err != nil {
 			return err
 		}

@@ -254,6 +254,7 @@ func Run(ctx context.Context, cfg config.Config, build buildinfo.Info, logger *s
 			return fmt.Errorf("reset embedding provider health: %w", searchErr)
 		}
 		lists := photolist.New(pool)
+		lists.ServerFolder = localRoots.Name
 		lists.Model = search.NewTexts(pool, aiSettings, int(cfg.SemanticSearchPerMinute), int(cfg.SemanticSearchConcurrency), logger)
 		photoLists = lists
 		changes := photochanges.New(pool, lists, sourceMutationRepository, tagsRepository, logger)

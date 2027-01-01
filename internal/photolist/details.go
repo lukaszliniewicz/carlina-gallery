@@ -146,7 +146,7 @@ func (repository *Repository) Details(ctx context.Context, userID, id string) (D
 			return ErrNotFound
 		}
 		details.Photo = photos[0]
-		if err := details.read(ctx, transaction, repository.Model, userID); err != nil {
+		if err := details.read(ctx, transaction, repository, userID); err != nil {
 			return fmt.Errorf("read the details of a photo: %w", err)
 		}
 		return nil
@@ -158,12 +158,12 @@ func (repository *Repository) Details(ctx context.Context, userID, id string) (D
 }
 
 // read adds the rest to a photo that this person may see.
-func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Model, userID string) error {
+func (details *Details) read(ctx context.Context, transaction pgx.Tx, repository *Repository, userID string) error {
 	var camera Camera
 	var latitude, longitude *float64
 	var located Location
 	var folder InPath
-	var source string
+	var source, rootID string
 	var placeWithheld bool
 	if err := transaction.QueryRow(ctx, `
 		SELECT CASE photo.taken_from WHEN 'correction' THEN 'person' WHEN 'corrected day' THEN 'person' WHEN 'day in name' THEN 'name' WHEN 'import' THEN '' ELSE photo.taken_from END,
@@ -172,7 +172,7 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 			(SELECT `+placenames.ShownPlaceSQL+` FROM carlina.places AS place WHERE place.place_id = location.place_id),
 			COALESCE(taken_with.camera_make, ''), COALESCE(taken_with.camera_model, ''), COALESCE(taken_with.lens, ''), taken_with.focal_length_mm,
 			taken_with.focal_length_35mm, taken_with.aperture, taken_with.exposure_seconds, taken_with.iso,
-			revision.media_type, revision.byte_length, COALESCE(top.path, ''), COALESCE(folder.folder_id::text, ''), COALESCE(CASE WHEN folder.in_trash AND source_binding.kind = 'nextcloud_dav' THEN rtrim(left(source_object.path, -length(source_object.name)), '/')
+			revision.media_type, revision.byte_length, COALESCE(top.path, ''), `+rootIDSQL+`, COALESCE(folder.folder_id::text, ''), COALESCE(CASE WHEN folder.in_trash AND source_binding.kind = 'nextcloud_dav' THEN rtrim(left(source_object.path, -length(source_object.name)), '/')
 				ELSE replace(folder.path, '/.carlina-trash/', '/') END, ''),
 			COALESCE(said.caption, taken_with.description, taken_with.title, ''),
 			COALESCE((
@@ -196,14 +196,14 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 		WHERE photo.asset_id = $1::uuid`, details.Photo.ID, userID).Scan(
 		&details.TakenFrom, &details.CameraTaken, &latitude, &longitude, &located.Exact, &located.From, &located.Place,
 		&camera.Make, &camera.Model, &camera.Lens, &camera.FocalLength, &camera.FocalLength35mm, &camera.Aperture, &camera.Exposure, &camera.ISO,
-		&details.File.Type, &details.File.Size, &source, &folder.ID, &folder.Path, &details.Caption,
+		&details.File.Type, &details.File.Size, &source, &rootID, &folder.ID, &folder.Path, &details.Caption,
 		&details.AddedBy, &details.May.Change, &details.May.Correct, &details.May.Trash, &details.May.Files, &placeWithheld); err != nil {
 		return err
 	}
 	if details.May.Download = !placeWithheld; placeWithheld {
 		details.May.NoDownload = PlaceWithheld
 	}
-	search := &search{transaction: transaction, model: model, userID: userID}
+	search := &search{transaction: transaction, model: repository.Model, userID: userID, serverFolder: repository.ServerFolder}
 	if space, libraries, err := search.byMeaning(ctx); err != nil {
 		return err
 	} else if len(libraries) > 0 {
@@ -234,7 +234,7 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, model Mode
 	}
 	if folder.ID != "" {
 		folder.Path = strings.Trim(strings.TrimPrefix(folder.Path, source), "/")
-		details.File.Source, details.File.Folder = folderName(source), &folder
+		details.File.Source, details.File.Folder = search.folderName(source, rootID), &folder
 	}
 	if err := details.readSeen(ctx, transaction); err != nil {
 		return err
