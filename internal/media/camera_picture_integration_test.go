@@ -21,7 +21,7 @@ func TestCameraPicturesWithLibvips(t *testing.T) {
 	if os.Getenv("CARLINA_PREVIEW_TEST_ENABLED") != "1" {
 		t.Skip("CARLINA_PREVIEW_TEST_ENABLED is not set")
 	}
-	vips, profile, root := os.Getenv("CARLINA_DEEP_ZOOM_TEST_VIPS"), os.Getenv("CARLINA_PREVIEW_TEST_ICC_PROFILE"), t.TempDir()
+	vips, profile, root := os.Getenv("CARLINA_TEST_VIPS_COMMAND"), os.Getenv("CARLINA_PREVIEW_TEST_ICC_PROFILE"), t.TempDir()
 	inspector, err := NewVIPSInspector(InspectionOptions{
 		VIPSCommand: vips, VIPSHeaderCommand: "carlina-vipsheader-fields", RawCaptureMetadataCommand: "carlina-libraw-capabilities",
 		PicturesCommand: PicturesProgram, ICCProfile: profile, TemporaryRoot: root,
@@ -76,7 +76,7 @@ func TestCameraPicturesWithLibvips(t *testing.T) {
 			}
 			previews := func(what string, original Original) {
 				t.Helper()
-				if err := renderer.RenderPreviews(t.Context(), original, []PreviewSize{PreviewSmall}, balancedJPEG, func(file PreviewFile) error {
+				if err := renderer.RenderPreviews(t.Context(), original, []PreviewSize{PreviewSmall, PreviewFull}, balancedJPEG, func(file PreviewFile) error {
 					looks(what, file.Reader)
 					return nil
 				}); err != nil {
@@ -105,23 +105,6 @@ func TestCameraPicturesWithLibvips(t *testing.T) {
 				t.Fatalf("%v: %s", err, Cause(err))
 			}
 			looks("comparison of the qualities", bytes.NewReader(samples.Pictures[QualityBalanced]))
-
-			plan, err := DeepZoomPlanForDimensions(test.width, test.height)
-			if err != nil {
-				t.Fatal(err)
-			}
-			original.Reader = bytes.NewReader(test.contents)
-			pyramid, err := renderer.BeginDeepZoom(t.Context(), original, plan)
-			if err != nil {
-				t.Fatalf("%v: %s", err, Cause(err))
-			}
-			defer pyramid.Close() //nolint:errcheck
-			tile, err := pyramid.OpenTile(t.Context(), pyramid.Tiles()[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tile.Close() //nolint:errcheck
-			looks("zoom", tile)
 		})
 	}
 	assertEmptyDirectory(t, root)

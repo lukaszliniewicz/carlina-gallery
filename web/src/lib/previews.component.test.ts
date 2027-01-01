@@ -112,6 +112,14 @@ describe('PreviewStore', () => {
     expect(store.of(last).small?.id).toBe('l');
   });
 
+  it('does not ask on and on for the details of a photo in the trash', async () => {
+    const trashed = photo('a', { medium: picture('m', 768), large: picture('l', 2560) });
+    store.want(trashed, 'full');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(questions).toHaveLength(1);
+    expect(store.of(trashed)).toEqual({ ...trashed.previews, failed: true });
+  });
+
   it('forgets everything after signing out, even an answer that is still on its way', async () => {
     const waiting = photo('a');
     answers = { a: { small: picture('a1') } };

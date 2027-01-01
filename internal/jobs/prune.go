@@ -14,8 +14,6 @@ const keepFinished = 7 * 24 * time.Hour
 // job stays while a row does. Uploads are left out: they only lose the pointer.
 var references = []string{
 	"asset_revisions.inspection_job_id",
-	"deep_zoom_evictions.job_id",
-	"deep_zoom_pyramids.job_id",
 	"managed_ingests.job_id",
 	"source_input_holds.job_id",
 	"source_input_reservations.producer_job_id",

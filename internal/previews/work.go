@@ -132,7 +132,11 @@ func PublishNew(ctx context.Context, transaction pgx.Tx, assetID string, made Fi
 			SELECT EXISTS (SELECT FROM carlina.previews WHERE asset_id = $1::uuid AND size = 'large')`, assetID).Scan(&large); err != nil {
 			return fmt.Errorf("look for a large preview: %w", err)
 		}
-		_, err := Request(ctx, transaction, []string{assetID}, large, PriorityNew)
+		upTo := media.PreviewMedium
+		if large {
+			upTo = media.PreviewLarge
+		}
+		_, err := Request(ctx, transaction, []string{assetID}, upTo, PriorityNew)
 		return err
 	}
 	return replace(ctx, transaction, made.Work, made.Pictures)
@@ -140,7 +144,16 @@ func PublishNew(ctx context.Context, transaction pgx.Tx, assetID string, made Fi
 
 // Reserve returns the IDs for the new pictures.
 func (repository *Repository) Reserve(ctx context.Context, work Work) ([]string, error) {
-	return files.Reserve(ctx, repository.pool, work.StoreID, len(work.Sizes), work.Encoding.Format.Ending())
+	return files.Reserve(ctx, repository.pool, work.StoreID, work.endings(work.Sizes))
+}
+
+// endings are those of the names of the files for these sizes.
+func (work Work) endings(sizes []media.PreviewSize) []string {
+	endings := make([]string, len(sizes))
+	for index, size := range sizes {
+		endings[index] = work.Encoding.For(size).Format.Ending()
+	}
+	return endings
 }
 
 // Publish shows the finished pictures instead of older ones and ends the job.
@@ -283,15 +296,15 @@ func LockPhoto(ctx context.Context, transaction pgx.Tx, work Work) error {
 // replace puts the new pictures in the place of older ones of the same size and
 // of all pictures of older revisions.
 func replace(ctx context.Context, transaction pgx.Tx, work Work, pictures []Picture) error {
-	sizes, ids := make([]string, len(pictures)), make([]string, len(pictures))
+	sizes, ids := make([]media.PreviewSize, len(pictures)), make([]string, len(pictures))
 	for index, picture := range pictures {
-		sizes[index], ids[index] = string(picture.Size), picture.ID
+		sizes[index], ids[index] = picture.Size, picture.ID
 	}
 	if err := files.Remove(ctx, transaction, `asset_id = $1::uuid AND (revision_id <> $2::uuid OR size = ANY($3::text[]))`,
 		work.AssetID, work.RevisionID, sizes); err != nil {
 		return fmt.Errorf("remove replaced previews: %w", err)
 	}
-	if err := files.Keep(ctx, transaction, work.StoreID, ids, work.Encoding.Format.Ending()); err != nil {
+	if err := files.Keep(ctx, transaction, work.StoreID, ids, work.endings(sizes)); err != nil {
 		return err
 	}
 	for _, picture := range pictures {
@@ -299,6 +312,7 @@ func replace(ctx context.Context, transaction pgx.Tx, work Work, pictures []Pict
 		if picture.Fingerprint != nil {
 			fingerprint = new(int64(*picture.Fingerprint))
 		}
+		encoding := work.Encoding.For(picture.Size)
 		if _, err := transaction.Exec(ctx, `
 			INSERT INTO carlina.previews (
 				preview_id, library_id, asset_id, revision_id, store_id, size, width, height, byte_length, sha256, made_with, fingerprint,
@@ -306,7 +320,7 @@ func replace(ctx context.Context, transaction pgx.Tx, work Work, pictures []Pict
 			) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 			picture.ID, work.LibraryID, work.AssetID, work.RevisionID, work.StoreID, picture.Size,
 			picture.Width, picture.Height, picture.Bytes, picture.SHA256, work.round, fingerprint,
-			work.Encoding.Format, work.Encoding.For(picture.Size).Quality); err != nil {
+			encoding.Format, encoding.Quality); err != nil {
 			return fmt.Errorf("record preview: %w", err)
 		}
 	}

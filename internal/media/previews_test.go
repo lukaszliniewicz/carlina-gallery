@@ -47,6 +47,22 @@ func TestPreviewEdge(t *testing.T) {
 }
 
 // The numbers in MiB are what the programs of the gallery needed at most for such a file.
+func TestPreviewInFullSizeHasAllPixelsUpToALimit(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ width, height, want int }{
+		{6000, 4000, 6000},
+		{4000, 6000, 6000},
+		{9600, 6600, 9600},  // 63 megapixels
+		{12000, 9000, 9237}, // 108 megapixels become 64
+		{70000, 500, 65500}, // as long as a JPEG can be
+		{1, 1, 1},
+	} {
+		if got := previewEdge(PreviewFull, test.width, test.height); got != test.want {
+			t.Errorf("%dx%d: %d pixels, want %d", test.width, test.height, got, test.want)
+		}
+	}
+}
+
 func TestPhotoMemoryIsEnoughForTheHardestFiles(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -224,8 +240,14 @@ func TestPreviewsAreWrittenAsChosen(t *testing.T) {
 			}
 			renderer, _ := previewRenderer(t, &previewRunner{})
 			err := renderer.RenderPreviews(t.Context(), previewSource([]byte("photo"), 6000, 4000, imageformat.FormatJPEG),
-				[]PreviewSize{PreviewSmall, PreviewMedium, PreviewLarge}, chosen, func(file PreviewFile) error {
+				[]PreviewSize{PreviewSmall, PreviewMedium, PreviewLarge, PreviewFull}, chosen, func(file PreviewFile) error {
 					name, err := io.ReadAll(file.Reader)
+					if file.Size == PreviewFull {
+						if want := "full.jpg[jpegli=88]"; !strings.HasPrefix(string(name), want) {
+							t.Errorf("%v: %s, want %s", chosen, name, want)
+						}
+						return err
+					}
 					if want := string(file.Size) + format.Ending() + "["; !strings.HasPrefix(string(name), want) {
 						t.Errorf("%v: %s, want %s", chosen, name, want)
 					}

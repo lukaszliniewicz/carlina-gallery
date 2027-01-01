@@ -10,16 +10,18 @@ export type Previews = {
   medium?: Preview;
   /** 2,560 pixels on the longer side, made when somebody opens the photo. */
   large?: Preview;
+  /** All pixels, made when somebody looks closely at a photo that the browser cannot show itself. */
+  full?: Preview;
   /** The server gave up on this photo, for example because the file is damaged. */
   failed?: boolean;
 };
 
 export type PreviewedPhoto = { asset_id: string; revision_id: string; previews: Previews };
 
-/** `card` needs any picture, `viewer` the large one, and `next` the large one after everybody else's. */
-export type PreviewNeed = 'card' | 'viewer' | 'next';
+/** `card` needs any picture, `viewer` the large one, `full` the one with all pixels, and `next` the large one after everybody else's. */
+export type PreviewNeed = 'card' | 'viewer' | 'full' | 'next';
 
-const SIZES = ['small', 'medium', 'large'] as const;
+const SIZES = ['small', 'medium', 'large', 'full'] as const;
 type Size = (typeof SIZES)[number];
 
 const PHOTOS_PER_REQUEST = 100;
@@ -111,7 +113,8 @@ export class PreviewStore {
   private isOpen({ photo, need }: Want): boolean {
     const known = this.of(photo);
     if (known.failed) return false;
-    return need === 'card' ? !known.small && !known.medium : !known.large;
+    if (need === 'card') return !known.small && !known.medium;
+    return need === 'full' ? !known.full : !known.large;
   }
 
   private askSoon(delay = 50) {
@@ -127,7 +130,7 @@ export class PreviewStore {
     this.asking = true;
     const token = this.csrfToken;
     try {
-      for (const need of ['card', 'viewer', 'next'] as const) {
+      for (const need of ['card', 'viewer', 'full', 'next'] as const) {
         const wanted = open.filter((want) => want.need === need);
         // eslint-disable-next-line svelte/prefer-svelte-reactivity -- Only removes repeated photos.
         const photos = [...new Map(wanted.map(({ photo }) => [photo.asset_id, photo])).values()].slice(0, PHOTOS_PER_REQUEST);
@@ -148,12 +151,17 @@ export class PreviewStore {
     const response = await fetch('/api/v1/previews/requests', {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-      body: JSON.stringify({ asset_ids: photos.map((photo) => photo.asset_id), large: need !== 'card', next: need === 'next' })
+      body: JSON.stringify({ asset_ids: photos.map((photo) => photo.asset_id), large: need !== 'card', full: need === 'full' || undefined, next: need === 'next' })
     });
     if (!response.ok) throw new Error(`previews: ${response.status}`);
     const answer = (await response.json()) as { photos: PreviewedPhoto[] };
     if (csrfToken !== this.csrfToken) return;
     for (const photo of answer.photos) this.made.set(photo.revision_id, photo.previews);
+    if (need !== 'full') return;
+    // There is none for a photo in the trash, or one that this person may not see any more.
+    for (const photo of photos) {
+      if (!answer.photos.some((known) => known.revision_id === photo.revision_id)) this.made.set(photo.revision_id, { ...this.of(photo), failed: true });
+    }
   }
 }
 

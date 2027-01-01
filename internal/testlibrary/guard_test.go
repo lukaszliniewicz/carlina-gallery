@@ -196,7 +196,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 			if err != nil {
 				return 0, err
 			}
-			photos, err := browser.RequestPreviews(ctx, user, session, page, false, previews.PriorityOpen)
+			photos, err := browser.RequestPreviews(ctx, user, session, page, media.PreviewMedium, previews.PriorityOpen)
 			return len(photos), err
 		}, 60},
 		{"permission for one preview", 100, func(ctx context.Context, pool *pgxpool.Pool) (int, error) {

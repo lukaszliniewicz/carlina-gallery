@@ -17,6 +17,9 @@ const (
 	// searches.
 	cleanUpBatch = 100
 	jobBatch     = 1000
+	// keepFull is how long a picture in full size stays. It is as large as all others of
+	// the photo together, and made again in a second.
+	keepFull = 30 * 24 * time.Hour
 )
 
 // backlog has the photos that lack a picture they should have, by the rule of missing.
@@ -58,7 +61,7 @@ func countOthers(ctx context.Context, database interface {
 		SELECT count(DISTINCT preview.asset_id)
 		FROM carlina.previews AS preview
 		JOIN carlina.assets AS asset ON asset.asset_id = preview.asset_id AND asset.current_revision_id = preview.revision_id
-		WHERE asset.state = 'active' AND preview.made_with >= $1
+		WHERE asset.state = 'active' AND preview.size <> 'full' AND preview.made_with >= $1
 		  AND (preview.format, preview.quality) <> ($2::text, CASE preview.size WHEN 'large' THEN $3::text ELSE $4::text END)`,
 		chosen.Round, chosen.Format, chosen.Quality, chosen.For(media.PreviewSmall).Quality).Scan(&others)
 	if err != nil {
@@ -79,7 +82,7 @@ func (repository *Repository) TopUp(ctx context.Context) (complete bool, err err
 		if assetIDs, complete, err = backlog.Next(ctx, transaction, backlogArguments(chosen)...); err != nil {
 			return err
 		}
-		_, err = Request(ctx, transaction, assetIDs, false, PriorityRest)
+		_, err = Request(ctx, transaction, assetIDs, media.PreviewMedium, PriorityRest)
 		return err
 	})
 	if err != nil {
@@ -137,8 +140,8 @@ func (repository *Repository) RetryFailed(ctx context.Context, actor settings.Ac
 	return nil
 }
 
-// CleanUp removes files that nothing refers to any more once they are due, and
-// finished jobs of every kind after a week. deleteFile returns no error for a file that is
+// CleanUp removes files that nothing refers to any more once they are due, pictures in full
+// size after a month, and finished jobs of every kind after a week. deleteFile returns no error for a file that is
 // already gone. Files that cannot be deleted stay on the list for another hour.
 //
 // It stops at the end of its time and reports whether it was done by then. After
@@ -146,6 +149,13 @@ func (repository *Repository) RetryFailed(ctx context.Context, actor settings.Ac
 func (repository *Repository) CleanUp(
 	ctx context.Context, end time.Time, deleteFile func(ctx context.Context, storeKey, objectKey string) error,
 ) (complete bool, err error) {
+	if err := pgx.BeginFunc(ctx, repository.pool, func(transaction pgx.Tx) error {
+		return files.Remove(ctx, transaction, `preview_id IN (
+			SELECT preview_id FROM carlina.previews WHERE size = 'full' AND created_at < now() - $1::interval
+			LIMIT $2 FOR UPDATE SKIP LOCKED)`, keepFull, cleanUpBatch)
+	}); err != nil {
+		return false, fmt.Errorf("remove old previews in full size: %w", err)
+	}
 	var postponed int
 	for deleted := cleanUpBatch; deleted == cleanUpBatch && time.Now().Before(end); {
 		var failed int

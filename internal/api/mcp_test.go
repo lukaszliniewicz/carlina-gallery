@@ -74,7 +74,7 @@ func testPicture(width, height int) []byte {
 	return picture.Bytes()
 }
 
-func (*wholeGallery) RequestPreviews(_ context.Context, _, _ string, ids []string, _ bool, _ int16) (photos []catalog.PreviewedPhoto, err error) {
+func (*wholeGallery) RequestPreviews(_ context.Context, _, _ string, ids []string, _ media.PreviewSize, _ int16) (photos []catalog.PreviewedPhoto, err error) {
 	for _, id := range ids {
 		if id != authTestUUID(49) {
 			photos = append(photos, catalog.PreviewedPhoto{AssetID: id, Previews: previews.Set{Medium: &previews.Preview{ID: "m"}, Large: &previews.Preview{ID: "l"}}})
@@ -642,9 +642,9 @@ type endingGallery struct {
 	end func()
 }
 
-func (gallery *endingGallery) RequestPreviews(ctx context.Context, userID, sessionID string, ids []string, large bool, priority int16) ([]catalog.PreviewedPhoto, error) {
+func (gallery *endingGallery) RequestPreviews(ctx context.Context, userID, sessionID string, ids []string, upTo media.PreviewSize, priority int16) ([]catalog.PreviewedPhoto, error) {
 	defer gallery.end()
-	return gallery.wholeGallery.RequestPreviews(ctx, userID, sessionID, ids, large, priority)
+	return gallery.wholeGallery.RequestPreviews(ctx, userID, sessionID, ids, upTo, priority)
 }
 
 func TestProgramsFindNoOtherWayToSignIn(t *testing.T) {

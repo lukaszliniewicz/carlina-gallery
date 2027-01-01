@@ -22,8 +22,15 @@ type Set struct {
 	Small  *Preview `json:"small,omitempty"`
 	Medium *Preview `json:"medium,omitempty"`
 	Large  *Preview `json:"large,omitempty"`
+	Full   *Preview `json:"full,omitempty"`
 	// Failed says that the last attempt to make previews was given up.
 	Failed bool `json:"failed,omitempty"`
+}
+
+// Complete says whether all pictures up to this size are there.
+func (set Set) Complete(upTo media.PreviewSize) bool {
+	wanted := payloadFor(upTo)
+	return set.Small != nil && set.Medium != nil && (set.Large != nil || !wanted.Large) && (set.Full != nil || !wanted.Full)
 }
 
 // ForRevisions returns the previews of photos that the caller may show. A
@@ -52,6 +59,8 @@ func ForRevisions(ctx context.Context, transaction pgx.Tx, revisionIDs []string)
 			set.Medium = &found
 		case string(media.PreviewLarge):
 			set.Large = &found
+		case string(media.PreviewFull):
+			set.Full = &found
 		default:
 			set.Failed = true
 		}
@@ -145,7 +154,7 @@ func (repository *Repository) MissingFile(ctx context.Context, previewID string)
 		}
 		// The picture could be made once, so an earlier failure is no reason to
 		// leave it out now. The job is locked before the row, as in Publish.
-		if _, err := request(ctx, transaction, []string{assetID}, jobPayload{Large: size == media.PreviewLarge}, PriorityOpen, true); err != nil {
+		if _, err := request(ctx, transaction, []string{assetID}, payloadFor(size), PriorityOpen, true); err != nil {
 			return err
 		}
 		return files.Remove(ctx, transaction, `preview_id = $1::uuid`, previewID)

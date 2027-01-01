@@ -34,7 +34,7 @@ func TestAProgramThatDoesNotStart(t *testing.T) {
 			"an inspection": func(ctx context.Context, err error, output []byte) error {
 				return classifyCommandFailure(ctx, err, output, "media.decode_failed", "broken", false)
 			},
-			"a preview": classifyRenderCommandFailure, "zooming": classifyDeepZoomCommandFailure,
+			"a preview": classifyRenderCommandFailure,
 		} {
 			if code, _, retryable := ClassifyRenderError(classify(t.Context(), err, nil)); code != "media.tool_unavailable" || !retryable {
 				t.Errorf("%s: %s ends with %s, retryable %t", name, what, code, retryable)

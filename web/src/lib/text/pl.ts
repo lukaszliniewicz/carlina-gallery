@@ -122,7 +122,7 @@ export const pl: Text = {
     goneHelp: 'Mogło trafić do kosza albo nie masz do niego dostępu.',
     failed: 'Nie ma podglądu tego zdjęcia, bo nie udało się odczytać pliku.',
     preparing: 'Podgląd właśnie powstaje…',
-    sharper: (done) => (done > 0 ? `Wczytywanie wszystkich szczegółów, ${done}%` : 'Wczytywanie wszystkich szczegółów…'),
+    sharper: 'Wczytywanie wszystkich szczegółów…',
     notSharper: 'Więcej szczegółów tego zdjęcia nie ma.',
 
     date: 'Data',

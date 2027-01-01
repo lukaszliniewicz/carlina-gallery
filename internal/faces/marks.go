@@ -123,7 +123,7 @@ func (repository *Repository) PublishMark(
 		if !exists {
 			return previews.ErrGone
 		}
-		if err := files.Keep(ctx, transaction, work.StoreID, []string{faceID}, ".jpg"); err != nil {
+		if err := files.Keep(ctx, transaction, work.StoreID, []string{faceID}, []string{".jpg"}); err != nil {
 			return err
 		}
 		var landmarks any
