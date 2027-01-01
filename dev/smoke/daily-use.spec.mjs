@@ -722,7 +722,7 @@ test('have photos described by a model of my own', async ({ page }, testInfo) =>
 
     await page.goto('/settings/library');
     // Each library shows up when its answer is there, so their order changes at first.
-    const consent = page.getByRole('article', { name: 'Descriptions in Development Photos', exact: true }).getByRole('group', { name: 'Which photos may stand-in have?' });
+    const consent = page.getByRole('article', { name: 'AI services in Development Photos', exact: true }).getByRole('group', { name: 'Which photos may stand-in have?' });
     const uploaded = consent.getByRole('checkbox', { name: 'Uploaded photos' });
     await uploaded.check();
     await page.screenshot({ path: testInfo.outputPath('consent.png'), fullPage: true });
