@@ -44,7 +44,11 @@ export const pl: Text = {
     people: 'Osoby',
     folders: 'Foldery',
     places: 'Miejsca',
-    trash: 'Kosz'
+    trash: 'Kosz',
+    settings: 'Ustawienia',
+    back: 'Wróć do galerii',
+    narrower: 'Zwęź',
+    wider: 'Poszerz'
   },
 
   photos: {

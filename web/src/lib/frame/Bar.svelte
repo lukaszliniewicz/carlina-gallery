@@ -31,7 +31,7 @@
     display: flex;
     align-items: center;
     height: var(--bar);
-    padding: 0 16px 0 8px;
+    padding: 0 16px 0 var(--start);
     gap: 14px;
     background: var(--ground);
   }

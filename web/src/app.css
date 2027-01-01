@@ -23,8 +23,23 @@
   --text: 'Atkinson Hyperlegible Next Variable', system-ui, sans-serif;
   --title: 'Familjen Grotesk Variable', system-ui, sans-serif;
 
-  --side: 208px;
+  /* The places of the gallery, and beside them what belongs to one of them, such as the list of settings. */
+  --places: 208px;
+  --column: 0px;
+  --side: calc(var(--places) + var(--column));
   --bar: 68px;
+  /* The distance of a page from the sidebar. */
+  --start: 8px;
+}
+
+:root[data-side='narrow'] {
+  --places: 84px;
+}
+
+:root[data-column] {
+  --places: 84px;
+  --column: 248px;
+  --start: 32px;
 }
 
 :root[data-theme='light'] {
@@ -37,13 +52,21 @@
 
 @media (max-width: 1120px) {
   :root {
-    --side: 84px;
+    --places: 84px;
+  }
+
+  /* There is no room for both. */
+  :root[data-column] {
+    --places: 0px;
   }
 }
 
 @media (max-width: 700px) {
-  :root {
-    --side: 0px;
+  :root,
+  :root[data-side],
+  :root[data-column] {
+    --places: 0px;
+    --column: 0px;
     --bar: 60px;
   }
 }

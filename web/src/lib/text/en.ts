@@ -45,7 +45,12 @@ export const en = {
     people: 'People',
     folders: 'Folders',
     places: 'Places',
-    trash: 'Trash'
+    trash: 'Trash',
+    settings: 'Settings',
+    back: 'Back to the gallery',
+    /** For the sidebar */
+    narrower: 'Narrower',
+    wider: 'Wider'
   },
 
   photos: {

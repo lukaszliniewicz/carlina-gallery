@@ -2,8 +2,8 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
 
-  // Small screens show the list of settings here. Beside it, wide ones have room for the first page.
+  // A phone shows the list of settings here. Others have it in the sidebar, and room for the first page.
   onMount(() => {
-    if (matchMedia('(min-width: 901px)').matches) void goto('/settings/account', { replace: true });
+    if (matchMedia('(min-width: 701px)').matches) void goto('/settings/account', { replace: true });
   });
 </script>

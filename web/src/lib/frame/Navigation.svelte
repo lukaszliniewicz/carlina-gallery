@@ -1,6 +1,12 @@
+<!--
+  The sidebar with the places of the gallery. The settings have a list of their own beside them, and where there is no room
+  for both, that list takes their place. A phone has the places at its lower edge.
+-->
 <script lang="ts">
   import { page } from '$app/state';
+  import { isNarrow, setNarrow } from '../appearance';
   import { session } from '../session.svelte';
+  import SettingsList from '../settings/SettingsList.svelte';
   import { t } from '../text';
   import Icon, { type IconName } from '../ui/Icon.svelte';
   import Thistle from '../ui/Thistle.svelte';
@@ -12,31 +18,54 @@
     ...(session.config?.people ? [{ address: '/people', name: t.pages.people, icon: 'people' as const }] : []),
     { address: '/folders', name: t.pages.folders, icon: 'folder' },
     { address: '/places', name: t.pages.places, icon: 'place' },
-    { address: '/trash', name: t.pages.trash, icon: 'trash' }
+    { address: '/trash', name: t.pages.trash, icon: 'trash' },
+    { address: '/settings', name: t.pages.settings, icon: 'settings' }
   ]);
   /** An album is still among the albums. */
   const here = $derived(`/${page.url.pathname.split('/')[1]}`);
+  const column = $derived(here === '/settings');
+  let narrow = $state(isNarrow());
+  /** Where somebody was before the list took the place of the others. */
+  let before = $state('/');
+
+  $effect.pre(() => {
+    if (!column) {
+      before = page.url.pathname + page.url.search;
+      return;
+    }
+    document.documentElement.dataset.column = '';
+    return () => delete document.documentElement.dataset.column;
+  });
+
+  function toggle() {
+    narrow = !narrow;
+    setNarrow(narrow);
+  }
 </script>
 
-<nav class={{ many: places.length > 6 }} aria-label={t.pages.main}>
-  <a class="home" href="/" aria-label={t.gallery}><Thistle /><b>Carlina</b></a>
-  {#each places as { address, name, icon } (address)}
-    <a
-      class={['place', icon]} href={address} aria-current={here === address ? 'page' : undefined}
-    ><Icon name={icon} />{name}</a>
-  {/each}
-</nav>
+<div class={['side', { column }]}>
+  <nav class={['places', { many: places.length > 7 }]} aria-label={t.pages.main}>
+    <a class="home" href="/" aria-label={t.gallery}><Thistle /><b>Carlina</b></a>
+    {#each places as { address, name, icon } (address)}
+      <a class={['place', icon]} href={address} aria-current={here === address ? 'page' : undefined}><Icon name={icon} />{name}</a>
+    {/each}
+    <button class="place width" type="button" onclick={toggle}><Icon name="side" />{narrow ? t.pages.wider : t.pages.narrower}</button>
+  </nav>
+  {#if column}
+    <div class="list">
+      <a class="back" href={before}><Icon name="back" />{t.pages.back}</a>
+      <SettingsList />
+    </div>
+  {/if}
+</div>
 
 <style>
-  nav {
+  .side {
     position: fixed;
     inset: 0 auto 0 0;
     z-index: 5;
     display: flex;
-    flex-direction: column;
     width: var(--side);
-    padding: 14px 10px;
-    gap: 2px;
     background: var(--ground);
   }
 
@@ -44,8 +73,20 @@
     text-decoration: none;
   }
 
+  /* Whether there is room for whole lines depends on the width of the places alone. */
+  .places {
+    display: flex;
+    flex-direction: column;
+    width: var(--places);
+    overflow-y: auto;
+    padding: 14px 10px;
+    gap: 2px;
+    container: places / inline-size;
+  }
+
   .home {
     display: flex;
+    flex: none;
     align-items: center;
     padding: 4px 10px 18px;
     gap: 10px;
@@ -54,6 +95,7 @@
 
   .place {
     display: flex;
+    flex: none;
     align-items: center;
     min-height: 44px;
     padding: 0 12px;
@@ -75,11 +117,27 @@
     margin-top: auto;
   }
 
-  @media (max-width: 1120px) {
-    nav {
-      padding: 12px 6px;
-    }
+  .width {
+    color: var(--quiet);
+  }
 
+  /* A narrow one is all there is room for beside the list. */
+  .column .width {
+    display: none;
+  }
+
+  .list {
+    width: var(--column);
+    overflow-y: auto;
+    padding: 14px 12px 24px;
+    border-inline: 1px solid var(--line);
+  }
+
+  .back {
+    display: none;
+  }
+
+  @container places (max-width: 120px) {
     .home {
       justify-content: center;
       padding: 4px 0 14px;
@@ -93,31 +151,71 @@
       flex-direction: column;
       justify-content: center;
       min-height: 58px;
+      margin-inline: -4px;
       padding: 0;
       gap: 3px;
       font-size: 14px;
     }
   }
 
+  @media (max-width: 1120px) {
+    .column .places,
+    .width {
+      display: none;
+    }
+
+    .list {
+      border-left: 0;
+    }
+
+    .back {
+      display: flex;
+      align-items: center;
+      min-height: 44px;
+      margin-bottom: 14px;
+      padding: 0 12px;
+      gap: 12px;
+      border-radius: 8px;
+      font-weight: 600;
+    }
+
+    .back:hover {
+      background: var(--panel);
+    }
+  }
+
   @media (max-width: 700px) {
-    nav {
+    .side {
       inset: auto 0 0;
-      flex-direction: row;
       width: auto;
-      padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
       border-top: 1px solid var(--line);
     }
 
-    /* These are in the person's own menu. A phone has room for five. */
+    .places,
+    .column .places {
+      display: flex;
+      flex-direction: row;
+      width: 100%;
+      padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+    }
+
+    /* These are in the person's own menu, or on the page itself. A phone has room for five. */
     .home,
     .trash,
-    .many .folder {
+    .settings,
+    .many .folder,
+    .list {
       display: none;
     }
 
     .place {
       flex: 1;
+      flex-direction: column;
+      justify-content: center;
       min-height: 54px;
+      margin: 0;
+      padding: 0;
+      gap: 3px;
       font-size: 13px;
     }
   }
