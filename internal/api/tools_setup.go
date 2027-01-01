@@ -124,6 +124,7 @@ type shownModel struct {
 	Service     string `json:"service"`
 	Name        string `json:"name"`
 	Describes   bool   `json:"describes,omitempty"`
+	LooksAgain  bool   `json:"looks_again,omitempty"`
 	Problem     string `json:"problem,omitempty"`
 }
 
@@ -250,10 +251,13 @@ func modelsOf(services []aisettings.Provider) []shownModel {
 	models := []shownModel{}
 	for _, service := range services {
 		for _, model := range service.Models {
-			models = append(models, shownModel{model.SpaceID, service.Key, model.Name, service.CanDescribe, string(model.Problem)})
+			models = append(models, shownModel{SearchModel: model.SpaceID, Service: service.Key, Name: model.Name, Describes: service.CanDescribe, Problem: string(model.Problem)})
+		}
+		if service.Judges != nil {
+			models = append(models, shownModel{Service: service.Key, Name: service.Judges.Model, LooksAgain: true, Problem: string(service.Judges.Problem)})
 		}
 		if service.Describes != nil {
-			models = append(models, shownModel{"", service.Key, service.Describes.Model, true, string(service.Describes.Problem)})
+			models = append(models, shownModel{Service: service.Key, Name: service.Describes.Model, Describes: true, Problem: string(service.Describes.Problem)})
 		}
 	}
 	return models

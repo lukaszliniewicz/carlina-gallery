@@ -60,15 +60,24 @@ func tryAgain(request *http.Request, dependencies Dependencies, provider string)
 	}
 }
 
-// writeConsents answers with the providers that can describe photos. What belongs to
-// search has its place in the settings of search.
+// writeConsents answers with the providers that can describe photos or look at them again.
+// What belongs to the first look of a search has its place in the settings of search.
 func writeConsents(writer http.ResponseWriter, request *http.Request, dependencies Dependencies, userID string) {
 	describers, err := dependencies.AISettings.Describers(request.Context())
 	if err != nil {
 		writeConsentError(writer, request, dependencies, err)
 		return
 	}
-	known, err := dependencies.Consents.Library(request.Context(), userID, request.PathValue("libraryID"), keysOf(describers))
+	keys := keysOf(describers)
+	judges, err := dependencies.AISettings.Judges(request.Context())
+	if err != nil {
+		writeConsentError(writer, request, dependencies, err)
+		return
+	}
+	for _, judge := range judges {
+		keys = append(keys, judge.Key)
+	}
+	known, err := dependencies.Consents.Library(request.Context(), userID, request.PathValue("libraryID"), keys)
 	if err != nil {
 		writeConsentError(writer, request, dependencies, err)
 		return

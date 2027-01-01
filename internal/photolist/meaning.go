@@ -83,6 +83,23 @@ type unaskedTexts struct {
 
 func (unaskedTexts) Error() string { return "the model does not know these texts yet" }
 
+// Best are the photos that fit the words in a selection best, the best ones first.
+type Best struct {
+	Words string
+	// Album is the library of the smart album that the words come from, if they do.
+	Album  string
+	Photos []Photo
+}
+
+// Best returns at most as many photos as the limit says.
+func (repository *Repository) Best(ctx context.Context, userID string, selection Selection, limit int) (Best, error) {
+	page, err := repository.Page(ctx, userID, Query{Selection: selection, Sort: "meaning", Limit: limit})
+	if err == nil && page.words == "" && len(page.Missing) == 0 {
+		err = InputError(`this needs a condition "meaning" with words`)
+	}
+	return Best{Words: page.words, Album: page.album, Photos: page.Photos}, err
+}
+
 func searchText(text string) (string, bool) {
 	text = strings.TrimSpace(norm.NFC.String(text))
 	return text, text != "" && utf8.RuneCountInString(text) <= maximumTextLength && !strings.ContainsFunc(text, unicode.IsControl)

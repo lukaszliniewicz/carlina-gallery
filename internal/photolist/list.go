@@ -72,6 +72,10 @@ type Page struct {
 	Unprepared int `json:"unprepared,omitempty"`
 	// Missing names what the selection asks for and is gone.
 	Missing []map[string]string `json:"missing,omitempty"`
+
+	// words are those that the order "meaning" is about, if it is about words, and album is
+	// the library of the smart album that they come from.
+	words, album string
 }
 
 type Months struct {
@@ -198,6 +202,9 @@ func (repository *Repository) Page(ctx context.Context, userID string, query Que
 		if query.Sort == "meaning" {
 			if err := search.inOrder(); err != nil {
 				return err
+			}
+			if len(search.rankings) == 1 {
+				page.words, page.album = search.rankings[0].text, search.rankings[0].album
 			}
 			if place == nil {
 				if page.Unprepared, err = search.unprepared(ctx); err != nil {

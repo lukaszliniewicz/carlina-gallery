@@ -32,6 +32,10 @@ type ProviderConfig struct {
 	Spaces         []SpaceConfig       `json:"spaces"`
 	// Describes is the model of an OpenAI-compatible provider, which has no spaces.
 	Describes *DescribingModel `json:"describes,omitempty"`
+	// Judges is the model of a provider for a second look, which has no spaces either.
+	Judges *JudgingModel `json:"judges,omitempty"`
+	// Speed is what the last test of it has shown, if there was one.
+	Speed *Speed `json:"speed,omitempty"`
 
 	timeout      time.Duration
 	configDigest string
@@ -72,14 +76,19 @@ func (provider ProviderConfig) Normalize() (ProviderConfig, error) {
 	if err != nil {
 		return ProviderConfig{}, err
 	}
-	if (provider.Kind == search.ProviderOpenAICompatible) != (provider.Describes != nil) {
+	if (provider.Kind == search.ProviderOpenAICompatible) != (provider.Describes != nil) ||
+		(provider.Kind == search.ProviderSecondLook) != (provider.Judges != nil) {
 		return ProviderConfig{}, fmt.Errorf("provider %q must have a model of its kind", provider.Key)
 	}
 	if provider.Describes != nil && len(provider.Spaces) == 0 {
 		provider.Describes, err = provider.Describes.normalize()
 		return provider, err
 	}
-	if len(provider.Spaces) < 1 || len(provider.Spaces) > 32 || provider.Describes != nil {
+	if provider.Judges != nil && len(provider.Spaces) == 0 {
+		provider.Judges, err = provider.Judges.normalize()
+		return provider, err
+	}
+	if len(provider.Spaces) < 1 || len(provider.Spaces) > 32 || provider.Describes != nil || provider.Judges != nil {
 		return ProviderConfig{}, fmt.Errorf("embedding provider %q must define between 1 and 32 spaces", provider.Key)
 	}
 	provider.Spaces = append([]SpaceConfig(nil), provider.Spaces...)
@@ -125,7 +134,7 @@ func (provider ProviderConfig) normalizeTransport() (ProviderConfig, error) {
 		return ProviderConfig{}, fmt.Errorf("embedding provider %q max_image_bytes must be between 64 KiB and 64 MiB", provider.Key)
 	}
 	switch provider.Kind {
-	case search.ProviderLlamaCPP, search.ProviderOpenAIMultimodal, search.ProviderOpenAICompatible:
+	case search.ProviderLlamaCPP, search.ProviderOpenAIMultimodal, search.ProviderOpenAICompatible, search.ProviderSecondLook:
 		if provider.Location != "" {
 			return ProviderConfig{}, fmt.Errorf("embedding provider %q must not have a location", provider.Key)
 		}
@@ -170,7 +179,8 @@ func (provider ProviderConfig) destinationDigest() string {
 
 // NormalizeEndpoint accepts the address of a server without a path, and none for the
 // model of the gallery and for Google, whose addresses are fixed. Only OpenAI-compatible
-// services have a path, most of them /v1. Whether plain HTTP is safe there is decided
+// services have a path, most of them /v1. For a second look, that is the path if there is
+// none. Whether plain HTTP is safe there is decided
 // when a connection is opened, because it depends on the addresses that the name
 // has at that moment.
 func NormalizeEndpoint(kind search.ProviderKind, value string) (string, error) {
@@ -181,13 +191,17 @@ func NormalizeEndpoint(kind search.ProviderKind, value string) (string, error) {
 		}
 		return "", nil
 	}
-	withPath := kind == search.ProviderOpenAICompatible
+	withPath := kind == search.ProviderOpenAICompatible || kind == search.ProviderSecondLook
 	parsed, err := url.Parse(value)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" ||
 		parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.Path != "" && !withPath || len(parsed.Host) > 260 || len(parsed.Path) > 1000 {
 		return "", fmt.Errorf("must be an HTTP(S) origin without credentials, path, query, or fragment")
 	}
-	return parsed.Scheme + "://" + strings.ToLower(parsed.Host) + strings.TrimRight(parsed.EscapedPath(), "/"), nil
+	path := strings.TrimRight(parsed.EscapedPath(), "/")
+	if path == "" && kind == search.ProviderSecondLook {
+		path = "/v1"
+	}
+	return parsed.Scheme + "://" + strings.ToLower(parsed.Host) + path, nil
 }
 
 func normalizeSpace(providerKey string, kind search.ProviderKind, space *SpaceConfig) error {

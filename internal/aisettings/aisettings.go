@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/identity"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/modelfiles"
+	"github.com/lukaszliniewicz/carlina-gallery/internal/previews"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/providers"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/search"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/searchmodel"
@@ -75,6 +77,18 @@ type Provider struct {
 	Models []Model `json:"models"`
 	// Describes is the model of a provider that only describes photos.
 	Describes *DescribingModel `json:"describes,omitempty"`
+	// Judges is the model of a provider that only looks again at the results of a search.
+	Judges *JudgingModel `json:"judges,omitempty"`
+	// Speed is what the last test of it has shown.
+	Speed *Speed `json:"speed,omitempty"`
+}
+
+// Speed is how fast a provider for search or for a second look was with generated
+// pictures.
+type Speed struct {
+	providers.Speed
+	// AllSeconds is how long a model for search would take for all photos.
+	AllSeconds int64 `json:"all_seconds,omitempty"`
 }
 
 type Model struct {
@@ -95,6 +109,13 @@ type DescribingModel struct {
 	Extra json.RawMessage `json:"extra,omitempty"`
 	// Problem is what a check has just found, or that the key is missing. How the model
 	// gets on with photos, the queue shows.
+	Problem Problem `json:"problem"`
+}
+
+type JudgingModel struct {
+	Model  string `json:"model"`
+	AtOnce int    `json:"at_once"`
+	// Problem is what a check has just found, or that the key is missing.
 	Problem Problem `json:"problem"`
 }
 
@@ -120,8 +141,8 @@ type NewProvider struct {
 	DescribingOptions
 }
 
-// DescribingOptions are for a model that only describes photos. What is left out stays
-// as it is.
+// DescribingOptions are for a model that only describes photos, and the first of them also
+// for a second look. What is left out stays as it is.
 type DescribingOptions struct {
 	AtOnce       *int            `json:"at_once"`
 	AnswerTokens *int            `json:"answer_tokens"`
@@ -129,6 +150,14 @@ type DescribingOptions struct {
 }
 
 func (options DescribingOptions) apply(config *providers.ProviderConfig) error {
+	if config.Judges != nil && options.AnswerTokens == nil && options.Extra == nil {
+		if options.AtOnce != nil {
+			model := *config.Judges
+			model.AtOnce = *options.AtOnce
+			config.Judges = &model
+		}
+		return nil
+	}
 	if config.Describes == nil {
 		if options.AtOnce != nil || options.AnswerTokens != nil || options.Extra != nil {
 			return ErrInvalid
@@ -187,8 +216,8 @@ func (saved record) find(key string) int {
 	return slices.IndexFunc(saved.Providers, func(provider providers.ProviderConfig) bool { return provider.Key == key })
 }
 
-// has says whether the model of a provider is connected. For descriptions, another
-// computer with the same model is welcome.
+// has says whether the model of a provider is connected. For descriptions and for a second
+// look, another computer with the same model is welcome.
 func (saved record) has(config providers.ProviderConfig) bool {
 	return slices.ContainsFunc(saved.Providers, func(provider providers.ProviderConfig) bool {
 		if provider.Kind != config.Kind {
@@ -196,6 +225,9 @@ func (saved record) has(config providers.ProviderConfig) bool {
 		}
 		if config.Describes != nil {
 			return provider.Describes.ID == config.Describes.ID && provider.Endpoint == config.Endpoint
+		}
+		if config.Judges != nil {
+			return provider.Judges.ID == config.Judges.ID && provider.Endpoint == config.Endpoint
 		}
 		return slices.ContainsFunc(provider.Spaces, func(space providers.SpaceConfig) bool { return space.ModelID == config.Spaces[0].ModelID })
 	})
@@ -328,6 +360,24 @@ func (service *Service) Describers(ctx context.Context) ([]providers.VisionProvi
 	return registry.VisionProviders(), nil
 }
 
+// Judges returns the models that can look again at the results of a search now.
+func (service *Service) Judges(ctx context.Context) ([]providers.Judge, error) {
+	registry, err := service.Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return registry.Judges(), nil
+}
+
+// Judge says how likely a picture is what somebody means with some words.
+func (service *Service) Judge(ctx context.Context, judge providers.Judge, words string, picture []byte, authorize func(context.Context) error) (float64, error) {
+	registry, err := service.Registry(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return registry.Judge(ctx, judge.Key, judge.ConfigDigest, words, picture, authorize)
+}
+
 // EmbedText turns a query into a vector with the providers as they are now.
 func (service *Service) EmbedText(ctx context.Context, space search.Space, text string) ([]float32, error) {
 	registry, err := service.Registry(ctx)
@@ -356,6 +406,12 @@ func (service *Service) Providers(ctx context.Context) ([]Provider, error) {
 	if err != nil {
 		return nil, err
 	}
+	photos := 0
+	if slices.ContainsFunc(current.record.Providers, func(config providers.ProviderConfig) bool { return config.Speed != nil && len(config.Spaces) != 0 }) {
+		if photos, _, err = previews.Speed(ctx, service.pool, false); err != nil {
+			return nil, err
+		}
+	}
 	result := make([]Provider, 0, len(current.record.Providers))
 	for _, config := range current.record.Providers {
 		stored, hasKey := current.keys[config.Key]
@@ -368,6 +424,15 @@ func (service *Service) Providers(ctx context.Context) ([]Provider, error) {
 		if model := config.Describes; model != nil {
 			provider.Describes = &DescribingModel{
 				Model: model.ID, AtOnce: model.AtOnce, AnswerTokens: model.AnswerTokens, Extra: model.Extra, Problem: current.problems[config.Key],
+			}
+		}
+		if model := config.Judges; model != nil {
+			provider.Judges = &JudgingModel{Model: model.ID, AtOnce: model.AtOnce, Problem: current.problems[config.Key]}
+		}
+		if config.Speed != nil {
+			provider.Speed = &Speed{Speed: *config.Speed}
+			if len(config.Spaces) != 0 && config.Speed.PerSecond > 0 {
+				provider.Speed.AllSeconds = int64(math.Ceil(float64(photos) / config.Speed.PerSecond))
 			}
 		}
 		for _, space := range config.Spaces {
@@ -435,8 +500,8 @@ func (service *Service) Check(ctx context.Context, actor settings.Actor, key str
 	if err != nil {
 		return Provider{}, err
 	}
-	if index := current.record.find(key); index >= 0 && current.record.Providers[index].Describes != nil {
-		return service.checkDescribing(ctx, actor, current, current.record.Providers[index])
+	if index := current.record.find(key); index >= 0 && len(current.record.Providers[index].Spaces) == 0 {
+		return service.checkWays(ctx, actor, current, current.record.Providers[index])
 	}
 	if _, err := service.check(ctx, key); err != nil {
 		return Provider{}, err
@@ -510,10 +575,13 @@ func (input NewProvider) normalized() (providers.ProviderConfig, error) {
 			return providers.ProviderConfig{}, ErrInvalid
 		}
 		config = providers.ProviderConfig{Kind: input.Kind, DisplayName: shortened(id, maximumNameLength), RequestTimeout: "60s"}
-		if input.Kind == search.ProviderOpenAICompatible {
+		switch input.Kind {
+		case search.ProviderOpenAICompatible:
 			config.RequestTimeout = "10m"
 			config.Describes = &providers.DescribingModel{ID: id, AtOnce: 1}
-		} else {
+		case search.ProviderSecondLook:
+			config.Judges = &providers.JudgingModel{ID: id, AtOnce: providers.UsualJudgingAtOnce}
+		default:
 			config.Spaces = []providers.SpaceConfig{{ModelID: id}}
 		}
 	}

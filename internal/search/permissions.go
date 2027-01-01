@@ -17,19 +17,26 @@ import (
 // consents for a provider outside the house allow it.
 func readPermissions(ctx context.Context, database querier, spaceID, libraryID string) (consents.Parts, error) {
 	var providerID string
-	var libraries []string
-	err := database.QueryRow(ctx, `
-		SELECT space.provider_id::text, ARRAY(
-			SELECT setting.library_id::text FROM carlina.library_search AS setting
-			JOIN carlina.users AS person ON person.user_id = setting.changed_by AND person.state = 'active'
-			LEFT JOIN carlina.library_memberships AS member
-			  ON member.library_id = setting.library_id AND member.user_id = person.user_id AND member.state = 'active'
-			WHERE setting.enabled AND (person.system_role = 'admin' OR member.role IN ('owner', 'manager'))
-			  AND ($2 = '' OR setting.library_id = NULLIF($2, '')::uuid))
-		FROM carlina.embedding_spaces AS space WHERE space.space_id = $1::uuid`, spaceID, libraryID).Scan(&providerID, &libraries)
+	err := database.QueryRow(ctx, `SELECT provider_id::text FROM carlina.embedding_spaces WHERE space_id = $1::uuid`, spaceID).Scan(&providerID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("read whose model a search model is: %w", err)
+	}
+	return permissionsOf(ctx, database, providerID, libraryID)
+}
+
+// permissionsOf is readPermissions for a provider, whatever its models are.
+func permissionsOf(ctx context.Context, database querier, providerID, libraryID string) (consents.Parts, error) {
+	rows, _ := database.Query(ctx, `
+		SELECT setting.library_id::text FROM carlina.library_search AS setting
+		JOIN carlina.users AS person ON person.user_id = setting.changed_by AND person.state = 'active'
+		LEFT JOIN carlina.library_memberships AS member
+		  ON member.library_id = setting.library_id AND member.user_id = person.user_id AND member.state = 'active'
+		WHERE setting.enabled AND (person.system_role = 'admin' OR member.role IN ('owner', 'manager'))
+		  AND ($1 = '' OR setting.library_id = NULLIF($1, '')::uuid)`, libraryID)
+	libraries, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read which libraries a search model works for: %w", err)
 	}
