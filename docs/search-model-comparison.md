@@ -12,10 +12,11 @@ choose one, here or in another program.
   best of all manage 90.
 - **Other languages gain from a larger model, or from a translator in front of the small one.**
   In Polish the smallest finds 84, with a translator 93, and the best model 95.
-- **For difficult searches, let a second model look at the first 20 photos again.** That brings
-  more than any larger search model, and your photos do not have to be looked at anew. Liquid
-  d1-2B raises the score from 47 to 65 and needs 0.7 seconds and 3 GB on a graphics card. vLLM-SR
-  d3-mini reaches 80 if it may look at the first 100, which takes about 10 seconds.
+- **For difficult searches in English, let a second model look at the first photos again.** Yours
+  do not have to be looked at anew for that. Liquid d1-2B raises the score from 47 to 65 with the
+  first 20, as much as the best large search model reaches. It needs 0.7 seconds and 3 GB on a
+  graphics card. vLLM-SR d3-mini reaches 80 if it may look at the first 100, which takes about 10
+  seconds. In Polish it helps, too, but there the first search has to be better as well.
 - **On a graphics card with 12 GB I would choose WeMM-Embedding 9B** for the search itself. It is
   among the best in everything I tried, is free for any use, and there is a ready file for
   llama.cpp.
@@ -233,7 +234,10 @@ a whole search with 20 photos on the RTX 3060, with four photos at a time in lla
 Liquid d1-2B stands out. With a file of 2 GB it does as well as the ordinary model with twice the
 size, in less than half the time. Together with the small SigLIP 2 it finds as much in difficult
 English searches as WeMM-Embedding 9B does alone, which would first have to look at all your
-photos for hours. The models with 4B are a little better again and take three times as long.
+photos for hours. The models with 4B are a little better again and take three times as long. In
+Polish this is different. There SigLIP 2 misses so much that the second look cannot make up for
+it: 43 to 45 with the first 20 photos, while CORE-Embedding 8B finds 53 alone.
+
 Below 2B the gain shrinks, and everyday searches get worse instead of better.
 
 I did not have everything judged that d1-omni-600M found in difficult searches, so its two
