@@ -1018,6 +1018,31 @@ export const en = {
     }
   },
 
+  /** The window with everything that a search can be about */
+  panel: {
+    open: 'Search with more choices',
+    text: 'Look for',
+    where: 'Where to look',
+    meaning: 'What the photos show',
+    words: 'Names, tags, places and descriptions',
+    thoroughly: 'How thoroughly',
+    atOnce: 'A quick look',
+    again: (photos: number, time: string) => `Look again at the best ${photos.toLocaleString('en-GB')}, ${time}`,
+    model: 'Model for that',
+    only: 'Only these photos',
+    filter: 'Person, place, tag, album, folder or camera',
+    nothing: 'No photos fit that together with the rest.',
+    from: 'Taken from',
+    until: 'Until',
+    stars: 'Stars',
+    orMore: (stars: number) => (stars === 5 ? '5' : `${stars} or more`),
+    type: 'Kind of file',
+    any: 'Any',
+    always: 'Always search like this',
+    alwaysHelp: 'Enter in the search field then looks in the same place, as thoroughly, on this device.',
+    clear: 'Clear'
+  },
+
   /** Doing something with one or several photos */
   actions: {
     chosen: 'Chosen photos',

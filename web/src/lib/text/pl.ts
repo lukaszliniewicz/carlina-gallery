@@ -986,6 +986,30 @@ export const pl: Text = {
     }
   },
 
+  panel: {
+    open: 'Szukaj z większym wyborem',
+    text: 'Czego szukasz',
+    where: 'Gdzie szukać',
+    meaning: 'Co widać na zdjęciach',
+    words: 'Nazwy, tagi, miejsca i opisy',
+    thoroughly: 'Jak dokładnie',
+    atOnce: 'Szybko',
+    again: (photos, time) => `Ponownie obejrzyj ${photos.toLocaleString('pl-PL')} najtrafniejszych, ${time}`,
+    model: 'Model do tego',
+    only: 'Tylko te zdjęcia',
+    filter: 'Osoba, miejsce, tag, album, folder lub aparat',
+    nothing: 'Żadne zdjęcia nie pasują do tego razem z resztą.',
+    from: 'Zrobione od',
+    until: 'Do',
+    stars: 'Gwiazdki',
+    orMore: (stars) => (stars === 5 ? '5' : `${stars} lub więcej`),
+    type: 'Rodzaj pliku',
+    any: 'Dowolne',
+    always: 'Zawsze szukaj w ten sposób',
+    alwaysHelp: 'Enter w polu wyszukiwania szuka wtedy w tym samym miejscu i równie dokładnie, na tym urządzeniu.',
+    clear: 'Wyczyść'
+  },
+
   actions: {
     chosen: 'Zaznaczone zdjęcia',
     // It stands beside a cross and has little room on a phone.

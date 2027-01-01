@@ -5,7 +5,13 @@
   import Icon from './Icon.svelte';
   import Toast from './Toast.svelte';
 
-  let { title, onclose, children }: { title: string; onclose: () => void; children: Snippet } = $props();
+  let { title, wide = false, onclose, children }: {
+    title: string;
+    /** For more than one question. It is below the bar then, and does not jump when something comes or goes in it. */
+    wide?: boolean;
+    onclose: () => void;
+    children: Snippet;
+  } = $props();
 
   let dialog = $state<HTMLDialogElement>();
   const id = $props.id();
@@ -13,7 +19,7 @@
   $effect(() => dialog?.showModal());
 </script>
 
-<dialog bind:this={dialog} aria-labelledby={id} {onclose} onpointerdown={(event) => { if (event.target === dialog) dialog.close(); }}>
+<dialog bind:this={dialog} class={{ wide }} aria-labelledby={id} {onclose} onpointerdown={(event) => { if (event.target === dialog) dialog.close(); }}>
   <div>
     <header>
       <h2 {id}>{title}</h2>
@@ -37,6 +43,11 @@
     background: var(--ground);
     box-shadow: 0 20px 60px #0007;
     overscroll-behavior: contain;
+  }
+
+  .wide {
+    width: min(720px, calc(100vw - 24px));
+    margin-top: 12px;
   }
 
   /* It has the focus itself when there is nothing to fill in. */

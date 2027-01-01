@@ -181,6 +181,10 @@ describe('search', () => {
     expect(sentence([
       { condition: { place: { west: 18, south: 54, east: 19, north: 55 } } }, { condition: { taken: '2024' }, label: '2024' }, { condition: { added: { from: '2026-11-29' } } }
     ])).toBe('Part of the map, 2024, Added since 29 Nov 2026');
+    expect(sentence([
+      { condition: { album: 'a' }, label: 'Summer' }, { condition: { taken: { from: '2024-07-01', before: '2024-07-15' } } }, { condition: { taken: { before: '2023-01-01' } } },
+      { condition: { type: 'heic' } }, { condition: { rating: { min: 3 } } }
+    ]).replace(/\s/g, ' ')).toBe('Summer, 1 – 14 July 2024, Taken up to 31 Dec 2022, HEIC files, Three stars or more');
     const added = (when: object) => sentence([{ condition: { added: when } }, { condition: { camera: 'X-T5' }, or: true }]);
     expect(added({ from: '2026-11-29', before: '2026-11-30' })).toBe('Added 29 November 2026 or X-T5');
     expect(added({ from: '2026-11-29T10:00:00', before: '2026-12-03T10:00:00' })).toMatch(/^Added 29 November\s–\s3 December 2026 or X-T5$/);

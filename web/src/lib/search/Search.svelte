@@ -7,7 +7,9 @@
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Icon, { type IconName } from '../ui/Icon.svelte';
-  import { addressOf, conditionOf, conditionsIn, icons, mannerIn, nameOf, names, remember, type Condition } from './labels';
+  import { addressOf, conditionOf, conditionsIn, icons, mannerIn, nameOf, names, remember, type Condition, type Manner } from './labels';
+  import Panel from './Panel.svelte';
+  import { usual } from './usual';
 
   /** Two folders or albums can have the same name, so each choice has a key of its own. */
   type Choice = { key: string; icon: IconName; label: string; photos?: number; go: () => string };
@@ -19,6 +21,9 @@
   let answer = $state.raw<{ text: string; suggestions: Suggestion[] }>();
   let field = $state<HTMLInputElement>();
   let form = $state<HTMLFormElement>();
+  /** The window with everything that a search can be about */
+  let choosing = $state(false);
+  let always = $state.raw(usual());
 
   const wanted = $derived(text.trim());
   // Labels are added to the photos that are on the page. From any other page, the search is in all photos.
@@ -27,7 +32,12 @@
   const about = $derived(/^\/people\/([^/]+)$/.exec(page.url.pathname)?.[1]);
   const present = $derived<Condition[]>(about ? [['person', about]] : here === page.url.pathname ? conditionsIn(page.url.search) : []);
   const collecting = $derived(page.url.searchParams.get('for'));
-  const more = (condition: Condition) => () => addressOf(here, [...present.filter((other) => String(other) !== String(condition)), condition], collecting, here === page.url.pathname ? mannerIn(page.url.search) : {});
+  const manner = $derived<Manner>(here === page.url.pathname ? mannerIn(page.url.search) : {});
+  const more = (condition: Condition) => () => {
+    const conditions = [...present.filter((other) => String(other) !== String(condition)), condition];
+    // What somebody always wants is for a new search. The one on the page has a way of its own.
+    return addressOf(here, conditions, collecting, condition[0] === 'meaning' && always ? { look: always.look, with: always.with, ...manner } : manner);
+  };
 
   /** With only one, there is nothing to tell apart. */
   const libraries = $derived(session.current && session.current.memberships.length > 1 ? session.current.memberships : []);
@@ -35,9 +45,16 @@
   const folded = (words: string) => words.normalize('NFD').replace(/\p{Mn}/gu, '').toLowerCase();
   // Until the answer for these words has come, the last one helps as far as it fits.
   const fitting = $derived((answer?.suggestions ?? []).filter(({ kind, label }) => answer?.text === wanted || (kind !== 'meaning' && folded(label).includes(folded(wanted)))));
+  /** The text itself, first in the way in which somebody always searches. Then it does not have to wait for an answer. */
+  const writtenOrShown = $derived.by(() => {
+    const first = always?.in === 'meaning';
+    const written = { kind: 'words' as const, label: t.search.words(wanted) };
+    const shown = first || fitting.some(({ kind }) => kind === 'meaning') ? [{ kind: 'meaning' as const, label: t.search.showing(wanted) }] : [];
+    return first ? [...shown, written] : [written, ...shown];
+  });
   const choices = $derived<Choice[]>([
-    ...(wanted ? [{ key: 'words', icon: 'search', label: t.search.words(wanted), go: more(['words', wanted]) } satisfies Choice] : []),
-    ...fitting.flatMap(({ kind, label, photos, condition }): Choice[] => {
+    ...(wanted ? writtenOrShown.map(({ kind, label }): Choice => ({ key: kind, icon: icons[kind], label, go: more([kind, wanted]) })) : []),
+    ...fitting.filter(({ kind }) => kind !== 'meaning').flatMap(({ kind, label, photos, condition }): Choice[] => {
       if (kind === 'album') return collecting ? [] : [{ key: `album ${condition.album}`, icon: 'album', label, photos, go: () => `/albums/${condition.album}` }];
       const found = conditionOf(condition);
       return found ? [{ key: String(found), icon: icons[found[0]], label: nameOf(found) ?? (found[0] === 'uploader' ? t.search.addedBy(label) : label), photos, go: more(found) }] : [];
@@ -76,6 +93,13 @@
     close();
     field?.blur();
     void goto(address);
+  }
+
+  function choose(conditions: Condition[], favourites: boolean, how: Manner) {
+    choosing = false;
+    always = usual();
+    text = '';
+    void goto(addressOf(favourites ? '/favourites' : '/', conditions, favourites ? null : collecting, how));
   }
 
   function close() {
@@ -128,6 +152,8 @@
       aria-activedescendant={at >= 0 ? `found-${at}` : undefined} onfocus={() => (open = true)} oninput={() => { open = true; reached = undefined; }} onkeydown={keys}
     />
   </label>
+  <!-- The field keeps the keyboard until the window is there. On a phone it would be gone before the click. -->
+  <button type="button" aria-label={t.panel.open} title={t.panel.open} aria-haspopup="dialog" onpointerdown={(event) => event.preventDefault()} onclick={() => { close(); choosing = true; }}><Icon name="choices" /></button>
   {#if open && choices.length}
     <ul id="found" role="listbox" aria-label={t.search.found}>
       {#each choices as choice, index (choice.key)}
@@ -141,6 +167,7 @@
     </ul>
   {/if}
 </form>
+{#if choosing}<Panel typed={wanted} conditions={present} favourites={here === '/favourites'} {manner} onsearch={choose} onclose={() => (choosing = false)} />{/if}
 
 <style>
   form {
@@ -153,11 +180,27 @@
     display: flex;
     align-items: center;
     height: 46px;
-    padding: 0 14px;
+    padding: 0 52px 0 14px;
     gap: 10px;
     border-radius: 8px;
     background: var(--panel);
     cursor: text;
+  }
+
+  button {
+    position: absolute;
+    inset: 1px 1px auto auto;
+    display: grid;
+    width: 44px;
+    height: 44px;
+    border-radius: 8px;
+    color: var(--quiet);
+    place-items: center;
+  }
+
+  button:hover {
+    color: var(--ink);
+    background: var(--press);
   }
 
   label:focus-within {
@@ -246,6 +289,10 @@
       flex: none;
     }
 
+    form:not(:focus-within) button {
+      display: none;
+    }
+
     form:focus-within {
       position: absolute;
       inset: 7px 8px;
@@ -255,6 +302,7 @@
 
     form:focus-within label {
       width: 100%;
+      padding: 0 48px 0 11px;
       background: var(--panel);
     }
 

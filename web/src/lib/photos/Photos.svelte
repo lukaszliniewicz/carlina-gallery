@@ -182,7 +182,7 @@
   {#if list.problem}<p class="form-message error problem" role="alert">{list.problem === 'meaning' ? t.photos.noMeaning : t.photos.problem}</p>{/if}
   {#if list.question.byDate && list.total}<p class="help">{t.search.dated(list.judge)}</p>{/if}
   {#if question.sort === 'meaning' && (list.total > 1 || question.byDate) && conditions.some(([kind]) => kind === 'meaning')}
-    <SecondLook {list} selection={question.selection} resting={question.byDate} engaged={() => !!opened || chosen.count > 0 || window.scrollY > 100 || !!document.activeElement?.closest('.timeline')} />
+    <SecondLook {list} selection={question.selection} resting={question.byDate} wanted={mannerIn(within)} engaged={() => !!opened || chosen.count > 0 || window.scrollY > 100 || !!document.activeElement?.closest('.timeline')} />
   {/if}
   {#if list.unprepared}<p class="help">{t.photos.unprepared(list.unprepared)}</p>{/if}
   {#if empty}

@@ -1,17 +1,19 @@
 <!-- Lets a model look more closely at the photos that fit some words best, and puts them in its order. -->
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { shortly } from '../arrivals/duration';
   import { t } from '../text';
   import type { Selection } from './api';
   import type { Looked, PhotoList } from './list.svelte';
   import { lookAgain, lookingModels, type Level, type LookingModel } from './looks';
 
-  let { list, selection, resting = false, engaged }: {
+  let { list, selection, resting = false, wanted, engaged }: {
     list: PhotoList;
     selection?: Selection;
     /** The photos are in another order now, so there is nothing to offer. What a model has said is still good for it. */
     resting?: boolean;
+    /** What the address of the page asks for. Then nobody has to press a button. */
+    wanted?: { look?: number; with?: string };
     /** Somebody is in the middle of these photos, so they must not change their places now. */
     engaged: () => boolean;
   } = $props();
@@ -52,14 +54,28 @@
     };
   });
 
-  async function look({ photos }: Level) {
+  let begun = '';
+  $effect(() => {
+    // The order of the photos can change without another look.
+    const asked = `${wanted?.look} ${wanted?.with}`;
+    if (!wanted?.look || !models.length || !list.total || asked === begun) return;
+    begun = asked;
+    const photos = wanted.look;
+    untrack(() => {
+      under?.abort();
+      chosen = wanted.with ?? '';
+      void look({ photos }, false);
+    });
+  });
+
+  async function look({ photos }: Pick<Level, 'photos'>, pressed = true) {
     const { key, name, fits } = model;
     const mine = (under = new AbortController());
     problem = '';
     done = 0;
     all = photos;
     said = t.look.begun(name);
-    void tick().then(() => stop?.focus());
+    if (pressed) void tick().then(() => stop?.focus());
     try {
       const { numbers, leftOut, problem: trouble } = await lookAgain(selection, key, photos, mine.signal, (now, of) => { done = now; all = of; });
       if (mine.signal.aborted) return;

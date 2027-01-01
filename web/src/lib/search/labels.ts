@@ -187,10 +187,7 @@ export function nameOf([kind, value]: Condition): string | undefined {
   if (kind === 'taken' && /^\d{4}(-\d\d){0,2}$/.test(value)) {
     return value.length === 4 ? value : value.length === 7 ? monthName(value) : dayTitle(value, true);
   }
-  if (kind === 'taken' && value.includes('..')) {
-    const [from, last] = value.split('..');
-    return from && last ? period(from, last) : from ? t.search.takenSince(dayTitle(from, true)) : t.search.takenUntil(dayTitle(last, true));
-  }
+  if (kind === 'taken' && value.includes('..')) return during(selections.taken(value).taken as Period, [(days) => days, t.search.takenSince, t.search.takenUntil]);
   const [, year, season] = (kind === 'taken' && /^(\d{4})-(spring|summer|autumn|winter)$/.exec(value)) || [];
   // Winter goes on into the next year.
   if (year) return t.search.season(season as 'winter', season === 'winter' ? `${year}/${String(Number(year) + 1).slice(-2)}` : year);
@@ -210,6 +207,16 @@ export async function learnNames(conditions: Condition[], signal?: AbortSignal) 
 /** One of the conditions of a selection. `or` means that this one or the one before is enough. */
 export type NamedCondition = { condition: Selection; label?: string; missing?: boolean; or?: boolean };
 
+type Period = { from?: string; before?: string };
+
+/** The words for both sides, for the beginning alone and for the end alone. */
+function during({ from, before }: Period = {}, [both, since, until]: ((days: string) => string)[]): string | undefined {
+  // At midnight, that is the end of the day before.
+  const last = before && (/[1-9]/.test(before.slice(10)) ? before : moved(before, -1)).slice(0, 10);
+  if (from) return last ? both(period(from, last)) : since(dayTitle(from.slice(0, 10), true));
+  return last && until(dayTitle(last, true));
+}
+
 function saying({ condition, label, missing }: NamedCondition): string | undefined {
   if (missing) return t.search.gone;
   if (label) remember({ condition, label });
@@ -218,13 +225,12 @@ function saying({ condition, label, missing }: NamedCondition): string | undefin
   if (name) return name;
   if (condition.favourite === 'mine') return t.pages.favourites;
   if (condition.person === null) return t.search.nameless;
-  const { place, added } = condition as { place?: unknown; added?: { from?: string; before?: string } };
+  const { place, added, taken } = condition as { place?: unknown; added?: Period; taken?: Period };
   if (place && typeof place === 'object') return t.search.area;
-  // An album keeps the day from which it began to count. A program can also say when that ends.
-  // At midnight, that is the end of the day before.
-  const last = added?.before && (/[1-9]/.test(added.before.slice(10)) ? added.before : moved(added.before, -1)).slice(0, 10);
-  if (added?.from) return last ? t.search.addedDuring(period(added.from, last)) : t.search.addedSince(dayTitle(added.from.slice(0, 10), true));
-  if (last) return t.search.addedUntil(dayTitle(last, true));
+  // An album keeps the day from which it began to count.
+  const when = during(added, [t.search.addedDuring, t.search.addedSince, t.search.addedUntil])
+    ?? during(taken, [(days) => days, t.search.takenSince, t.search.takenUntil]);
+  if (when) return when;
   const text = JSON.stringify(condition);
   const fitting = names.find((one) => JSON.stringify(named[one]) === text);
   return fitting ? t.search.named[fitting] : label;
