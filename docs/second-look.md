@@ -11,6 +11,10 @@ The page with the results then offers, for example, **Best 20, 6 seconds**,
 model has seen them all. Then they change their places once, and one button brings the first
 order back.
 
+The button at the right end of the search field opens a window in which somebody can ask for
+this before the search, and choose the model if there are several. With **Always search like
+this**, Enter in the search field does the same from then on, in this browser.
+
 [The comparison of the models](search-model-comparison.md) shows what this is worth. Later I
 tried how many photos are enough, with 100 difficult searches among 3,600 photos. Of the first
 ten results, 3.8 were right before. With d1-2B it was 5.2 after a look at 20, 5.9 after 50, 6.0

@@ -949,6 +949,9 @@ export const pl: Text = {
     showing: (text) => `Zdjęcia, które przedstawiają „${text}”`,
     allIn: (library) => `Wszystko z biblioteki ${library}`,
     addedBy: (person) => `Od: ${person}`,
+    files: (kind) => `Pliki ${kind}`,
+    takenSince: (day) => `Zrobione od ${day}`,
+    takenUntil: (day) => `Zrobione do ${day}`,
     addedOn: (day) => `Dodane ${day}`,
     addedSince: (day) => `Dodane od ${day}`,
     addedUntil: (day) => `Dodane do ${day}`,
@@ -973,11 +976,38 @@ export const pl: Text = {
     noneNamed: (text) => `Galeria szukała „${text}” w nazwach, opisach i tagach. Może też sprawdzić, co jest na zdjęciach.`,
     named: {
       raw: 'Pliki RAW',
+      'one-star': 'Co najmniej jedna gwiazdka',
+      'two-stars': 'Co najmniej dwie gwiazdki',
+      'three-stars': 'Co najmniej trzy gwiazdki',
       'four-stars': 'Co najmniej cztery gwiazdki',
       'five-stars': 'Pięć gwiazdek',
       'no-place': 'Bez miejsca',
       recent: 'Dodane w ciągu ostatnich 30 dni'
     }
+  },
+
+  panel: {
+    open: 'Szukaj z większym wyborem',
+    text: 'Czego szukasz',
+    where: 'Gdzie szukać',
+    meaning: 'Co widać na zdjęciach',
+    words: 'Nazwy, tagi, miejsca i opisy',
+    thoroughly: 'Jak dokładnie',
+    atOnce: 'Szybko',
+    again: (photos, time) => `Ponownie obejrzyj ${photos.toLocaleString('pl-PL')} najtrafniejszych, ${time}`,
+    model: 'Model do tego',
+    only: 'Tylko te zdjęcia',
+    filter: 'Osoba, miejsce, tag, album, folder lub aparat',
+    nothing: 'Żadne zdjęcia nie pasują do tego razem z resztą.',
+    from: 'Zrobione od',
+    until: 'Do',
+    stars: 'Gwiazdki',
+    orMore: (stars) => (stars === 5 ? '5' : `${stars} lub więcej`),
+    type: 'Rodzaj pliku',
+    any: 'Dowolne',
+    always: 'Zawsze szukaj w ten sposób',
+    alwaysHelp: 'Enter w polu wyszukiwania szuka wtedy w tym samym miejscu i równie dokładnie, na tym urządzeniu.',
+    clear: 'Wyczyść'
   },
 
   actions: {

@@ -978,6 +978,10 @@ export const en = {
     showing: (text: string) => `Photos that show “${text}”`,
     allIn: (library: string) => `Everything in ${library}`,
     addedBy: (person: string) => `Added by ${person}`,
+    /** The kind is a name such as JPEG. */
+    files: (kind: string) => `${kind} files`,
+    takenSince: (day: string) => `Taken since ${day}`,
+    takenUntil: (day: string) => `Taken up to ${day}`,
     addedOn: (day: string) => `Added on ${day}`,
     addedSince: (day: string) => `Added since ${day}`,
     addedUntil: (day: string) => `Added up to ${day}`,
@@ -1004,11 +1008,39 @@ export const en = {
     noneNamed: (text: string) => `The gallery has looked for “${text}” in names, descriptions and tags. It can also look at what the photos show.`,
     named: {
       raw: 'RAW files',
+      'one-star': 'One star or more',
+      'two-stars': 'Two stars or more',
+      'three-stars': 'Three stars or more',
       'four-stars': 'Four stars or more',
       'five-stars': 'Five stars',
       'no-place': 'Without a place',
       recent: 'Added in the last 30 days'
     }
+  },
+
+  /** The window with everything that a search can be about */
+  panel: {
+    open: 'Search with more choices',
+    text: 'Look for',
+    where: 'Where to look',
+    meaning: 'What the photos show',
+    words: 'Names, tags, places and descriptions',
+    thoroughly: 'How thoroughly',
+    atOnce: 'A quick look',
+    again: (photos: number, time: string) => `Look again at the best ${photos.toLocaleString('en-GB')}, ${time}`,
+    model: 'Model for that',
+    only: 'Only these photos',
+    filter: 'Person, place, tag, album, folder or camera',
+    nothing: 'No photos fit that together with the rest.',
+    from: 'Taken from',
+    until: 'Until',
+    stars: 'Stars',
+    orMore: (stars: number) => (stars === 5 ? '5' : `${stars} or more`),
+    type: 'Kind of file',
+    any: 'Any',
+    always: 'Always search like this',
+    alwaysHelp: 'Enter in the search field then looks in the same place, as thoroughly, on this device.',
+    clear: 'Clear'
   },
 
   /** Doing something with one or several photos */

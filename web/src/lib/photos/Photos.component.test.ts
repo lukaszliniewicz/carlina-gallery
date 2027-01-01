@@ -89,7 +89,7 @@ describe('page with photos', () => {
     /** The photos on the page, from the first one on. */
     const order = () => screen.getAllByRole('link', { name: /^Photo/ }).map((link) => Number(link.getAttribute('href')!.split(/[/?]/)[3]));
 
-    async function found(models: unknown[] = [home], photos = monthOfPhotos('2024-07', 30), answer: unknown = { photos, next: null }) {
+    async function found(models: unknown[] = [home], photos = monthOfPhotos('2024-07', 30), answer: unknown = { photos, next: null }, more = '') {
       let say!: (...said: unknown[]) => void;
       let end!: () => void;
       const server = fakeServer({
@@ -101,11 +101,13 @@ describe('page with photos', () => {
           }
         }), { headers: { 'Content-Type': 'application/x-ndjson' } })
       });
-      const { rerender } = render(Photos, { question: questionIn('?meaning=boats'), within: '?meaning=boats', search: true });
+      const page = (more: string) => ({ question: questionIn(`?meaning=boats${more}`), within: `?meaning=boats${more}` });
+      const { rerender } = render(Photos, { ...page(more), search: true });
       await screen.findAllByRole('link', { name: /^Photo/ });
-      const by = (wanted: string) => rerender({ question: questionIn(`?meaning=boats&order=${wanted}`), within: `?meaning=boats&order=${wanted}` });
+      const at = (more: string) => rerender(page(more));
+      const by = (wanted: string) => at(`&order=${wanted}`);
       const likely = (index: number, number: number) => ({ photo: photos[index].id, version: photos[index].version, likely: number });
-      return { server, by, likely, say: (...said: unknown[]) => say(...said), end: () => end() };
+      return { server, at, by, likely, say: (...said: unknown[]) => say(...said), end: () => end() };
     }
 
     it('puts the photos in another order, and back again', async () => {
@@ -255,6 +257,24 @@ describe('page with photos', () => {
       await by('best');
       await expect.poll(() => document.querySelectorAll('.timeline a[href]').length).toBe(2);
       expect(screen.queryByRole('heading', { name: 'None of these photos fits well enough' })).toBeNull();
+    });
+
+    it('looks again by itself if the address asks for it', async () => {
+      const { server, likely, say, end, at } = await found([home, other], undefined, undefined, '&look=50&with=other');
+      await expect.poll(() => server.calls(`POST ${looks}`).map(({ body }) => body)).toEqual([{ selection: { meaning: 'boats', best: 500 }, model: 'other', photos: 50 }]);
+      // Nobody has pressed anything, so the keyboard stays where it is.
+      expect(document.activeElement).toBe(document.body);
+      say({ model: 'd3-mini', photos: 30 }, likely(0, 0.1), likely(3, 0.9), { looked: 2, left_out: 0 });
+      end();
+      await screen.findByRole('button', { name: 'Show the first order' });
+      expect(order()[0]).toBe(3);
+      await at('&look=50&with=other&order=newest');
+      await at('&look=50&with=other');
+      // Going to the order of time and back needs no other look, but another number of photos does.
+      expect(server.calls(`POST ${looks}`)).toHaveLength(1);
+      await at('&look=100');
+      await expect.poll(() => server.calls(`POST ${looks}`)).toHaveLength(2);
+      expect(server.calls(`POST ${looks}`)[1].body).toMatchObject({ model: 'home', photos: 100 });
     });
 
     it('offers nothing without a model', async () => {

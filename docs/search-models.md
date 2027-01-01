@@ -51,6 +51,10 @@ library.
 [A second model](second-look.md) can look at the best results again and put them in a better
 order.
 
+To search only in some of the photos, open the window with more choices at the right end of the
+search field. It puts a text together with people, places, tags, albums, folders, cameras, a
+period, stars and the kind of file.
+
 The results begin with the best match. They can also be in the order of time, with the
 timeline beside them. Then the page leaves out the photos that fit badly, because they would
 stand between the good ones. With the model of the gallery I measured where that limit is best:

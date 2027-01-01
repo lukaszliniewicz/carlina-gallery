@@ -36,6 +36,10 @@ describe('conditions in an address', () => {
     expect(questionIn('?meaning=boats&order=newest')).toEqual({ selection: { meaning: 'boats', best: 500 }, sort: 'meaning', byDate: true });
     expect(questionIn('?order=oldest&meaning=boats&tag=t')).toMatchObject({ sort: 'meaning', byDate: true, oldestFirst: true });
     expect(pageOf('?meaning=boats&order=oldest')).toBe('/?meaning=boats&order=oldest');
+    // A model can look at them again, and the address says how many it sees.
+    expect(pageOf('?meaning=boats&with=home&look=50&order=newest')).toBe('/?meaning=boats&order=newest&look=50&with=home');
+    expect(pageOf('?meaning=boats&look=501')).toBe('/?meaning=boats');
+    expect(pageOf('?meaning=boats&with=home')).toBe('/?meaning=boats');
     for (const without of ['?meaning=boats&order=best', '?meaning=boats&order=x', '?meaning=a&meaning=b&order=newest', '?like=p&order=newest', '?tag=t&order=newest']) {
       expect(questionIn(without)).not.toHaveProperty('byDate');
       expect(pageOf(without)).not.toContain('order');
@@ -66,8 +70,24 @@ describe('conditions in an address', () => {
     expect([questionIn('?added=2026-12-27').selection, nameOf(['added', '2026-12-27'])]).toEqual([{ added: '2026-12-27' }, 'Added on 27 Dec 2026']);
   });
 
-  it.each([['2024', '2024'], ['2024-07', 'July 2024'], ['2024-07-19', '19 Jul 2024']])('name the time %s', (taken, name) => {
-    expect(nameOf(['taken', taken])).toBe(name);
+  it('can be an album, a kind of file and a period', () => {
+    const search = '?in-album=a&type=jpg&type=heic&taken=2024-07-01..2024-07-14&is=two-stars';
+    expect(questionIn(search).selection).toEqual({ all: [
+      { album: 'a' }, { any: [{ type: 'jpg' }, { type: 'heic' }] }, { taken: { from: '2024-07-01', before: '2024-07-15' } }, { rating: { min: 2 } }
+    ] });
+    expect(pageOf(search)).toBe(`/${search}`);
+    expect(questionIn('?taken=..2023-12-31').selection).toEqual({ taken: { before: '2024-01-01' } });
+    expect(questionIn('?taken=2024-07-01..').selection).toEqual({ taken: { from: '2024-07-01' } });
+    expect(conditionsIn('?type=exe&taken=..&taken=2024-07-14..2024-07-01&taken=2024..2025&taken=2024-07-01..2024-02-30&added=2024-07-01..')).toEqual([]);
+    remember({ label: 'Summer', condition: { album: 'a' } });
+    expect(conditionsIn('?in-album=a&type=jpg').map(nameOf)).toEqual(['Summer', 'JPEG files']);
+  });
+
+  it.each([
+    ['2024', '2024'], ['2024-07', 'July 2024'], ['2024-07-19', '19 Jul 2024'], ['2024-07-01..2024-07-14', '1 – 14 July 2024'],
+    ['2024-07-01..', 'Taken since 1 Jul 2024'], ['..2024-07-01', 'Taken up to 1 Jul 2024']
+  ])('name the time %s', (taken, name) => {
+    expect(nameOf(['taken', taken])?.replace(/\s/g, ' ')).toBe(name);
   });
 });
 
@@ -161,6 +181,10 @@ describe('search', () => {
     expect(sentence([
       { condition: { place: { west: 18, south: 54, east: 19, north: 55 } } }, { condition: { taken: '2024' }, label: '2024' }, { condition: { added: { from: '2026-11-29' } } }
     ])).toBe('Part of the map, 2024, Added since 29 Nov 2026');
+    expect(sentence([
+      { condition: { album: 'a' }, label: 'Summer' }, { condition: { taken: { from: '2024-07-01', before: '2024-07-15' } } }, { condition: { taken: { before: '2023-01-01' } } },
+      { condition: { type: 'heic' } }, { condition: { rating: { min: 3 } } }
+    ]).replace(/\s/g, ' ')).toBe('Summer, 1 – 14 July 2024, Taken up to 31 Dec 2022, HEIC files, Three stars or more');
     const added = (when: object) => sentence([{ condition: { added: when } }, { condition: { camera: 'X-T5' }, or: true }]);
     expect(added({ from: '2026-11-29', before: '2026-11-30' })).toBe('Added 29 November 2026 or X-T5');
     expect(added({ from: '2026-11-29T10:00:00', before: '2026-12-03T10:00:00' })).toMatch(/^Added 29 November\s–\s3 December 2026 or X-T5$/);

@@ -9,7 +9,7 @@
   import Arriving from '../arrivals/Arriving.svelte';
   import Bar from '../frame/Bar.svelte';
   import type { Person } from '../people/api';
-  import { addressOf, conditionsIn, mayOrder, orderIn } from '../search/labels';
+  import { addressOf, conditionsIn, mannerIn, mayOrder } from '../search/labels';
   import Labels from '../search/Labels.svelte';
   import { session } from '../session.svelte';
   import Next from '../steps/Next.svelte';
@@ -176,13 +176,13 @@
 <Picked {list} {chosen} title={heading} {album} {person} {collect} bind:placing onend={() => place()} />
 <main>
   {#if conditions.length}
-    <Labels {conditions} order={mayOrder(conditions) && (list.total > 1 || question.byDate) ? (orderIn(within) ?? 'best') : undefined} onall={list.total ? () => chosen.all() : undefined} onkeep={list.total && !collect ? () => (keeping = true) : undefined} />
+    <Labels {conditions} order={mayOrder(conditions) && (list.total > 1 || question.byDate) ? (mannerIn(within).order ?? 'best') : undefined} onall={list.total ? () => chosen.all() : undefined} onkeep={list.total && !collect ? () => (keeping = true) : undefined} />
   {/if}
   {@render above?.()}
   {#if list.problem}<p class="form-message error problem" role="alert">{list.problem === 'meaning' ? t.photos.noMeaning : t.photos.problem}</p>{/if}
   {#if list.question.byDate && list.total}<p class="help">{t.search.dated(list.judge)}</p>{/if}
   {#if question.sort === 'meaning' && (list.total > 1 || question.byDate) && conditions.some(([kind]) => kind === 'meaning')}
-    <SecondLook {list} selection={question.selection} resting={question.byDate} engaged={() => !!opened || chosen.count > 0 || window.scrollY > 100 || !!document.activeElement?.closest('.timeline')} />
+    <SecondLook {list} selection={question.selection} resting={question.byDate} wanted={mannerIn(within)} engaged={() => !!opened || chosen.count > 0 || window.scrollY > 100 || !!document.activeElement?.closest('.timeline')} />
   {/if}
   {#if list.unprepared}<p class="help">{t.photos.unprepared(list.unprepared)}</p>{/if}
   {#if empty}
