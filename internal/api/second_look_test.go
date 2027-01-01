@@ -70,7 +70,7 @@ func TestASecondLook(t *testing.T) {
 		status       int
 		want         string
 	}{
-		"which models there are": {http.MethodGet, "", nil, 200, `{"models":[{"key":"home","name":"At home","loading_seconds":0,"levels":[{"photos":20,"seconds":5}]}]}`},
+		"which models there are": {http.MethodGet, "", nil, 200, `{"models":[{"key":"home","name":"At home","loading_seconds":0,"levels":[{"photos":20,"seconds":5}],"fits":0}]}`},
 		"a look":                 {http.MethodPost, lookQuestion, nil, 200, lookAnswer},
 		"no model":               {http.MethodPost, lookQuestion, secondlook.ErrNoModel, 503, `"message":"no model for a second look`},
 		"an unknown field":       {http.MethodPost, `{"selection":{"all":[]},"words":"a beach"}`, nil, 400, "invalid_json"},

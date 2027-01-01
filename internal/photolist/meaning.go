@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -19,13 +20,25 @@ import (
 type Model interface {
 	// Libraries returns which vectors to compare, and in which libraries of a
 	// person that is possible now.
-	Libraries(ctx context.Context, transaction pgx.Tx, userID string) (space string, libraries []string, err error)
+	Libraries(ctx context.Context, transaction pgx.Tx, userID string) (space Space, libraries []string, err error)
 	// Vector returns the vector of a text as PostgreSQL writes it, or nothing if the
 	// model has to be asked first. The error can be Unavailable.
 	Vector(userID, space, text string) (string, error)
 	// Ask lets Vector know the vectors of texts. It can take seconds.
 	Ask(ctx context.Context, userID, space string, texts []Text) error
 }
+
+// Space says which vectors to compare.
+type Space struct {
+	ID string
+	// Fitting is there for a model with which somebody has tried it.
+	Fitting *Fitting
+}
+
+// Fitting says which photos fit a text well: those that are at most this Distance from it,
+// and those that are at most Beyond further away than the best one. In a language that a
+// model knows less well all photos are further away, so the first alone would leave few.
+type Fitting struct{ Distance, Beyond float64 }
 
 // Text is one that a model has to be asked for. That of a smart album belongs to a
 // library, and only this library can let a model outside the house have it.
@@ -48,6 +61,8 @@ const (
 	maximumTextLength = 256
 	// defaultBest is a page of a list.
 	defaultBest = 500
+	// goodWithout is how many photos count as good if nobody knows that of the model.
+	goodWithout = 100
 	// maximumRounds is more than enough unless the model changes all the time.
 	maximumRounds = 4
 )
@@ -59,7 +74,9 @@ const (
 type ranking struct {
 	text, like string
 	best       int
-	mark       string
+	// good leaves out photos that fit badly, even if there are no better ones.
+	good bool
+	mark string
 	// around are the plain conditions. For a ranking in a smart album they end with
 	// the album, which has the same photos wherever somebody names it.
 	around []string
@@ -106,7 +123,15 @@ func searchText(text string) (string, bool) {
 }
 
 func byMeaning(given fields, name string) (condition, error) {
-	best := defaultBest
+	best, good := defaultBest, false
+	if name == "meaning" {
+		if err := given.take("good", &good); err != nil {
+			return nil, err
+		}
+	}
+	if good {
+		best = maximumPhotos
+	}
 	if err := given.take("best", &best); err != nil {
 		return nil, err
 	}
@@ -131,7 +156,7 @@ func byMeaning(given fields, name string) (condition, error) {
 		return nil, wrongValue(name)
 	}
 	return func(_ context.Context, search *search) (string, error) {
-		return search.ranked(ranking{text: text, best: best})
+		return search.ranked(ranking{text: text, best: best, good: good})
 	}, nil
 }
 
@@ -180,9 +205,9 @@ func (search *search) all(parts ...string) string {
 
 // byMeaning returns which vectors to compare, and the libraries in which this
 // person can search by meaning.
-func (search *search) byMeaning(ctx context.Context) (space string, libraries []string, err error) {
+func (search *search) byMeaning(ctx context.Context) (space Space, libraries []string, err error) {
 	if search.model == nil {
-		return "", nil, nil
+		return Space{}, nil, nil
 	}
 	return search.model.Libraries(ctx, search.transaction, search.userID)
 }
@@ -198,14 +223,14 @@ func (search *search) rank(ctx context.Context, sql string) (string, error) {
 		return "", err
 	}
 	vectors := make([]string, len(search.rankings))
-	unasked := unaskedTexts{userID: search.userID, space: space}
+	unasked := unaskedTexts{userID: search.userID, space: space.ID}
 	for index, ranking := range search.rankings {
 		if len(libraries) == 0 || ranking.album != "" && !slices.Contains(libraries, ranking.album) {
 			return "", errNotSearched
 		}
 		if ranking.like != "" {
-			vectors[index], err = search.vectorOf(ctx, ranking.like, space, libraries)
-		} else if vectors[index], err = search.model.Vector(search.userID, space, ranking.text); err == nil && vectors[index] == "" {
+			vectors[index], err = search.vectorOf(ctx, ranking.like, space.ID, libraries)
+		} else if vectors[index], err = search.model.Vector(search.userID, space.ID, ranking.text); err == nil && vectors[index] == "" {
 			unasked.texts = append(unasked.texts, Text{ranking.text, ranking.album})
 		}
 		if err != nil {
@@ -238,13 +263,13 @@ func (search *search) vectorOf(ctx context.Context, photoID, space string, libra
 }
 
 // nearest finds the photos of a ranking, the nearest first.
-func (search *search) nearest(ctx context.Context, ranking *ranking, space string, libraries []string, vector string) error {
+func (search *search) nearest(ctx context.Context, ranking *ranking, space Space, libraries []string, vector string) error {
 	alone, around := search.around(ranking.around)
 	rows, _ := alone.queryWithSome(ctx, `
 		SELECT photo.asset_id::text, vector.embedding <=> `+alone.argument(vector)+`::halfvec AS distance
 		FROM carlina.listed_photos AS photo
 		JOIN carlina.photo_vectors AS vector
-		  ON vector.revision_id = photo.revision_id AND vector.space_id = `+alone.argument(space)+`::uuid AND vector.embedding IS NOT NULL
+		  ON vector.revision_id = photo.revision_id AND vector.space_id = `+alone.argument(space.ID)+`::uuid AND vector.embedding IS NOT NULL
 		WHERE `+around+` AND `+alone.of(func(origin origin) bool { return slices.Contains(libraries, origin.LibraryID) })+`
 		ORDER BY distance, photo.asset_id LIMIT `+strconv.Itoa(ranking.best))
 	var id string
@@ -256,6 +281,9 @@ func (search *search) nearest(ctx context.Context, ranking *ranking, space strin
 		return fmt.Errorf("find photos by meaning: %w", err)
 	}
 	if len(ranking.photos) > 0 {
+		if ranking.good {
+			ranking.leaveGood(space.Fitting)
+		}
 		return nil
 	}
 	rows, _ = alone.queryWithSome(ctx, `SELECT EXISTS (SELECT FROM carlina.listed_photos AS photo WHERE `+around+`)`)
@@ -265,6 +293,16 @@ func (search *search) nearest(ctx context.Context, ranking *ranking, space strin
 		return errNotPrepared
 	}
 	return nil
+}
+
+// leaveGood takes out the photos that do not fit well. The nearest one always stays.
+func (ranking *ranking) leaveGood(fitting *Fitting) {
+	good := min(len(ranking.photos), goodWithout)
+	if fitting != nil {
+		furthest := max(fitting.Distance, ranking.distances[0]+fitting.Beyond)
+		good = sort.Search(len(ranking.distances), func(index int) bool { return ranking.distances[index] > furthest })
+	}
+	ranking.photos, ranking.distances = ranking.photos[:good], ranking.distances[:good]
 }
 
 // around returns some conditions and those that every photo has to meet, and a search for
@@ -292,7 +330,7 @@ func (search *search) unprepared(ctx context.Context) (int, error) {
 		SELECT count(*) FROM carlina.listed_photos AS photo
 		WHERE `+around+` AND `+alone.of(func(origin origin) bool { return slices.Contains(libraries, origin.LibraryID) })+`
 		  AND NOT EXISTS (
-			SELECT FROM carlina.photo_vectors AS vector WHERE vector.revision_id = photo.revision_id AND vector.space_id = `+alone.argument(space)+`::uuid)`)
+			SELECT FROM carlina.photo_vectors AS vector WHERE vector.revision_id = photo.revision_id AND vector.space_id = `+alone.argument(space.ID)+`::uuid)`)
 	count, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[int])
 	if err != nil {
 		return 0, fmt.Errorf("count photos that a search model does not know: %w", err)

@@ -650,7 +650,7 @@ func (search *search) label(ctx context.Context, condition json.RawMessage) (Lab
 	}
 	label := Label{Condition: condition}
 	for name := range given {
-		if !slices.Contains([]string{"subfolders", "below", "from", "best"}, name) {
+		if !slices.Contains([]string{"subfolders", "below", "from", "best", "good"}, name) {
 			label.Kind = name
 		}
 	}

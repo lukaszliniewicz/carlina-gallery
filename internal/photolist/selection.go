@@ -51,6 +51,7 @@ func (err InputError) Error() string { return string(err) }
 //	{"name": words}, {"words": words anywhere}; "several words" in quotation marks stay together
 //	{"described": {"model": name}} for what this model has seen in a photo, if it is still shown
 //	{"meaning": text, "best": 500}, the photos that a model finds nearest to a text
+//	or {"meaning": text, "good": true} for those of them that fit well
 //	{"like": ID of a photo, "best": 500}, those that are nearest to a photo, with itself
 //	{"photos": [IDs]}
 //	{"trashed": true} for the trash, which is in no selection without this condition

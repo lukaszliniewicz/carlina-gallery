@@ -993,6 +993,12 @@ export const en = {
     gone: 'No longer there',
     all: 'Choose all',
     keep: 'Keep as an album',
+    order: 'Order',
+    orders: { best: 'Best match first', newest: 'Newest first', oldest: 'Oldest first' },
+    /** `model` is the one that has looked at them again. */
+    dated: (model?: string) => (model ? `By date you see only the photos that ${model} finds fitting.` : 'By date you see only the photos that fit best.'),
+    noneFits: 'None of these photos fits well enough',
+    noneFitsHelp: (model: string) => `${model} has looked at the best ones. With “Best match first” you see them all the same.`,
     none: 'No photo has all of this',
     noneHelp: 'Take one of the labels away to see more.',
     noneNamed: (text: string) => `The gallery has looked for “${text}” in names, descriptions and tags. It can also look at what the photos show.`,

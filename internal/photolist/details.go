@@ -207,7 +207,7 @@ func (details *Details) read(ctx context.Context, transaction pgx.Tx, repository
 	if space, libraries, err := search.byMeaning(ctx); err != nil {
 		return err
 	} else if len(libraries) > 0 {
-		_, err := search.vectorOf(ctx, details.Photo.ID, space, libraries)
+		_, err := search.vectorOf(ctx, details.Photo.ID, space.ID, libraries)
 		if err != nil && err != errNotPrepared {
 			return err
 		}

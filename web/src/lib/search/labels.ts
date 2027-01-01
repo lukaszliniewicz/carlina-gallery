@@ -96,9 +96,21 @@ export function conditionOf(selection: Selection): Condition | undefined {
   return kind && kind !== 'is' && (typeof value === 'string' || typeof value === 'number') ? [kind, String(value)] : undefined;
 }
 
+/** The order of the photos that fit some words, if it is not the usual one with the best first. */
+export type Order = 'newest' | 'oldest';
+
+/** Whether these photos can be in another order: among those that show two things, nobody can say which fit. */
+export const mayOrder = (conditions: Condition[]) =>
+  conditions.filter(([kind]) => kind === 'meaning' || kind === 'like').map(([kind]) => kind).join() === 'meaning';
+
+export function orderIn(search: string): Order | undefined {
+  const order = new URLSearchParams(search).get('order');
+  return (order === 'newest' || order === 'oldest') && mayOrder(conditionsIn(search)) ? order : undefined;
+}
+
 /** `album` is the one for which photos are being chosen. */
-export function addressOf(path: string, conditions: Condition[], album?: string | null): string {
-  const query = new URLSearchParams([...(album ? [['for', album]] : []), ...conditions]);
+export function addressOf(path: string, conditions: Condition[], album?: string | null, order?: Order): string {
+  const query = new URLSearchParams([...(album ? [['for', album]] : []), ...conditions, ...(order && mayOrder(conditions) ? [['order', order]] : [])]);
   return query.size ? `${path}?${query}` : path;
 }
 

@@ -313,6 +313,56 @@ func TestASmartAlbumByMeaningIsTheSameEverywhere(t *testing.T) {
 }
 
 // An empty list would say that there are no such photos.
+// By date, a poor match would stand between the good ones.
+func TestOnlyPhotosThatFitWell(t *testing.T) {
+	pool, gallery := openGallery(t)
+	addModel(t, pool, false)
+	var photos []string
+	for _, degrees := range []float64{10, 84, 86, 120} { // 85 are as far as a good one can be
+		photo := gallery.AddPhoto(t, testsupport.Original{Name: fmt.Sprintf("%.0f.jpg", degrees)})
+		addVector(t, pool, photo, degrees)
+		photos = append(photos, photo.AssetID)
+	}
+	repository := withModel(pool, &embedder{vectors: map[string][]float32{"boats": direction(0), "łodzie": direction(-4), "submarines": direction(-70)}})
+	for _, test := range []struct {
+		text string
+		want []string
+	}{
+		{`{"meaning":"boats","good":true}`, photos[:2]},
+		{`{"meaning":"boats","good":true,"best":1}`, photos[:1]},
+		{`{"meaning":"boats","good":false}`, photos},
+		{`{"meaning":"łodzie","good":true}`, photos[:1]},
+		{`{"meaning":"submarines","good":true}`, photos[:1]},
+		// All of these are far away, and only the best of them count.
+		{`{"all":[{"meaning":"łodzie","good":true},{"not":{"name":"10"}}]}`, photos[1:3]},
+	} {
+		for _, order := range []string{"meaning", "taken", "taken_oldest"} {
+			found := ids(walkIn(t, repository, gallery.UserID, photolist.Query{Selection: selection(t, test.text), Sort: order, Limit: 2}))
+			if order != "meaning" {
+				found = sorted(found)
+			}
+			want := test.want
+			if order != "meaning" {
+				want = sorted(want)
+			}
+			if !slices.Equal(found, want) {
+				t.Errorf("%s by %q: %v, want %v", test.text, order, found, want)
+			}
+		}
+		months, err := repository.Months(t.Context(), gallery.UserID, selection(t, test.text), "taken")
+		counted := months.Undated.Photos
+		for _, month := range months.Months {
+			counted += month.Photos
+		}
+		if err != nil || counted != len(test.want) {
+			t.Errorf("%s: the months have %d photos, want %d, %v", test.text, counted, len(test.want), err)
+		}
+	}
+	if _, err := photolist.ParseSelection(`{"like":"` + photos[0] + `","good":true}`); err == nil {
+		t.Error("nobody knows which photos are good enough beside another one")
+	}
+}
+
 func TestSearchByMeaningSaysWhyItCannotAnswer(t *testing.T) {
 	pool, gallery := openGallery(t)
 	viewer := gallery.AddMember(t, "viewer", "viewer")

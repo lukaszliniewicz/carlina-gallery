@@ -13,6 +13,8 @@ export type LookingModel = {
   /** How much longer it takes when the model has to be loaded first. */
   loading_seconds: number;
   levels: Level[];
+  /** From this number on, most photos are what somebody means. */
+  fits: number;
 };
 
 export const lookingModels = async (signal?: AbortSignal) => (await ask<{ models: LookingModel[] }>(at, { signal })).models;
@@ -25,12 +27,12 @@ type Said =
   /** Only says that it goes on. */
   | Record<string, never>;
 
-export type Looked = { numbers: Map<string, number>; leftOut: number; problem?: string };
+export type Answers = { numbers: Map<string, number>; leftOut: number; problem?: string };
 
 /** Lets a model look at the best photos, and says how far it is. */
 export async function lookAgain(
   selection: Selection | undefined, model: string, photos: number, signal: AbortSignal, onprogress: (done: number, all: number) => void
-): Promise<Looked> {
+): Promise<Answers> {
   const numbers = new Map<string, number>();
   let all = photos;
   for await (const said of lines<Said>(at, { selection, model, photos }, signal)) {

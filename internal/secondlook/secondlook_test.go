@@ -301,10 +301,10 @@ func TestTheLevelsFollowTheSpeed(t *testing.T) {
 	for perSecond, want := range map[float64][]Level{
 		0:    {},
 		0.26: {{Photos: 20, Seconds: 77}},
-		1.25: {{Photos: 50, Seconds: 40}},
-		3.4:  {{Photos: 20, Seconds: 6}, {Photos: 130, Seconds: 39}},
-		4.1:  {{Photos: 20, Seconds: 5}, {Photos: 160, Seconds: 40}},
-		30:   {{Photos: 150, Seconds: 5}, {Photos: 500, Seconds: 17}},
+		1.25: {{Photos: 20, Seconds: 16}, {Photos: 50, Seconds: 40}},
+		3.4:  {{Photos: 20, Seconds: 6}, {Photos: 50, Seconds: 15}, {Photos: 130, Seconds: 39}},
+		4.1:  {{Photos: 20, Seconds: 5}, {Photos: 60, Seconds: 15}, {Photos: 160, Seconds: 40}},
+		30:   {{Photos: 150, Seconds: 5}, {Photos: 450, Seconds: 15}},
 		1000: {{Photos: 500, Seconds: 1}},
 	} {
 		if got := levelsOf(perSecond); !slices.Equal(got, want) {
