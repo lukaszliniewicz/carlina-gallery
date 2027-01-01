@@ -13,7 +13,7 @@
   } = $props();
 
   let open = $state<'change' | 'remove'>();
-  let edited = $state({ name: '', endpoint: '', credential: '', wait: 0, atOnce: 1, extra: '' });
+  let edited = $state({ name: '', endpoint: '', credential: '', wait: 0, atOnce: 1, tokens: 0, extra: '' });
   let busy = $state(false);
   let message = $state('');
   let problem = $state('');
@@ -52,7 +52,7 @@
   function edit() {
     edited = {
       name: provider.name, endpoint: provider.endpoint, credential: '', wait: provider.timeout_seconds, atOnce: provider.describes?.at_once ?? 1,
-      extra: provider.describes?.extra ? JSON.stringify(provider.describes.extra) : ''
+      tokens: provider.describes?.answer_tokens ?? 0, extra: provider.describes?.extra ? JSON.stringify(provider.describes.extra) : ''
     };
     message = problem = '';
     open = 'change';
@@ -69,7 +69,7 @@
       onchanged(await change(provider.key, {
         name: edited.name.trim(), endpoint: addressOf(edited.endpoint), timeout_seconds: edited.wait,
         ...(edited.credential && { credential: edited.credential }),
-        ...(provider.describes && { at_once: edited.atOnce, extra })
+        ...(provider.describes && { at_once: edited.atOnce, answer_tokens: edited.tokens, extra })
       }));
       return t.common.saved;
     }, t.ai.changeProblem);
@@ -111,7 +111,7 @@
           <input id="{id}-key" type="password" bind:value={edited.credential} autocomplete="new-password" placeholder={provider.has_credential ? t.ai.keepKey : ''} />
         </div>
         {#if provider.describes}
-          <Options bind:atOnce={edited.atOnce} bind:wait={edited.wait} bind:extra={edited.extra} />
+          <Options bind:atOnce={edited.atOnce} bind:wait={edited.wait} bind:tokens={edited.tokens} bind:extra={edited.extra} />
         {:else}
           <div class="field"><label for="{id}-wait">{t.ai.wait}</label><input id="{id}-wait" type="number" bind:value={edited.wait} min="1" max="300" required /></div>
         {/if}

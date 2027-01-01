@@ -590,6 +590,8 @@ export const settingsTexts = {
     atOnceHelp: 'One is right for most computers at home. A rented service can take more, up to 16.',
     wait: 'Longest wait for an answer, in seconds',
     waitHelp: 'A computer without a graphics card can need many minutes for a photo.',
+    tokens: 'Longest answer, in tokens',
+    tokensHelp: 'A model that thinks first may need more. Take less if the service says that this is too much for its model.',
     extra: 'Extra fields in every request, as JSON',
     extraHelp: 'Some models think for a long time first, which seldom makes a description better. For many of them, this switches it off:',
     extraProblem: 'The extra fields have to be a JSON object, in curly brackets.',

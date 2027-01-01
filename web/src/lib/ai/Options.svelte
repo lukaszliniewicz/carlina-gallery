@@ -3,7 +3,12 @@
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
 
-  let { atOnce = $bindable(), wait = $bindable(), extra = $bindable() }: { atOnce: number; wait: number; extra: string } = $props();
+  let { atOnce = $bindable(), wait = $bindable(), tokens = $bindable(), extra = $bindable() }: {
+    atOnce: number;
+    wait: number;
+    tokens: number;
+    extra: string;
+  } = $props();
 
   const id = $props.id();
 </script>
@@ -20,6 +25,11 @@
       <label for="{id}-wait">{t.ai.wait}</label>
       <input id="{id}-wait" type="number" bind:value={wait} min="1" max="3600" required aria-describedby="{id}-wait-help" />
       <small id="{id}-wait-help">{t.ai.waitHelp}</small>
+    </div>
+    <div class="field">
+      <label for="{id}-tokens">{t.ai.tokens}</label>
+      <input id="{id}-tokens" type="number" bind:value={tokens} min="256" max="65536" required aria-describedby="{id}-tokens-help" />
+      <small id="{id}-tokens-help">{t.ai.tokensHelp}</small>
     </div>
     <div class="field">
       <label for="{id}-extra">{t.ai.extra}</label>

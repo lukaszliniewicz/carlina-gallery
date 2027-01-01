@@ -89,6 +89,8 @@ type Model struct {
 type DescribingModel struct {
 	Model  string `json:"model"`
 	AtOnce int    `json:"at_once"`
+	// AnswerTokens is how long an answer may be.
+	AnswerTokens int `json:"answer_tokens"`
 	// Extra are fields that the gallery adds to every request.
 	Extra json.RawMessage `json:"extra,omitempty"`
 	// Problem is what a check has just found, or that the key is missing. How the model
@@ -121,13 +123,14 @@ type NewProvider struct {
 // DescribingOptions are for a model that only describes photos. What is left out stays
 // as it is.
 type DescribingOptions struct {
-	AtOnce *int            `json:"at_once"`
-	Extra  json.RawMessage `json:"extra"`
+	AtOnce       *int            `json:"at_once"`
+	AnswerTokens *int            `json:"answer_tokens"`
+	Extra        json.RawMessage `json:"extra"`
 }
 
 func (options DescribingOptions) apply(config *providers.ProviderConfig) error {
 	if config.Describes == nil {
-		if options.AtOnce != nil || options.Extra != nil {
+		if options.AtOnce != nil || options.AnswerTokens != nil || options.Extra != nil {
 			return ErrInvalid
 		}
 		return nil
@@ -135,6 +138,12 @@ func (options DescribingOptions) apply(config *providers.ProviderConfig) error {
 	model := *config.Describes
 	if options.AtOnce != nil {
 		model.AtOnce = *options.AtOnce
+	}
+	if options.AnswerTokens != nil {
+		if *options.AnswerTokens == 0 { // would become the usual number
+			return ErrInvalid
+		}
+		model.AnswerTokens = *options.AnswerTokens
 	}
 	if options.Extra != nil {
 		model.Extra = options.Extra
@@ -357,7 +366,9 @@ func (service *Service) Providers(ctx context.Context) ([]Provider, error) {
 			CanDescribe: config.Kind == search.ProviderVertex || config.Describes != nil, Models: make([]Model, 0, len(config.Spaces)),
 		}
 		if model := config.Describes; model != nil {
-			provider.Describes = &DescribingModel{Model: model.ID, AtOnce: model.AtOnce, Extra: model.Extra, Problem: current.problems[config.Key]}
+			provider.Describes = &DescribingModel{
+				Model: model.ID, AtOnce: model.AtOnce, AnswerTokens: model.AnswerTokens, Extra: model.Extra, Problem: current.problems[config.Key],
+			}
 		}
 		for _, space := range config.Spaces {
 			model := Model{Name: space.DisplayName, Model: space.ModelID, Dimension: space.Dimension, State: StateChecking}

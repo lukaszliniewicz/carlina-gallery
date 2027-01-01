@@ -10,6 +10,7 @@
   const examples = { describing: 'http://192.168.1.20:11434/v1', search: 'https://models.example.com' };
   const list = new Intl.ListFormat(locale, { type: 'conjunction' });
   const usualWait = 600;
+  const usualTokens = 8192;
 
   let choice = $state<(typeof choices)[number]>('describing');
   let searchKind = $state<Kind>('openai_multimodal');
@@ -18,6 +19,7 @@
   let credential = $state('');
   let atOnce = $state(1);
   let wait = $state(usualWait);
+  let tokens = $state(usualTokens);
   let extra = $state('');
   let others = $state.raw<string[]>([]);
   let busy = $state(false);
@@ -49,7 +51,7 @@
         ...(choice !== 'google' && { endpoint: addressOf(endpoint) }),
         ...(credential && { credential }),
         ...(choice !== 'google' && { model: { id: model.trim() } }),
-        ...(choice === 'describing' && { at_once: atOnce, timeout_seconds: wait, extra: fields })
+        ...(choice === 'describing' && { at_once: atOnce, timeout_seconds: wait, answer_tokens: tokens, extra: fields })
       }));
     } catch (error) {
       others = otherModels(error);
@@ -103,7 +105,7 @@
         <label for="new-key">{t.ai.key}</label>
         <input id="new-key" type="password" bind:value={credential} autocomplete="new-password" />
       </div>
-      {#if choice === 'describing'}<Options bind:atOnce bind:wait bind:extra />{/if}
+      {#if choice === 'describing'}<Options bind:atOnce bind:wait bind:tokens bind:extra />{/if}
     {/if}
 
     {#if problem}<p class="form-message error" role="alert">{problem}</p>{/if}

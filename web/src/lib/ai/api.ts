@@ -18,14 +18,14 @@ export type Provider = {
   /** For search by meaning */
   models: { space_id: string; name: string; state: 'ready' | 'checking' | 'unavailable'; problem: string }[];
   /** The model of a provider that only describes photos */
-  describes?: { model: string; at_once: number; extra?: Extra; problem: string };
+  describes?: { model: string; at_once: number; answer_tokens: number; extra?: Extra; problem: string };
 };
 
 /** Fields that go into every request to a model */
 export type Extra = Record<string, unknown>;
 
 /** Only for a model that describes photos. What is missing stays as it is. */
-type Options = { at_once?: number; extra?: Extra };
+type Options = { at_once?: number; answer_tokens?: number; extra?: Extra };
 
 /** The next model takes over from the first one when it knows all photos. The numbers are those of the next one. */
 export type SearchModels = { space_id: string; next_space_id: string; ready: number; waiting: number; failed: number; libraries_to_allow: number };

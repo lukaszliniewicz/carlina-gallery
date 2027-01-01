@@ -159,7 +159,7 @@ func TestADescribingModelGetsTheWholeQuestion(t *testing.T) {
 	}
 	if asked.Key != "secret" || string(asked.Picture) != string(question.Image) || !strings.Contains(asked.Words, question.Instructions) ||
 		!strings.Contains(asked.Words, string(question.ResponseSchema)) || asked.Form != "json_schema" ||
-		string(asked.Body["max_tokens"]) != "4096" || string(asked.Body["chat_template_kwargs"]) != `{"enable_thinking":false}` {
+		string(asked.Body["max_tokens"]) != "8192" || string(asked.Body["chat_template_kwargs"]) != `{"enable_thinking":false}` {
 		t.Errorf("question = %s, form %s, fields %v", asked.Words, asked.Form, asked.Body["chat_template_kwargs"])
 	}
 	for name, test := range map[string]struct {
@@ -187,6 +187,8 @@ func TestADescribingProviderHasLimits(t *testing.T) {
 		"a model without a name": func(config *ProviderConfig) { config.Describes.ID = " " },
 		"nothing at once":        func(config *ProviderConfig) { config.Describes.AtOnce = 0 },
 		"too many at once":       func(config *ProviderConfig) { config.Describes.AtOnce = 17 },
+		"a very short answer":    func(config *ProviderConfig) { config.Describes.AnswerTokens = 255 },
+		"an endless answer":      func(config *ProviderConfig) { config.Describes.AnswerTokens = 65_537 },
 		"extra fields as a list": func(config *ProviderConfig) { config.Describes.Extra = json.RawMessage(`[1]`) },
 		"extra fields of ours":   func(config *ProviderConfig) { config.Describes.Extra = json.RawMessage(`{"model": "other"}`) },
 		"too many extra fields": func(config *ProviderConfig) {
