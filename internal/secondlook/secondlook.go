@@ -41,6 +41,10 @@ const (
 	maximumKnown = 50_000
 )
 
+// usuallyFits is a likelihood for which d1-2b had nine of ten right photos above it in
+// everyday searches among 3,600, and four of five above it were right.
+const usuallyFits = 0.7
+
 // levelTimes are how long people are ready to wait.
 var levelTimes = []time.Duration{5 * time.Second, 40 * time.Second}
 
@@ -57,6 +61,8 @@ type Model struct {
 	// as that is known.
 	LoadingSeconds float64 `json:"loading_seconds"`
 	Levels         []Level `json:"levels"`
+	// Fits is the likelihood from which on most photos are what somebody means.
+	Fits float64 `json:"fits"`
 }
 
 // Level is how thorough a look is: how many photos, and about how long that takes here.
@@ -162,7 +168,7 @@ func (service *Service) Models(ctx context.Context, userID string) ([]Model, err
 			continue
 		}
 		models = append(models, Model{
-			Key: judge.Key, Name: judge.DisplayName, LoadingSeconds: judge.Speed.LoadingSeconds, Levels: levelsOf(judge.Speed.PerSecond),
+			Key: judge.Key, Name: judge.DisplayName, LoadingSeconds: judge.Speed.LoadingSeconds, Levels: levelsOf(judge.Speed.PerSecond), Fits: usuallyFits,
 		})
 	}
 	return models, nil

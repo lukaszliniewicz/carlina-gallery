@@ -1,6 +1,6 @@
 import { SvelteMap } from 'svelte/reactivity';
 import { APIError } from '../auth';
-import { bestPhotos, monthOf, months, photosOfMonth, undated, whole, type Month, type Photo, type Question } from './api';
+import { bestPhotos, dayOf, fitting, monthOf, months, photosOfMonth, undated, type Month, type Photo, type Question } from './api';
 import { applied, type Change } from './changes';
 import { proportion } from './wall';
 
@@ -32,6 +32,9 @@ export function blocksOf(months: Month[], oldestFirst = false): Block[] {
   return blocks.reverse();
 }
 
+/** What a model has said about photos: how likely each is what somebody means, by its version, and from where on it fits. */
+export type Looked = { model: string; numbers: ReadonlyMap<string, number>; fits: number };
+
 // Which lists are open does not concern the page.
 // eslint-disable-next-line svelte/prefer-svelte-reactivity
 const lists = new Set<PhotoList>();
@@ -41,7 +44,9 @@ export const refreshLists = (months?: string[]) => Promise.all([...lists].map((l
 
 /** All photos that belong to a question. The numbers of all months come first, and the photos when they are wanted. */
 export class PhotoList {
-  readonly question: Question;
+  question = $state.raw<Question>({});
+  /** The question with the order that somebody wants now. It becomes the one above together with its photos. */
+  private wished: Question;
   /** Nothing until the first answer. */
   months = $state.raw<Month[]>();
   /** The last question got no answer. */
@@ -55,10 +60,10 @@ export class PhotoList {
   // What is under way does not concern the page, nor does what only decides about the order.
   /* eslint-disable svelte/prefer-svelte-reactivity */
   private loading = new Map<string, { under: AbortController; done: Promise<void> }>();
-  /** Where each photo was when the server found those that fit best. */
-  private places = new Map<string, number>();
-  /** What a model has said after a second look, by version of the photo: how likely it is what somebody means. */
-  private likely?: ReadonlyMap<string, number>;
+  /** The photos that fit best, as the server has put them in order. */
+  private found?: Photo[];
+  /** What a model has said after a second look. */
+  private looked = $state.raw<Looked>();
   /** Months whose photos have changed since they were loaded. */
   private outdated = new Set<string>();
   private joined = new Map<string, { parts: Photo[][]; photos: Photo[] }>();
@@ -69,7 +74,7 @@ export class PhotoList {
   private asking?: AbortController;
 
   constructor(question: Question) {
-    this.question = question;
+    this.question = this.wished = question;
     lists.add(this);
   }
 
@@ -102,39 +107,72 @@ export class PhotoList {
     }
   }
 
+  /** Asks for the photos that fit best in another order. Until they come, the page stays as it is. */
+  async reorder(question: Question) {
+    this.wished = question;
+    await this.refresh();
+  }
+
+  /** The model whose judgement decides about the photos here, if one has looked at them. */
+  get judge(): string | undefined {
+    return this.looked?.model;
+  }
+
   /** The photos that fit best come in one answer, which also says how many there are. */
   private async best() {
     this.asking?.abort();
     const { signal } = (this.asking = new AbortController());
-    const found = await bestPhotos(this.question, signal).catch((error: unknown) => {
+    const { wished } = this;
+    // A model that has looked at the best ones knows better which of them fit.
+    const asked = wished.byDate && !this.looked ? { ...wished, selection: fitting(wished.selection) } : wished;
+    const found = await bestPhotos(asked, signal).catch((error: unknown) => {
       if (!signal.aborted) throw error;
     });
     // A later question knows more than this one.
     if (!found || signal.aborted) return;
-    const { photos, unprepared } = found;
-    this.unprepared = unprepared;
-    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- this only decides about the order
-    this.places = new Map(photos.map(({ id }, index) => [id, index]));
-    this.loaded.set(whole, this.inOrder(photos));
-    const width = photos.reduce((sum, photo) => sum + proportion(photo), 0);
-    this.months = photos.length ? [{ month: whole, photos: photos.length, days: 1, width }] : [];
+    this.unprepared = found.unprepared;
+    this.found = found.photos;
+    this.question = wished;
+    this.lay();
     this.problem = '';
   }
 
-  /** Puts the photos that fit best in the order of a second look, or back in the first one. Those without a number keep their places. */
-  arrange(likely?: ReadonlyMap<string, number>) {
-    this.likely = likely;
-    const photos = this.loaded.get(whole);
-    if (photos) this.loaded.set(whole, this.inOrder(photos));
+  /** Puts the photos that fit best in the order of a second look, or back in the first one. */
+  arrange(looked?: Looked) {
+    this.looked = looked;
+    if (this.wished.byDate) void this.refresh();
+    else this.lay();
   }
 
+  /** Lays out the photos that fit best: by month, or all together. */
+  private lay() {
+    if (!this.found) return;
+    const photos = this.question.byDate ? this.inTime(this.found) : this.inOrder(this.found);
+    const byMonth = Map.groupBy(photos, (photo) => monthOf(photo, this.question));
+    for (const month of this.loaded.keys()) if (!byMonth.has(month)) this.loaded.delete(month);
+    for (const [month, those] of byMonth) this.loaded.set(month, those);
+    const day = (photo: Photo) => dayOf(photo, this.question);
+    this.months = [...byMonth].map(([month, those]) => ({
+      month, photos: those.length, days: those.filter((photo, index) => !index || day(photo) !== day(those[index - 1])).length,
+      width: those.reduce((sum, photo) => sum + proportion(photo), 0)
+    }));
+  }
+
+  /** In the order of a second look. Photos without a number keep their places. */
   private inOrder(photos: Photo[]) {
-    const place = ({ id }: Photo) => this.places.get(id) ?? Infinity;
-    const number = ({ version }: Photo) => this.likely?.get(version);
-    const first = photos.toSorted((one, other) => place(one) - place(other));
-    const seen = first.filter((photo) => number(photo) !== undefined).sort((one, other) => number(other)! - number(one)!);
+    const number = ({ version }: Photo) => this.looked?.numbers.get(version);
+    const seen = photos.filter((photo) => number(photo) !== undefined).sort((one, other) => number(other)! - number(one)!);
     let next = 0;
-    return first.map((photo) => (number(photo) === undefined ? photo : seen[next++]));
+    return photos.map((photo) => (number(photo) === undefined ? photo : seen[next++]));
+  }
+
+  /** In the order of time. After a second look these are only the photos that fit in the eyes of that model. */
+  private inTime(photos: Photo[]) {
+    const { looked } = this;
+    const direction = this.question.oldestFirst ? 1 : -1;
+    return photos.filter(({ version }) => !looked || (looked.numbers.get(version) ?? 0) >= looked.fits)
+      // Those without a date come last either way.
+      .sort(({ taken: one }, { taken: other }) => (one && other ? direction * (one < other ? -1 : one > other ? 1 : 0) : Number(!one) - Number(!other)));
   }
 
   /** The loaded months with some of these photos */
@@ -145,6 +183,7 @@ export class PhotoList {
   /** Shows what has happened to photos, and returns the months they were in. */
   show(change: Change, touches: (id: string) => boolean, above?: string[]): string[] {
     const touched = this.monthsWith(touches);
+    this.found = this.found?.flatMap((photo) => (touches(photo.id) ? (applied(photo, change, this.question, above) ?? []) : photo));
     for (const month of touched) {
       this.loaded.set(month, this.loaded.get(month)!.flatMap((photo) => (touches(photo.id) ? (applied(photo, change, this.question, above) ?? []) : photo)));
     }

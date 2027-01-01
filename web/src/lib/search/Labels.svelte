@@ -1,14 +1,17 @@
 <!-- What the photos on the page have in common. Each label can be taken away. -->
 <script lang="ts">
+  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { SvelteSet } from 'svelte/reactivity';
   import { keepTrying } from '../keep-trying';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
-  import { addressOf, groupsOf, icons, learnNames, nameOf, type Condition } from './labels';
+  import { addressOf, groupsOf, icons, learnNames, nameOf, orderIn, type Condition, type Order } from './labels';
 
-  let { conditions, onall, onkeep }: {
+  let { conditions, order, onall, onkeep }: {
     conditions: Condition[];
+    /** The order of the photos, if somebody can choose another one. */
+    order?: 'best' | Order;
     /** Chooses all these photos. */
     onall?: () => void;
     /** Makes an album of the conditions. */
@@ -31,7 +34,9 @@
     });
   });
 
-  const without = (condition: Condition) => addressOf(page.url.pathname, conditions.filter((other) => other !== condition), page.url.searchParams.get('for'));
+  const collecting = $derived(page.url.searchParams.get('for'));
+  const without = (condition: Condition) => addressOf(page.url.pathname, conditions.filter((other) => other !== condition), collecting, orderIn(page.url.search));
+  const inOrder = (wanted: string) => addressOf(page.url.pathname, conditions, collecting, wanted === 'best' ? undefined : (wanted as Order));
 </script>
 
 <div class="labels">
@@ -40,6 +45,13 @@
     {#if or}<small>{t.search.or}</small>{/if}
     <a href={without(condition)} aria-label={t.search.remove(text)}><Icon name={icons[condition[0]]} /><span>{text}</span><Icon name="close" /></a>
   {/each}
+  {#if order}
+    <div class="field">
+      <select value={order} aria-label={t.search.order} onchange={({ currentTarget }) => void goto(inOrder(currentTarget.value), { reset: false })}>
+        {#each ['best', 'newest', 'oldest'] as const as one (one)}<option value={one}>{t.search.orders[one]}</option>{/each}
+      </select>
+    </div>
+  {/if}
   {#if onall}<button class="quiet-action" type="button" onclick={onall}>{t.search.all}</button>{/if}
   {#if onkeep}<button class="quiet-action" type="button" onclick={onkeep}>{t.search.keep}</button>{/if}
 </div>
@@ -73,6 +85,11 @@
 
   a:hover {
     background: var(--press);
+  }
+
+  .field select {
+    width: auto;
+    min-height: 44px;
   }
 
   span {

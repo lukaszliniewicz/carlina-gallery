@@ -32,6 +32,16 @@ describe('conditions in an address', () => {
     expect(nameOf(['country', 'PL'])).toBe('Poland');
   });
 
+  it('can have another order if there is one thing that the photos show', () => {
+    expect(questionIn('?meaning=boats&order=newest')).toEqual({ selection: { meaning: 'boats', best: 500 }, sort: 'meaning', byDate: true });
+    expect(questionIn('?order=oldest&meaning=boats&tag=t')).toMatchObject({ sort: 'meaning', byDate: true, oldestFirst: true });
+    expect(pageOf('?meaning=boats&order=oldest')).toBe('/?meaning=boats&order=oldest');
+    for (const without of ['?meaning=boats&order=best', '?meaning=boats&order=x', '?meaning=a&meaning=b&order=newest', '?like=p&order=newest', '?tag=t&order=newest']) {
+      expect(questionIn(without)).not.toHaveProperty('byDate');
+      expect(pageOf(without)).not.toContain('order');
+    }
+  });
+
   it('are only those that are known', () => {
     expect(conditionsIn('?is=nonsense&__proto__=x&for=a&country=Poland&tag=t')).toEqual([['tag', 't']]);
     expect(conditionsIn('?tag=t&camera=X-T5&tag=t')).toEqual([['tag', 't'], ['camera', 'X-T5']]);

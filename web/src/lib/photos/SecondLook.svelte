@@ -4,12 +4,14 @@
   import { shortly } from '../arrivals/duration';
   import { t } from '../text';
   import type { Selection } from './api';
-  import type { PhotoList } from './list.svelte';
+  import type { Looked, PhotoList } from './list.svelte';
   import { lookAgain, lookingModels, type Level, type LookingModel } from './looks';
 
-  let { list, selection, engaged }: {
+  let { list, selection, resting = false, engaged }: {
     list: PhotoList;
     selection?: Selection;
+    /** The photos are in another order now, so there is nothing to offer. What a model has said is still good for it. */
+    resting?: boolean;
     /** Somebody is in the middle of these photos, so they must not change their places now. */
     engaged: () => boolean;
   } = $props();
@@ -22,7 +24,7 @@
   /** For those who do not see the photos change their places. */
   let said = $state('');
   let under = $state.raw<AbortController>();
-  type Result = { key: string; model: string; numbers: ReadonlyMap<string, number>; leftOut: number };
+  type Result = Looked & { key: string; leftOut: number };
   let result = $state.raw<Result>();
   /** The one whose order the photos have now. Without one it is the first order. */
   let shown = $state.raw<Result>();
@@ -51,7 +53,7 @@
   });
 
   async function look({ photos }: Level) {
-    const { key, name } = model;
+    const { key, name, fits } = model;
     const mine = (under = new AbortController());
     problem = '';
     done = 0;
@@ -63,7 +65,7 @@
       if (mine.signal.aborted) return;
       if (trouble) problem = said = trouble === 'second_look_no_answer' ? t.look.silent(name) : t.look.problem;
       else {
-        result = { key, model: name, numbers, leftOut };
+        result = { key, model: name, numbers, leftOut, fits };
         if (engaged()) said = t.look.found(name);
         else void show(result);
       }
@@ -91,7 +93,7 @@
   /** Puts the photos in the order of a look, or in the first one. */
   async function show(next?: Result, top = false) {
     shown = next;
-    list.arrange(next?.numbers);
+    list.arrange(next);
     said = next ? t.look.arranged(next.model, next.numbers.size) : t.look.first;
     if (!top) return;
     // The page first follows the photo that was on the screen to its new place.
@@ -100,7 +102,7 @@
   }
 </script>
 
-{#if model}
+{#if model && (under || !resting)}
   <div class="look" role="group" aria-labelledby="{id}-title">
     {#if under}
       <p id="{id}-title">{done || !model.loading_seconds ? t.look.looking(model.name, done, all) : t.look.starting(model.name, shortly(model.loading_seconds))}</p>

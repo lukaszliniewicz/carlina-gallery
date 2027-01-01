@@ -41,7 +41,7 @@ export type Selection = { [condition: string]: unknown };
 
 /**
  * `album` is the order that somebody has given to the photos of an album, and `meaning` begins with those that fit best.
- * These two have no months.
+ * These two have no months, unless those that fit best are shown by date.
  */
 export type Sort = 'taken' | 'added' | 'trashed' | 'album' | 'meaning';
 
@@ -50,6 +50,8 @@ export type Question = {
   sort?: Sort;
   /** The other way round, for photos that tell a story */
   oldestFirst?: boolean;
+  /** Only for `meaning`: the photos that fit well, in the order of time. Between them, poor ones would be in the way. */
+  byDate?: boolean;
 };
 
 /** Stands for the photos without a date. */
@@ -57,7 +59,13 @@ export const undated = 'none';
 /** Stands for all photos of a list that has no months. */
 export const whole = 'all';
 
-export const withoutMonths = ({ sort }: Question) => sort === 'album' || sort === 'meaning';
+export const withoutMonths = ({ sort, byDate }: Question) => sort === 'album' || (sort === 'meaning' && !byDate);
+
+/** The same photos without those that do not fit some words well. */
+export function fitting(selection: Selection = {}): Selection {
+  if (Array.isArray(selection.all)) return { all: selection.all.map(fitting) };
+  return 'meaning' in selection ? { meaning: selection.meaning, good: true } : selection;
+}
 
 function address(path: string, { selection, sort }: Question, more: Record<string, string> = {}) {
   const query = new URLSearchParams(more);
@@ -97,7 +105,7 @@ async function allPages(question: Question, month: string, signal?: AbortSignal)
     unprepared += page.unprepared ?? 0;
     after = page.next ?? '';
   } while (after);
-  return { photos: question.oldestFirst ? photos.reverse() : photos, unprepared };
+  return { photos: question.oldestFirst && question.sort !== 'meaning' ? photos.reverse() : photos, unprepared };
 }
 
 /** The model that has looked at a photo, and when. `corrected` means that a person has said what is shown. */
@@ -140,8 +148,8 @@ export const detailsOf = (id: string, signal?: AbortSignal) =>
   ask<Details>(`/api/v1/photos/${encodeURIComponent(id)}`, { signal });
 
 /** The day under which a list has a photo, empty for one without a date. */
-export const dayOf = (photo: Photo, { sort }: Question) =>
-  (withoutMonths({ sort }) ? undefined : sort === 'added' ? photo.added : sort === 'trashed' ? photo.trashed : photo.taken)?.slice(0, 10) ?? '';
+export const dayOf = (photo: Photo, question: Question) =>
+  (withoutMonths(question) ? undefined : question.sort === 'added' ? photo.added : question.sort === 'trashed' ? photo.trashed : photo.taken)?.slice(0, 10) ?? '';
 
 export const monthOf = (photo: Photo, question: Question) =>
   withoutMonths(question) ? whole : dayOf(photo, question).slice(0, 7) || undated;

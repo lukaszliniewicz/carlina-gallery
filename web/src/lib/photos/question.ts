@@ -1,4 +1,4 @@
-import { addressOf, conditionsIn, selectionsOf } from '../search/labels';
+import { addressOf, conditionsIn, orderIn, selectionsOf } from '../search/labels';
 import type { Question } from './api';
 
 /** The address of a photo says through which photos its arrows lead. */
@@ -15,7 +15,11 @@ export function questionIn(search: string): Question {
   if (!all.length) return {};
   // Among photos that show two things, nobody can say which fit best.
   const best = conditions.filter(([kind]) => kind === 'meaning' || kind === 'like').length === 1;
-  return { selection: all.length > 1 ? { all } : all[0], ...(best && { sort: 'meaning' }) };
+  const order = orderIn(search);
+  return {
+    selection: all.length > 1 ? { all } : all[0],
+    ...(best && { sort: 'meaning' }), ...(order && { byDate: true }), ...(order === 'oldest' && { oldestFirst: true })
+  };
 }
 
 /** The page with these photos. */
@@ -25,7 +29,7 @@ export function pageOf(search: string) {
   if (album) return `/albums/${album}`;
   const inside = query.get('inside');
   if (inside) return `/folders/${inside}`;
-  return query.has('trash') ? '/trash' : addressOf(query.has('favourites') ? '/favourites' : '/', conditionsIn(search));
+  return query.has('trash') ? '/trash' : addressOf(query.has('favourites') ? '/favourites' : '/', conditionsIn(search), null, orderIn(search));
 }
 
 export const isTrash = ({ sort }: Question) => sort === 'trashed';

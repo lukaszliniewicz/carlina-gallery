@@ -84,16 +84,16 @@ describe('page with photos', () => {
 
   describe('a second look at what fits best', () => {
     const looks = '/api/v1/photos/looks';
-    const home = { key: 'home', name: 'd1-2b', loading_seconds: 4, levels: [{ photos: 20, seconds: 5 }, { photos: 150, seconds: 40 }] };
+    const home = { key: 'home', name: 'd1-2b', loading_seconds: 4, levels: [{ photos: 20, seconds: 5 }, { photos: 150, seconds: 40 }], fits: 0.7 };
     const other = { ...home, key: 'other', name: 'd3-mini', loading_seconds: 0, levels: [{ photos: 50, seconds: 40 }] };
     /** The photos on the page, from the first one on. */
     const order = () => screen.getAllByRole('link', { name: /^Photo/ }).map((link) => Number(link.getAttribute('href')!.split(/[/?]/)[3]));
 
-    async function found(models: unknown[] = [home], photos = monthOfPhotos('2024-07', 30)) {
+    async function found(models: unknown[] = [home], photos = monthOfPhotos('2024-07', 30), answer: unknown = { photos, next: null }) {
       let say!: (...said: unknown[]) => void;
       let end!: () => void;
       const server = fakeServer({
-        'GET /api/v1/photos': { photos, next: null }, 'POST /api/v1/previews/requests': { photos: [] }, [`GET ${looks}`]: { models },
+        'GET /api/v1/photos': answer, 'POST /api/v1/previews/requests': { photos: [] }, [`GET ${looks}`]: { models },
         [`POST ${looks}`]: () => new Response(new ReadableStream({
           start(controller) {
             say = (...said) => said.forEach((one) => controller.enqueue(new TextEncoder().encode(`${JSON.stringify(one)}\n`)));
@@ -101,10 +101,11 @@ describe('page with photos', () => {
           }
         }), { headers: { 'Content-Type': 'application/x-ndjson' } })
       });
-      render(Photos, { question: questionIn('?meaning=boats'), within: '?meaning=boats', search: true });
+      const { rerender } = render(Photos, { question: questionIn('?meaning=boats'), within: '?meaning=boats', search: true });
       await screen.findAllByRole('link', { name: /^Photo/ });
+      const by = (wanted: string) => rerender({ question: questionIn(`?meaning=boats&order=${wanted}`), within: `?meaning=boats&order=${wanted}` });
       const likely = (index: number, number: number) => ({ photo: photos[index].id, version: photos[index].version, likely: number });
-      return { server, likely, say: (...said: unknown[]) => say(...said), end: () => end() };
+      return { server, by, likely, say: (...said: unknown[]) => say(...said), end: () => end() };
     }
 
     it('puts the photos in another order, and back again', async () => {
@@ -206,6 +207,54 @@ describe('page with photos', () => {
       expect(screen.queryByRole('button', { name: /^Best 20/ })).toBeNull();
       await userEvent.selectOptions(screen.getByRole('combobox', { name: 'with' }), 'attic');
       expect(screen.getByRole('button', { name: /^Best 20/ })).toBeTruthy();
+    });
+
+    it('shows by date only what fits, in the eyes of the model that has looked', async () => {
+      // The best one is the oldest, and one has no date.
+      const [june] = monthOfPhotos('2024-06', 1);
+      const july = monthOfPhotos('2024-07', 3).map((photo, index) => ({ ...photo, taken: `2024-07-${20 - index}T12:00:00` }));
+      const photos = [june, july[2], { ...monthOfPhotos('2023-01', 1)[0], taken: null }, july[0], july[1]];
+      const good = photos.slice(0, 4);
+      const asked = (query: URLSearchParams) => JSON.parse(query.get('selection')!) as { good?: boolean };
+      const { server, by, likely, say, end } = await found([home], photos, ({ query }: { query: URLSearchParams }) => ({ photos: asked(query).good ? good : photos, next: null }));
+      const shown = () => [...document.querySelectorAll('.timeline a[href]')].map((link) => link.getAttribute('href')!);
+      const at = (photo: { id: string }, wanted: string) => `/photo/${photo.id}?meaning=boats&order=${wanted}`;
+      await by('newest');
+      expect(await screen.findByText('By date you see only the photos that fit best.')).toBeTruthy();
+      expect(shown()).toEqual([july[0], july[2], june, photos[2]].map((photo) => at(photo, 'newest')));
+      expect(screen.getByRole('heading', { level: 2, name: /June 2024/ })).toBeTruthy();
+      expect(server.calls('GET /api/v1/photos').map(({ query }) => asked(query))).toEqual([{ meaning: 'boats', best: 500 }, { meaning: 'boats', good: true }]);
+      expect(server.calls('GET /api/v1/photos/months')).toHaveLength(0);
+      await by('oldest');
+      await expect.poll(shown).toEqual([june, july[2], july[0], photos[2]].map((photo) => at(photo, 'oldest')));
+
+      await by('best');
+      await userEvent.click(await screen.findByRole('button', { name: /^All 5/ }));
+      say({ model: 'd1-2b', photos: 5 }, likely(0, 0.2), likely(1, 0.8), likely(2, 0.6), likely(3, 0.7), likely(4, 0.9), { looked: 5, left_out: 0 });
+      end();
+      await screen.findByRole('button', { name: 'Show the first order' });
+      await by('newest');
+      expect(await screen.findByText('By date you see only the photos that d1-2b finds fitting.')).toBeTruthy();
+      await expect.poll(shown).toEqual(july.map((photo) => at(photo, 'newest')));
+      expect(screen.queryByRole('button', { name: /^All 5/ })).toBeNull();
+      await by('best');
+      // What the model has said is still there.
+      expect(await screen.findByRole('button', { name: 'Show the first order' })).toBeTruthy();
+      await expect.poll(() => shown()[0]).toContain(july[1].id);
+    });
+
+    it('says so if nothing fits by date, and leads back', async () => {
+      const { by, likely, say, end } = await found([home], monthOfPhotos('2024-07', 2));
+      await userEvent.click(await screen.findByRole('button', { name: /^All 2/ }));
+      say({ model: 'd1-2b', photos: 2 }, likely(0, 0.2), likely(1, 0.1), { looked: 2, left_out: 0 });
+      end();
+      await screen.findByRole('button', { name: 'Show the first order' });
+      await by('newest');
+      expect(await screen.findByRole('heading', { name: 'None of these photos fits well enough' })).toBeTruthy();
+      expect(screen.getByText(/^d1-2b has looked at the best ones/)).toBeTruthy();
+      await by('best');
+      await expect.poll(() => document.querySelectorAll('.timeline a[href]').length).toBe(2);
+      expect(screen.queryByRole('heading', { name: 'None of these photos fits well enough' })).toBeNull();
     });
 
     it('offers nothing without a model', async () => {

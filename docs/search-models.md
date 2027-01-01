@@ -51,6 +51,15 @@ library.
 [A second model](second-look.md) can look at the best results again and put them in a better
 order.
 
+The results begin with the best match. They can also be in the order of time, with the
+timeline beside them. Then the page leaves out the photos that fit badly, because they would
+stand between the good ones. With the model of the gallery I measured where that limit is best:
+in 30 everyday searches among 3,600 photos, nine of ten right photos stayed in English and
+seven of ten in Polish, and two of three that stayed were right. Nobody has measured it for
+other models, so with these the page has the best 100. After a second look with d1-2B nine of
+ten right photos stayed, four of five that stayed were right, and where nothing fitted, hardly
+any photo was left.
+
 The gallery remembers what a model has made of the last texts, at most 1,000 of them and
 only until it is restarted, so the model is seldom asked for the same one again. If it does not answer, the page says so instead of showing no photos.
 
