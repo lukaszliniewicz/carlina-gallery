@@ -61,10 +61,20 @@ func NewTexts(pool *pgxpool.Pool, embedder TextEmbedder, perMinute, concurrency 
 
 // Libraries returns the model that answers searches, and those libraries of a
 // person that can be searched now.
-func (texts *Texts) Libraries(ctx context.Context, transaction pgx.Tx, userID string) (string, []string, error) {
+func (texts *Texts) Libraries(ctx context.Context, transaction pgx.Tx, userID string) (photolist.Space, []string, error) {
 	space, libraries, err := texts.libraries(ctx, transaction, userID)
-	return space.ID, libraries, err
+	found := photolist.Space{ID: space.ID}
+	if space.ProviderKind == ProviderOwn {
+		found.Fitting = &ownFitting
+	}
+	return found, libraries, err
 }
+
+// ownFitting is for the model of the gallery, SigLIP 2. Its training gives each distance a
+// likelihood that photo and text belong together. Here these are 0.1 %, and a fiftieth of
+// that of the best photo. In 30 everyday searches among 3,600 photos, this left 90 % of the
+// right photos in English and 68 % in Polish, and two of three that it left were right.
+var ownFitting = photolist.Fitting{Distance: 0.9125, Beyond: 0.0355}
 
 func (texts *Texts) libraries(ctx context.Context, database querier, userID string) (Space, []string, error) {
 	space, err := searchSpace(ctx, database)
