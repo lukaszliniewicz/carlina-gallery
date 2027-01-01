@@ -151,6 +151,9 @@ type Repository struct {
 	pool *pgxpool.Pool
 	// Model is for conditions by meaning. Without it they are Unavailable.
 	Model Model
+	// ServerFolder says what people call a folder of this server, by the ID that its source
+	// has for it.
+	ServerFolder func(rootID string) string
 }
 
 func New(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }

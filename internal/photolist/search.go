@@ -36,7 +36,9 @@ type search struct {
 	userID      string
 	origins     []origin
 	model       Model
-	from        string
+	// serverFolder is that of the repository, for what shows the names of folders.
+	serverFolder func(rootID string) string
+	from         string
 	// visible matches all photos that the person may see, and where those that are
 	// also in the selection.
 	visible, where string

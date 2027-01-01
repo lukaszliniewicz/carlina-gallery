@@ -92,6 +92,7 @@ func (repository *Repository) Folders(ctx context.Context, userID string) ([]Sou
 		if err != nil {
 			return err
 		}
+		search.serverFolder = repository.ServerFolder
 		rights, err := search.folderRights(ctx)
 		if err != nil {
 			return err
@@ -107,6 +108,9 @@ func (repository *Repository) Folders(ctx context.Context, userID string) ([]Sou
 				}
 			}
 		}
+		slices.SortStableFunc(folders, func(a, b SourceFolder) int {
+			return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+		})
 		return err
 	})
 	return folders, err
@@ -125,6 +129,7 @@ func (repository *Repository) Folder(ctx context.Context, userID, id string) (Fo
 		if err != nil {
 			return err
 		}
+		search.serverFolder = repository.ServerFolder
 		rows, _ := transaction.Query(ctx, `
 			WITH RECURSIVE above AS (
 				SELECT folder_id, parent_id, path, source_binding_id FROM carlina.source_folders
@@ -133,25 +138,25 @@ func (repository *Repository) Folder(ctx context.Context, userID, id string) (Fo
 				SELECT folder.folder_id, folder.parent_id, folder.path, folder.source_binding_id
 				FROM above JOIN carlina.source_folders AS folder ON folder.folder_id = above.parent_id
 			)
-			SELECT folder_id::text, path, source.library_id::text, CASE WHEN EXISTS (
+			SELECT folder_id::text, path, `+rootIDSQL+`, source_binding.library_id::text, CASE WHEN EXISTS (
 				SELECT FROM carlina.library_memberships AS membership JOIN carlina.users AS person USING (user_id)
-				WHERE membership.library_id = source.library_id AND membership.user_id = $3::uuid AND membership.state = 'active'
-				  AND membership.role IN ('owner', 'manager') AND source.state = 'active'
+				WHERE membership.library_id = source_binding.library_id AND membership.user_id = $3::uuid AND membership.state = 'active'
+				  AND membership.role IN ('owner', 'manager') AND source_binding.state = 'active'
 				  -- as in Repository.authorizeSelection
-				  AND CASE source.kind WHEN 'nextcloud_dav' THEN EXISTS (
+				  AND CASE source_binding.kind WHEN 'nextcloud_dav' THEN EXISTS (
 					SELECT FROM carlina.source_grants AS source_grant
 					JOIN carlina.connector_accounts AS account USING (connector_account_id)
 					JOIN carlina.connector_credentials AS credential USING (connector_account_id)
-					WHERE source_grant.source_grant_id = source.nextcloud_source_grant_id AND source_grant.state = 'active'
+					WHERE source_grant.source_grant_id = source_binding.nextcloud_source_grant_id AND source_grant.state = 'active'
 					  AND account.user_id = person.user_id AND account.state = 'active'
 					  AND credential.secret_kind = 'app_password' AND credential.state = 'active'
 				  ) ELSE person.system_role = 'admin' END
-			) THEN source.source_binding_id::text ELSE '' END, source.source_binding_id::text
-			FROM above JOIN carlina.source_bindings AS source USING (source_binding_id)
+			) THEN source_binding.source_binding_id::text ELSE '' END, source_binding.source_binding_id::text
+			FROM above JOIN carlina.source_bindings AS source_binding USING (source_binding_id)
 			ORDER BY length(path)`, id, search.sources(), userID)
-		var path, source string
-		if _, err := pgx.ForEachRow(rows, []any{&folder.ID, &path, &folder.Library, &folder.Source, &source}, func() error {
-			folder.Path = append(folder.Path, FolderName{folder.ID, folderName(path)})
+		var path, rootID, source string
+		if _, err := pgx.ForEachRow(rows, []any{&folder.ID, &path, &rootID, &folder.Library, &folder.Source, &source}, func() error {
+			folder.Path = append(folder.Path, FolderName{folder.ID, search.folderName(path, rootID)})
 			return nil
 		}); err != nil {
 			return fmt.Errorf("read the path of a folder: %w", err)
@@ -202,7 +207,7 @@ type countedFolder struct {
 // photos counts for somebody with rights there, and nobody else learns that it is there.
 func (search *search) countFolders(ctx context.Context, rights map[string]FolderRights, folders string, argument any) ([]countedFolder, error) {
 	rows, _ := search.transaction.Query(ctx, `
-		SELECT top.folder_id::text, top.path, top.source_binding_id::text, counted.photos, COALESCE(counted.example::text, ''),
+		SELECT top.folder_id::text, top.path, `+rootIDSQL+`, top.source_binding_id::text, counted.photos, COALESCE(counted.example::text, ''),
 			counted.below OR top.source_binding_id = ANY($2::uuid[]) AND EXISTS (
 				SELECT FROM carlina.source_folders AS inside
 				WHERE inside.parent_id = top.folder_id AND inside.absent_since IS NULL AND NOT inside.in_trash)
@@ -212,14 +217,15 @@ func (search *search) countFolders(ctx context.Context, rights map[string]Folder
 			FROM (`+folders+`) AS inside LEFT JOIN carlina.listed_photos AS photo ON photo.folder_id = inside.folder_id AND photo.trashed_at IS NULL
 			GROUP BY inside.top
 		) AS counted JOIN carlina.source_folders AS top ON top.folder_id = counted.top
+		JOIN carlina.source_bindings AS source_binding ON source_binding.source_binding_id = top.source_binding_id
 		WHERE counted.photos > 0 OR top.source_binding_id = ANY($2::uuid[]) AND top.absent_since IS NULL AND NOT top.in_trash
 		ORDER BY lower(normalize(top.path, NFC)), top.folder_id`, argument, slices.Collect(maps.Keys(rights)))
 	var counted []countedFolder
 	var examples, shownBy []string
 	var folder countedFolder
-	var path, example string
-	if _, err := pgx.ForEachRow(rows, []any{&folder.ID, &path, &folder.source, &folder.Photos, &example, &folder.HasFolders}, func() error {
-		folder.Name = folderName(path)
+	var path, rootID, example string
+	if _, err := pgx.ForEachRow(rows, []any{&folder.ID, &path, &rootID, &folder.source, &folder.Photos, &example, &folder.HasFolders}, func() error {
+		folder.Name = search.folderName(path, rootID)
 		counted = append(counted, folder)
 		if example != "" {
 			examples = append(examples, example)
@@ -246,11 +252,21 @@ func (search *search) countFolders(ctx context.Context, rights map[string]Folder
 	return found, nil
 }
 
+// rootIDSQL is the folder of this server to which a source belongs, or nothing for one in
+// a Nextcloud.
+const rootIDSQL = `CASE source_binding.kind WHEN 'local_readonly' THEN source_binding.root_reference ELSE '' END`
+
 // folderName leaves out what is above a folder. Where somebody has their photos
 // on the server is nobody else's business.
-func folderName(path string) string {
+func (search *search) folderName(path, rootID string) string {
 	if name := path[strings.LastIndexByte(path, '/')+1:]; name != "" {
 		return name
 	}
-	return "Nextcloud" // everything there, which has no name
+	switch {
+	case rootID == "":
+		return "Nextcloud" // everything there, which has no name
+	case search.serverFolder == nil:
+		return rootID
+	}
+	return search.serverFolder(rootID)
 }
