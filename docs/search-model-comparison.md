@@ -31,14 +31,15 @@ searched for each of them and counted how often the right photo was among the fi
 "typed in a hurry" I took the accents off the Polish ones and swapped two letters.
 
 **Difficult searches.** I wrote 100 in English that go beyond naming things, and 50 of them in
-Polish as well, five with typing mistakes on purpose: "a beach without any people", "exactly three people", "a person carrying an
-animal", "one person sits while the others stand", "my dentist would not approve", "an old
-banger". A large AI model that can see judged everything that any of them put among its first 5,
-on mixed sheets and without knowing which model had found what. The number says how much of the
-first 5 was right. If I know of fewer than 5 right photos for a search, finding all of those
-counts as 100. The AI model saw 700 of the photos twice without knowing it and came to the same
-verdict for 94% of them. Where it changed its mind, it was mostly kinder the second time, so the models tested last,
-the decision models below, may have a point too many.
+Polish as well, five with typing mistakes on purpose: "a beach without any people", "exactly
+three people", "a person carrying an animal", "one person sits while the others stand", "my
+dentist would not approve", "an old banger". A large AI model that can see judged everything that
+any of them put among its first 5, on mixed sheets and without knowing which model had found
+what. The number says how much of the first 5 was right. If I know of fewer than 5 right photos
+for a search, finding all of those counts as 100. The AI model saw 700 of the photos twice
+without knowing it and came to the same verdict for 94% of them. Where it changed its mind, it
+was mostly kinder the second time, so the models tested last, the decision models below, may have
+a point too many.
 
 **Similar photos.** For 48 photos at random, the same AI model looked at the 5 that each search
 model finds most alike, and said which of them a person would call similar.
@@ -149,7 +150,8 @@ Qwen3-VL-Embedding 2B on the RTX 3060:
 llama.cpp is usually the quick one, and it does answer a single search first. With many photos it
 falls behind because it puts one picture after another through the part of the model that sees,
 even if several wait. PyTorch took 8 at once here, and vLLM gathers whatever has arrived. With
-another processor beside the same card, the lead of PyTorch over llama.cpp was 50% instead of 10%.
+another processor beside the same card, the lead of PyTorch over llama.cpp was 50% instead of
+10%.
 
 For a photo library I would still take llama.cpp: it is one program, it starts in seconds where
 vLLM needs more than a minute, and it runs the 8B models on a card with 12 GB. vLLM also refuses
@@ -231,8 +233,8 @@ a whole search with 20 photos on the RTX 3060, with four photos at a time in lla
 Liquid d1-2B stands out. With a file of 2 GB it does as well as the ordinary model with twice the
 size, in less than half the time. Together with the small SigLIP 2 it finds as much in difficult
 English searches as WeMM-Embedding 9B does alone, which would first have to look at all your
-photos for hours. The models with 4B are a little better again and take three times as long. Below
-2B the gain shrinks, and everyday searches get worse instead of better.
+photos for hours. The models with 4B are a little better again and take three times as long.
+Below 2B the gain shrinks, and everyday searches get worse instead of better.
 
 I did not have everything judged that d1-omni-600M found in difficult searches, so its two
 numbers there may be a little low. Its result in everyday searches needs no judgement.
