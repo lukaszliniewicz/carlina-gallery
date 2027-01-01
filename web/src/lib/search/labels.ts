@@ -14,6 +14,9 @@ export type Condition = [kind: Kind, value: string];
 /** What nobody would find by typing what they look for. Their names are in the texts. */
 const named = {
   raw: { type: 'raw' },
+  'one-star': { rating: { min: 1 } },
+  'two-stars': { rating: { min: 2 } },
+  'three-stars': { rating: { min: 3 } },
   'four-stars': { rating: { min: 4 } },
   'five-stars': { rating: { min: 5 } },
   'no-place': { not: { located: true } },
@@ -24,6 +27,11 @@ const named = {
 
 export type Named = keyof typeof named;
 export const names = Object.keys(named) as Named[];
+export const starred = ['one-star', 'two-stars', 'three-stars', 'four-stars', 'five-stars'] as const satisfies Named[];
+
+/** Kinds of file, by the ending that the server knows them by. */
+export const types = { jpg: 'JPEG', heic: 'HEIC', png: 'PNG', webp: 'WebP', avif: 'AVIF', jxl: 'JPEG XL', tif: 'TIFF' } as const;
+export type FileType = keyof typeof types;
 
 /** More photos than this fit so badly that nobody wants to see them. */
 const best = 500;
@@ -35,12 +43,19 @@ const selections = {
   tag: (value) => ({ tag: value }),
   /** Somebody whose face is in the photo */
   person: (value) => ({ person: value }),
-  taken: (value) => ({ taken: value }),
+  /** A year, a month, a day, a season, or the first and the last day with two dots between them */
+  taken: (value) => {
+    const [from, last] = value.split('..');
+    return { taken: last === undefined ? value : { ...(from && { from }), ...(last && { before: moved(last, 24 * 60).slice(0, 10) }) } };
+  },
   /** The day on which the gallery got it, in UTC */
   added: (value) => ({ added: value }),
   camera: (value) => ({ camera: value }),
   uploader: (value) => ({ uploader: value }),
   folder: (value) => ({ folder: value, subfolders: true }),
+  /** `album` alone in an address is the page of that album. */
+  'in-album': (value) => ({ album: value }),
+  type: (value) => ({ type: value }),
   library: (value) => ({ library: value }),
   words: (value) => ({ words: value }),
   /** What a photo shows, in the words of a person */
@@ -55,11 +70,15 @@ export type Kind = keyof typeof selections;
 const isKind = (name: string): name is Kind => Object.hasOwn(selections, name);
 
 export const icons: Record<Kind, IconName> = {
-  place: 'place', country: 'place', area: 'place', tag: 'tag', person: 'people', taken: 'date', added: 'date', camera: 'camera', uploader: 'person', folder: 'folder', library: 'photos', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
+  place: 'place', country: 'place', area: 'place', tag: 'tag', person: 'people', taken: 'date', added: 'date', camera: 'camera', uploader: 'person', folder: 'folder', 'in-album': 'album', type: 'file', library: 'photos', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
 };
 
 /** A year, a month or a day that is in the calendar. The server knows what else can be a time. */
-function inCalendar(value: string) {
+function inCalendar(value: string): boolean {
+  if (value.includes('..')) {
+    const days = value.split('..');
+    return days.length === 2 && days.some(Boolean) && days.every((day) => !day || (day.length === 10 && inCalendar(day))) && (!days[0] || !days[1] || days[0] <= days[1]);
+  }
   if (!/^\d{4}(-\d\d){0,2}$/.test(value)) return true;
   const day = `${value}-01-01`.slice(0, 10);
   const time = Date.parse(`${day}T00:00:00Z`);
@@ -67,7 +86,7 @@ function inCalendar(value: string) {
 }
 
 const valid = (kind: Kind, value: string) =>
-  kind === 'taken' || kind === 'added' ? inCalendar(value) : kind === 'is' ? Object.hasOwn(named, value) : kind === 'area' ? !!boxOf(value) : kind === 'place' ? /^\d+$/.test(value) : kind === 'country' ? /^[A-Z]{2}$/.test(value) : true;
+  kind === 'taken' ? inCalendar(value) : kind === 'added' ? !value.includes('..') && inCalendar(value) : kind === 'type' ? Object.hasOwn(types, value) : kind === 'is' ? Object.hasOwn(named, value) : kind === 'area' ? !!boxOf(value) : kind === 'place' ? /^\d+$/.test(value) : kind === 'country' ? /^[A-Z]{2}$/.test(value) : true;
 
 /** The conditions in an address, in its order, and each of them once. */
 export const conditionsIn = (search: string): Condition[] =>
@@ -78,7 +97,7 @@ export const selectionOf = ([kind, value]: Condition): Selection => selections[k
 
 /** A photo has only one of each of these, so two labels of the same kind mean one or the other. */
 const single: Partial<Record<Kind, string>> = {
-  place: 'place', country: 'place', taken: 'taken', added: 'added', camera: 'camera', uploader: 'uploader', folder: 'folder', library: 'library'
+  place: 'place', country: 'place', taken: 'taken', added: 'added', camera: 'camera', uploader: 'uploader', folder: 'folder', type: 'type', library: 'library'
 };
 
 /** Within a group, one of the conditions is enough. */
@@ -103,14 +122,31 @@ export type Order = 'newest' | 'oldest';
 export const mayOrder = (conditions: Condition[]) =>
   conditions.filter(([kind]) => kind === 'meaning' || kind === 'like').map(([kind]) => kind).join() === 'meaning';
 
-export function orderIn(search: string): Order | undefined {
-  const order = new URLSearchParams(search).get('order');
-  return (order === 'newest' || order === 'oldest') && mayOrder(conditionsIn(search)) ? order : undefined;
+/** How somebody wants to see the photos that fit some words best. */
+export type Manner = {
+  order?: Order;
+  /** How many of the best ones a model looks at again, as soon as the page opens */
+  look?: number;
+  /** The key of that model. Without one, it is the first that there is. */
+  with?: string;
+};
+
+export function mannerIn(search: string): Manner {
+  if (!mayOrder(conditionsIn(search))) return {};
+  const query = new URLSearchParams(search);
+  const [order, look, model] = ['order', 'look', 'with'].map((name) => query.get(name));
+  return {
+    ...((order === 'newest' || order === 'oldest') && { order }),
+    ...(look && /^[1-9]\d{0,2}$/.test(look) && Number(look) <= best && { look: Number(look), ...(model && { with: model }) })
+  };
 }
 
 /** `album` is the one for which photos are being chosen. */
-export function addressOf(path: string, conditions: Condition[], album?: string | null, order?: Order): string {
-  const query = new URLSearchParams([...(album ? [['for', album]] : []), ...conditions, ...(order && mayOrder(conditions) ? [['order', order]] : [])]);
+export function addressOf(path: string, conditions: Condition[], album?: string | null, manner: Manner = {}): string {
+  const query = new URLSearchParams([
+    ...(album ? [['for', album]] : []), ...conditions,
+    ...(mayOrder(conditions) ? Object.entries(manner).filter(([, value]) => value).map(([name, value]) => [name, String(value)]) : [])
+  ]);
   return query.size ? `${path}?${query}` : path;
 }
 
@@ -127,8 +163,12 @@ function knownNames() {
   return known;
 }
 
+/** The same where an album is a condition among others. */
+export const filterOf = (selection: Selection): Condition | undefined =>
+  (typeof selection.album === 'string' ? ['in-album', selection.album] : conditionOf(selection));
+
 export function remember({ condition, label }: Pick<Suggestion, 'condition' | 'label'>) {
-  const found = conditionOf(condition);
+  const found = filterOf(condition);
   if (found) knownNames().set(key(found), label);
 }
 
@@ -140,11 +180,16 @@ export function nameOf([kind, value]: Condition): string | undefined {
   if (kind === 'meaning') return t.search.showing(value);
   if (kind === 'words') return t.search.quoted(value);
   if (kind === 'camera') return value;
+  if (kind === 'type') return t.search.files(types[value as FileType]);
   if (kind === 'country') return countryName(value);
   if (kind === 'library') return session.current?.memberships.find(({ library_id }) => library_id === value)?.library_name;
   if (kind === 'added' && /^\d{4}-\d\d-\d\d$/.test(value)) return t.search.addedOn(dayTitle(value, true));
   if (kind === 'taken' && /^\d{4}(-\d\d){0,2}$/.test(value)) {
     return value.length === 4 ? value : value.length === 7 ? monthName(value) : dayTitle(value, true);
+  }
+  if (kind === 'taken' && value.includes('..')) {
+    const [from, last] = value.split('..');
+    return from && last ? period(from, last) : from ? t.search.takenSince(dayTitle(from, true)) : t.search.takenUntil(dayTitle(last, true));
   }
   const [, year, season] = (kind === 'taken' && /^(\d{4})-(spring|summer|autumn|winter)$/.exec(value)) || [];
   // Winter goes on into the next year.

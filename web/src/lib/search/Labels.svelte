@@ -6,7 +6,7 @@
   import { keepTrying } from '../keep-trying';
   import { t } from '../text';
   import Icon from '../ui/Icon.svelte';
-  import { addressOf, groupsOf, icons, learnNames, nameOf, orderIn, type Condition, type Order } from './labels';
+  import { addressOf, groupsOf, icons, learnNames, nameOf, mannerIn, type Condition, type Order } from './labels';
 
   let { conditions, order, onall, onkeep }: {
     conditions: Condition[];
@@ -35,8 +35,9 @@
   });
 
   const collecting = $derived(page.url.searchParams.get('for'));
-  const without = (condition: Condition) => addressOf(page.url.pathname, conditions.filter((other) => other !== condition), collecting, orderIn(page.url.search));
-  const inOrder = (wanted: string) => addressOf(page.url.pathname, conditions, collecting, wanted === 'best' ? undefined : (wanted as Order));
+  const manner = $derived(mannerIn(page.url.search));
+  const without = (condition: Condition) => addressOf(page.url.pathname, conditions.filter((other) => other !== condition), collecting, manner);
+  const inOrder = (wanted: string) => addressOf(page.url.pathname, conditions, collecting, { ...manner, order: wanted === 'best' ? undefined : (wanted as Order) });
 </script>
 
 <div class="labels">

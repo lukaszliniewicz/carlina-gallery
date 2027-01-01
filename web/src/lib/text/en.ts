@@ -978,6 +978,10 @@ export const en = {
     showing: (text: string) => `Photos that show “${text}”`,
     allIn: (library: string) => `Everything in ${library}`,
     addedBy: (person: string) => `Added by ${person}`,
+    /** The kind is a name such as JPEG. */
+    files: (kind: string) => `${kind} files`,
+    takenSince: (day: string) => `Taken since ${day}`,
+    takenUntil: (day: string) => `Taken up to ${day}`,
     addedOn: (day: string) => `Added on ${day}`,
     addedSince: (day: string) => `Added since ${day}`,
     addedUntil: (day: string) => `Added up to ${day}`,
@@ -1004,6 +1008,9 @@ export const en = {
     noneNamed: (text: string) => `The gallery has looked for “${text}” in names, descriptions and tags. It can also look at what the photos show.`,
     named: {
       raw: 'RAW files',
+      'one-star': 'One star or more',
+      'two-stars': 'Two stars or more',
+      'three-stars': 'Three stars or more',
       'four-stars': 'Four stars or more',
       'five-stars': 'Five stars',
       'no-place': 'Without a place',

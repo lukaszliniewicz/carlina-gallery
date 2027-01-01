@@ -2,12 +2,11 @@
   import { page } from '$app/state';
   import Photos from '#lib/photos/Photos.svelte';
   import { questionIn } from '#lib/photos/question.ts';
-  import { conditionsIn, orderIn } from '#lib/search/labels.ts';
+  import { addressOf, conditionsIn, mannerIn } from '#lib/search/labels.ts';
   import { t } from '#lib/text/index.ts';
 
   const conditions = $derived(conditionsIn(page.url.search));
-  const order = $derived(orderIn(page.url.search));
-  const within = $derived(`?${new URLSearchParams([['favourites', ''], ...conditions, ...(order ? [['order', order]] : [])])}`);
+  const within = $derived(`?favourites=${addressOf('', conditions, null, mannerIn(page.url.search)).replace('?', '&')}`);
 </script>
 
 {#key String(conditions)}

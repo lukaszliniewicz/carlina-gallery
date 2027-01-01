@@ -6,12 +6,12 @@
   import { Arrivals } from '#lib/arrivals/arrivals.svelte.ts';
   import Photos from '#lib/photos/Photos.svelte';
   import { questionIn } from '#lib/photos/question.ts';
-  import { addressOf, conditionsIn, orderIn } from '#lib/search/labels.ts';
+  import { addressOf, conditionsIn, mannerIn } from '#lib/search/labels.ts';
   import UploadButton from '#lib/uploads/UploadButton.svelte';
 
   const album = $derived(page.url.searchParams.get('for'));
   const wanted = $derived(addressOf('', conditionsIn(page.url.search)));
-  const within = $derived(addressOf('', conditionsIn(page.url.search), null, orderIn(page.url.search)));
+  const within = $derived(addressOf('', conditionsIn(page.url.search), null, mannerIn(page.url.search)));
 
   const arrivals = new Arrivals();
   onMount(() => arrivals.follow());

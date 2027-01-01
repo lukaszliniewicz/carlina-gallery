@@ -7,7 +7,7 @@
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Icon, { type IconName } from '../ui/Icon.svelte';
-  import { addressOf, conditionOf, conditionsIn, icons, nameOf, names, orderIn, remember, type Condition } from './labels';
+  import { addressOf, conditionOf, conditionsIn, icons, mannerIn, nameOf, names, remember, type Condition } from './labels';
 
   /** Two folders or albums can have the same name, so each choice has a key of its own. */
   type Choice = { key: string; icon: IconName; label: string; photos?: number; go: () => string };
@@ -27,7 +27,7 @@
   const about = $derived(/^\/people\/([^/]+)$/.exec(page.url.pathname)?.[1]);
   const present = $derived<Condition[]>(about ? [['person', about]] : here === page.url.pathname ? conditionsIn(page.url.search) : []);
   const collecting = $derived(page.url.searchParams.get('for'));
-  const more = (condition: Condition) => () => addressOf(here, [...present.filter((other) => String(other) !== String(condition)), condition], collecting, here === page.url.pathname ? orderIn(page.url.search) : undefined);
+  const more = (condition: Condition) => () => addressOf(here, [...present.filter((other) => String(other) !== String(condition)), condition], collecting, here === page.url.pathname ? mannerIn(page.url.search) : {});
 
   /** With only one, there is nothing to tell apart. */
   const libraries = $derived(session.current && session.current.memberships.length > 1 ? session.current.memberships : []);
