@@ -609,7 +609,7 @@ export const settingsTexts = {
     more: 'More settings',
     atOnce: 'Photos at once',
     atOnceHelp: 'One is right for most computers at home. A rented service can take more, up to 16.',
-    lookAtOnceHelp: 'With a few at once, a graphics card never has to wait for the next one. Up to 16.',
+    lookAtOnceHelp: 'Two are enough for llama-server. vLLM can be faster with more, up to 16.',
     wait: 'Longest wait for an answer, in seconds',
     waitHelp: 'A computer without a graphics card can need many minutes for a photo.',
     tokens: 'Longest answer, in tokens',

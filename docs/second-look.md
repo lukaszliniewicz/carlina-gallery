@@ -77,6 +77,11 @@ seconds is not offered, except for the first 20 photos. If the test gets no answ
 because a service takes only a few requests a minute, the model is connected, but searches offer
 it only after a test that works.
 
+The model gets two photos at once, so that the graphics card never waits for the next one.
+llama-server is not faster with more, and lets the first photos wait until the last ones are
+done. vLLM works on several together and can be faster with more; the number is under
+**Photos at once** on the card of the model. Test the speed again after a change.
+
 ## What the model gets
 
 Nothing, until somebody has allowed it under **Library** in the settings: the owner or a

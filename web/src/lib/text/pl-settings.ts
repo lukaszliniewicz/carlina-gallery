@@ -592,7 +592,7 @@ export const polishSettingsTexts: typeof settingsTexts = {
     more: 'Więcej ustawień',
     atOnce: 'Zdjęcia naraz',
     atOnceHelp: 'Dla większości domowych komputerów odpowiednie jest jedno. Wynajęta usługa poradzi sobie z większą liczbą, do 16.',
-    lookAtOnceHelp: 'Przy kilku naraz karta graficzna nie musi czekać na następne. Najwyżej 16.',
+    lookAtOnceHelp: 'Dla llama-server wystarczą dwa. vLLM może być szybszy przy większej liczbie, najwyżej 16.',
     wait: 'Najdłuższe oczekiwanie na odpowiedź, w sekundach',
     waitHelp: 'Komputer bez karty graficznej może potrzebować wielu minut na jedno zdjęcie.',
     tokens: 'Najdłuższa odpowiedź, w tokenach',

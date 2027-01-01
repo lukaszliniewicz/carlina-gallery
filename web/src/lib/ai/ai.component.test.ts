@@ -22,7 +22,7 @@ const cellar = {
 };
 const second = {
   key: 'second', kind: 'second_look', name: 'd1-2b', endpoint: 'http://192.168.1.20:8331/v1', has_credential: true, timeout_seconds: 60, can_describe: false,
-  models: [], judges: { model: 'd1-2b', at_once: 4, problem: '' }, speed: { per_second: 3.44, loading_seconds: 4.2, measured_at: '2027-01-01T19:27:11Z' }
+  models: [], judges: { model: 'd1-2b', at_once: 2, problem: '' }, speed: { per_second: 3.44, loading_seconds: 4.2, measured_at: '2027-01-01T19:27:11Z' }
 };
 const siglip = {
   key: 'own-siglip2', kind: 'own', name: 'SigLIP 2', endpoint: '', has_credential: false, timeout_seconds: 60, can_describe: false,

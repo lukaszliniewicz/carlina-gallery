@@ -40,8 +40,10 @@ const (
 	asksForWordAtOnce = "yes_or_no_at_once"
 )
 
-// UsualJudgingAtOnce keeps a graphics card busy while the next photo is on its way.
-const UsualJudgingAtOnce = 4
+// UsualJudgingAtOnce keeps a graphics card busy while the next photo is on its way. It is
+// not more, because llama-server always goes on with the first of its places that has
+// work: with four, the first photos of a search waited until the last ones were done.
+const UsualJudgingAtOnce = 2
 
 func (model JudgingModel) normalize() (*JudgingModel, error) {
 	model.ID = strings.TrimSpace(model.ID)
