@@ -26,6 +26,7 @@ func TestASelectionSaysWhatIsWrongWithIt(t *testing.T) {
 		{`{"folder":` + someID + `,"subfolders":"yes"}`, `value of "subfolders"`},
 		{`{"source":"usb"}`, `value of "source"`},
 		{`{"tag":` + someID + `,"from":"dog"}`, `value of "from"`},
+		{`{"has":"dog"}`, `value of "has"`},
 		{`{"taken":"2024-13"}`, `value of "taken"`},
 		{`{"taken":"yesterday"}`, `value of "taken"`},
 		{`{"taken":"2024-monsoon"}`, `value of "taken"`},

@@ -504,6 +504,7 @@ func TestWhatASmartAlbumCannotBeMadeOf(t *testing.T) {
 		`{"favourite":"mine"}`:                   true,
 		`{"not":{"any":[{"favourite":"mine"}]}}`: true,
 		`{"rating":{"min":3}}`:                   true,
+		`{"not":{"has":"album"}}`:                true,
 		`{"album":"` + private + `"}`:            true,
 		`{"album":"` + theirs + `"}`:             false,
 		`{"album":"` + gallery.LibraryID + `"}`:  false,

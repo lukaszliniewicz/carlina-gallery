@@ -144,11 +144,11 @@ describe('albums', () => {
   it('say who sees them, and what they fill themselves with', async () => {
     server.on('GET /api/v1/albums/a', album({ library: signedIn().memberships[0].library_id, private: false, smart: true, photos: 1, from: undefined, until: undefined, fills: [
       { condition: { place: 7 }, label: 'Sopot' }, { condition: { taken: '2024-summer' }, label: 'Summer 2024' }, { condition: { taken: '2023-07' }, label: 'July 2023', or: true },
-      { condition: { not: { located: true } } }, { condition: { tag: 'x' }, missing: true }
+      { condition: { not: { located: true } } }, { condition: { not: { has: 'people' } } }, { condition: { has: 'text' } }, { condition: { not: { favourite: 'mine' } } }, { condition: { name: 'IMG' } }, { condition: { tag: 'x' }, missing: true }
     ] }));
     render(AlbumPage, { id: 'a' });
     const about = await screen.findByText(/^1 photo\. Everyone in/);
-    expect(about.textContent!.replace(/\s+/g, ' ')).toMatch(/It fills itself with: Sopot, Summer 2024 or July 2023, Without a place, No longer there\./);
+    expect(about.textContent!.replace(/\s+/g, ' ')).toMatch(/It fills itself with: Sopot, Summer 2024 or July 2023, Without a place, No face found, Text read in it, Not a favourite, “IMG” in the file name, No longer there\./);
   });
 
   it('begin with the oldest photo', async () => {

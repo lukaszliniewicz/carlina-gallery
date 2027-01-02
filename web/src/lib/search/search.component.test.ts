@@ -32,6 +32,11 @@ describe('conditions in an address', () => {
     expect(nameOf(['country', 'PL'])).toBe('Poland');
   });
 
+  it('keep the words of a file name together', () => {
+    expect(questionIn('?name=my+trip&-name=IMG').selection).toEqual({ all: [{ name: '"my trip"' }, { not: { name: 'IMG' } }] });
+    expect([nameOf(['name', 'my trip']), sentence([{ condition: { name: '"my trip"' } }])]).toEqual(['“my trip” in the file name', '“my trip” in the file name']);
+  });
+
   it('can have another order if there is one thing that the photos show', () => {
     expect(questionIn('?meaning=boats&order=newest')).toEqual({ selection: { meaning: 'boats', best: 500 }, sort: 'meaning', byDate: true });
     expect(questionIn('?order=oldest&meaning=boats&tag=t')).toMatchObject({ sort: 'meaning', byDate: true, oldestFirst: true });

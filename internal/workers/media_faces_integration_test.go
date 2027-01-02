@@ -1048,9 +1048,14 @@ func TestTheWayBackToTheModelOfTheGallery(t *testing.T) {
 	f.choose(t, service, faces.BuffaloL)
 	f.waitForModel(t, service, faces.BuffaloL, faces.StateInUse, "")
 	f.choose(t, service, faces.SFace)
-	for range 2 {
+	// The model says that it is learning before there is any work for it, so one look may come too early.
+	for range 100 {
 		f.maintain(t)
 		f.runAll(t)
+		if model, err := service.Model(t.Context()); err != nil || model.State == faces.StateInUse {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	f.waitForModel(t, service, faces.SFace, faces.StateInUse, "")
 	if got := f.vectors(t); len(got) != 1 || got[media.SFace] != 2 {

@@ -55,7 +55,7 @@ describe('the language', () => {
     for (const word of words) {
       const [value] = t.searchHelp.examples[word];
       expect(piecesIn(`${t.search.typed[word]}:${inQuotes(value)}`)).toMatchObject([{ word, value }]);
-      if (word === 'format' || word === 'stars') expect(choicesFor(word, value)).toHaveLength(1);
+      if (['format', 'stars', 'has', 'is'].includes(word)) expect(choicesFor(word, value)).toHaveLength(1);
       if (word === 'after' || word === 'before') expect((await read(`${word}:${value}`, new Names(async () => []))).conditions).toHaveLength(1);
     }
     const person = `${t.search.typed.person}:`;

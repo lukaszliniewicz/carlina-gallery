@@ -110,6 +110,18 @@ describe('a line with conditions', () => {
     expect(field.value).toBe('stars:"3" place:"Sopot" ');
   });
 
+  it('offers what a photo can have, and says what is missing behind a minus', async () => {
+    serve();
+    const { user, field, options } = open();
+    await user.type(field, 'has:');
+    expect(options()).toEqual(['A face found', 'Text read in it', 'With a caption', 'With a date', 'With a known camera', 'With a tag', 'In an album', 'With a place']);
+    await user.clear(field);
+    await user.type(field, '-has:');
+    expect(options()).toEqual(['No face found', 'No text read in it', 'Without a caption', 'Without a date', 'Without a known camera', 'Without a tag', 'In no album', 'Without a place']);
+    await user.keyboard('{ArrowDown}{Enter}');
+    expect(field.value).toBe('-has:"people" ');
+  });
+
   it('is emptied only by the second Escape, or by its button', async () => {
     serve();
     const { user, field, options } = open();
