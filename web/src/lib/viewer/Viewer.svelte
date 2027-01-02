@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import { goto } from '$app/navigation';
   import { untrack } from 'svelte';
   import { innerWidth } from 'svelte/reactivity/window';
   import { keepTrying } from '../keep-trying';
@@ -163,6 +164,15 @@
     onclose(photo);
   }
 
+  /** Shows the photos from around the same day, whatever page this one was opened from. */
+  function goToDay() {
+    if (!photo) return;
+    // All photos may lie below this one already. Closing it leads to its place among them.
+    if (!list.question.selection && !list.question.sort) return close();
+    clearTimeout(staying);
+    void goto('/', { state: { at: { month: monthOf(photo, {}), share: 0, photo: photo.id, below: -window.innerHeight / 3 } } });
+  }
+
   // A held key goes on only when the last photo is on the screen, so that it does not run on after it is let go.
   let drawn = '';
   $effect(() => {
@@ -267,7 +277,7 @@
         {/each}
       </div>
       {#if withDetails}
-        <Facts {photo} {changes} readonly={trashed} onask={(question) => (asking = question)} onmark={() => (marked = { id: photo.id })} onchange={run} />
+        <Facts {photo} {changes} readonly={trashed} onday={trashed ? undefined : goToDay} onask={(question) => (asking = question)} onmark={() => (marked = { id: photo.id })} onchange={run} />
       {/if}
     {/if}
   {:else if failed}

@@ -73,7 +73,7 @@
 
   function scrolled() {
     look();
-    if (Math.abs(at - put) > 40) wished = awaited = undefined;
+    if (Math.abs(at - put) > 40) wished = awaited = sought = undefined;
   }
 
   function goTo(place: number) {
@@ -99,7 +99,9 @@
   let before: Place[] = [];
   let wished: Anchor | undefined = page.state.at;
   /** A photo that gets the keyboard as soon as it is laid out. */
-  let awaited: string | undefined;
+  let awaited = page.state.at?.photo;
+  /** The photo for which somebody came here. It stands out for a moment. */
+  let sought = $state(page.state.at?.photo);
 
   $effect(() => {
     const now = places;
@@ -137,7 +139,9 @@
     id: 'timeline',
     capture: () => (at > 0 ? anchorAt(places, at) : undefined),
     restore: (anchor) => {
-      if (!before.length) wished = anchor;
+      if (before.length) return;
+      wished = anchor;
+      awaited = sought = undefined;
     }
   });
 
@@ -226,7 +230,7 @@
               ><Icon name="tick" /></button>{dayName(day.date, day.width)}{#if day.width > 250}<span>{whereabouts(day)}</span>{/if}
             </h2>{/if}
             {#each day.tiles as tile (tile.photo.id)}
-              <Tile {tile} href={hrefOf(tile.photo)} stop={tile.photo.id === stop} chosen={chosen.has(tile.photo.id)} {choosing} {onopen} onpick={pick} {oncarry} />
+              <Tile {tile} href={hrefOf(tile.photo)} stop={tile.photo.id === stop} chosen={chosen.has(tile.photo.id)} sought={tile.photo.id === sought} {choosing} {onopen} onpick={pick} {oncarry} />
             {/each}
           </section>
         {/each}
