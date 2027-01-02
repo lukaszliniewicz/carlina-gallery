@@ -199,9 +199,19 @@ func (search *search) folder(ctx context.Context, id string, subfolders bool) (s
 		return search.gone("folder", id), err
 	}
 	if len(folders) == 1 { // so that the index gives them in the order of their names
-		return "photo.folder_id = " + search.argument(folders[0]) + "::uuid", nil
+		return "photo.folder_id IS NOT NULL AND photo.folder_id = " + search.argument(folders[0]) + "::uuid", nil
 	}
-	return "photo.folder_id = ANY(" + search.argument(folders) + "::uuid[])", nil
+	return search.inFolders(folders), nil
+}
+
+// inFolders says of every photo whether it is in one of some folders. Without the
+// first half, the answer about a photo that the gallery keeps itself would be NULL,
+// and {"not": …} would lose it.
+func (search *search) inFolders(folders []string) string {
+	if len(folders) == 0 {
+		return "FALSE"
+	}
+	return "photo.folder_id IS NOT NULL AND photo.folder_id = ANY(" + search.argument(folders) + "::uuid[])"
 }
 
 func (search *search) album(ctx context.Context, id string) (string, error) {
@@ -343,10 +353,11 @@ const (
 		) AS used)`
 )
 
-// camera matches the photos of a camera, by its model alone or with the maker.
+// camera matches the photos of a camera, by its model alone or with the maker, or
+// those of all cameras of a maker.
 func (search *search) camera(ctx context.Context, name string) (string, error) {
 	rows, _ := search.transaction.Query(ctx, `
-		SELECT DISTINCT model, maker FROM `+camerasSQL+` AS camera WHERE lower($2) IN (lower(model), lower(concat_ws(' ', maker, model)))`, search.libraries(), name)
+		SELECT DISTINCT model, maker FROM `+camerasSQL+` AS camera WHERE lower($2) IN (lower(model), lower(maker), lower(concat_ws(' ', maker, model)))`, search.libraries(), name)
 	var models, makers []string
 	var model, maker string
 	if _, err := pgx.ForEachRow(rows, []any{&model, &maker}, func() error {
@@ -354,6 +365,9 @@ func (search *search) camera(ctx context.Context, name string) (string, error) {
 		return nil
 	}); err != nil {
 		return "", fmt.Errorf("read what a selection names: %w", err)
+	}
+	if len(models) == 0 {
+		return search.gone("camera", name), nil
 	}
 	return search.takenWith(models, makers), nil
 }
@@ -451,7 +465,7 @@ func (search *search) words(ctx context.Context, text string) (string, error) {
 				" AND (seen.asset_id, seen.detail) NOT IN (SELECT asset_id, detail FROM carlina.corrected_details)"),
 			exists("photo_corrections AS said", "said.asset_id = photo.asset_id AND said.words LIKE "+pattern),
 			search.tagged(tags, ""), at, search.takenWith(models, makers),
-			"photo.folder_id = ANY(" + search.argument(keys["folder"]) + "::uuid[])",
+			search.inFolders(keys["folder"]),
 			exists("album_photos AS member", "member.asset_id = photo.asset_id AND member.album_id = ANY("+search.argument(keys["album"])+"::uuid[])"),
 			"date_trunc('month', " + taken.column + ") = ANY(" + search.argument(months(keys["date"])) + "::timestamp[])" + taken.known,
 		}, " OR ") + ")"

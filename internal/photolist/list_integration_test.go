@@ -208,6 +208,7 @@ func TestEveryConditionFindsWhatItSays(t *testing.T) {
 			(SELECT text FROM carlina.photo_descriptions WHERE revision_id = revision.revision_id), '')`
 	)
 	name := `lower(revision.source_filename)`
+	all := 0
 	for _, test := range []struct{ selection, condition string }{
 		{``, "TRUE"},
 		{`{"all":[]}`, "TRUE"},
@@ -243,6 +244,7 @@ func TestEveryConditionFindsWhatItSays(t *testing.T) {
 		{`{"place":{"west":20,"south":50,"east":15,"north":53}}`, fmt.Sprintf(point, "ST_X") + " NOT BETWEEN 15 AND 20 AND " + fmt.Sprintf(point, "ST_Y") + " BETWEEN 50 AND 53"},
 		{`{"camera":"iphone 13"}`, "details.camera_model = 'iPhone 13'"},
 		{`{"camera":"Canon EOS R6"}`, "details.camera_model = 'EOS R6'"},
+		{`{"camera":"canon"}`, "details.camera_make = 'Canon'"},
 		{`{"type":"raw"}`, "revision.source_filename LIKE '%.cr2'"},
 		{`{"type":"jpeg"}`, "revision.source_filename LIKE '%.jpg'"},
 		{`{"uploader":"` + userID + `"}`, "file.source_grant_id IS NOT NULL"},
@@ -278,6 +280,19 @@ func TestEveryConditionFindsWhatItSays(t *testing.T) {
 		if err != nil || total != len(want) || months.Missing != nil {
 			t.Errorf("%s: %d photos in all months, %v, want %d", test.selection, total, err, len(want))
 		}
+		if test.selection == "" {
+			all = len(want)
+			continue
+		}
+		// What a condition does not know about a photo must not hide it from the opposite.
+		months, err = photolist.New(library.Pool).Months(t.Context(), userID, selection(t, `{"not":`+test.selection+`}`), "")
+		total = months.Undated.Photos
+		for _, month := range months.Months {
+			total += month.Photos
+		}
+		if err != nil || total != all-len(want) {
+			t.Errorf("not %s: %d photos in all months, %v, want %d", test.selection, total, err, all-len(want))
+		}
 	}
 	// A photo shows the stars that the condition looks at.
 	for _, photo := range walk(t, library.Pool, userID, photolist.Query{Selection: selection(t, `{"rating":{"min":2}}`), Limit: 500}) {
@@ -306,6 +321,16 @@ func TestASelectionNamesWhatIsMissing(t *testing.T) {
 			if err != nil || len(page.Photos) != 0 || len(page.Missing) != 1 || page.Missing[0][kind] != id {
 				t.Errorf("%s: %d photos, missing %v, %v", text, len(page.Photos), page.Missing, err)
 			}
+		}
+	}
+	// Without this, "not" a camera with a wrong name would quietly mean all photos.
+	for _, text := range []string{`{"camera":"Nokia 3310"}`, `{"not":{"camera":"Nokia 3310"}}`} {
+		page, err := photolist.New(library.Pool).Page(t.Context(), david, photolist.Query{Selection: selection(t, text), Limit: 10})
+		if err != nil || len(page.Missing) != 1 || page.Missing[0]["camera"] != "Nokia 3310" {
+			t.Errorf("%s: missing %v, %v", text, page.Missing, err)
+		}
+		if chosen, err := photolist.New(library.Pool).Selected(t.Context(), david, text); err == nil {
+			t.Errorf("%s: %d photos could be changed", text, len(chosen))
 		}
 	}
 }
