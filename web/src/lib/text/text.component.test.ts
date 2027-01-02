@@ -48,4 +48,18 @@ describe('the language', () => {
       expect(piecesIn(`-${name}:x ${word}:y`)).toMatchObject([{ word, not: true }, { word }]);
     }
   });
+
+  it.each(['en', 'pl'])('explains the search with examples that the field understands: %s', async (language) => {
+    const { t } = await open([language]);
+    const { choicesFor, inQuotes, Names, piecesIn, read, words } = await import('../search/line');
+    for (const word of words) {
+      const [value] = t.searchHelp.examples[word];
+      expect(piecesIn(`${t.search.typed[word]}:${inQuotes(value)}`)).toMatchObject([{ word, value }]);
+      if (word === 'format' || word === 'stars') expect(choicesFor(word, value)).toHaveLength(1);
+      if (word === 'after' || word === 'before') expect((await read(`${word}:${value}`, new Names(async () => []))).conditions).toHaveLength(1);
+    }
+    const person = `${t.search.typed.person}:`;
+    expect(t.searchHelp.reasons.some((reason) => reason.includes(person))).toBe(true);
+    expect(t.searchHelp.unseen.some((reason) => reason.includes(t.search.orders.best))).toBe(true);
+  });
 });

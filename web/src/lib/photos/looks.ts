@@ -19,6 +19,11 @@ export type LookingModel = {
 
 export const lookingModels = async (signal?: AbortSignal) => (await ask<{ models: LookingModel[] }>(at, { signal })).models;
 
+/** A model that gets photos or words of this person for the search, and where it works. */
+export type UsedModel = { for: 'search' | 'second_look'; name: string; where: 'here' | 'network' | 'outside'; service?: string };
+
+export const usedModels = async (signal?: AbortSignal) => (await ask<{ models: UsedModel[] }>('/api/v1/photos/models', { signal })).models;
+
 type Said =
   | { model: string; photos: number }
   /** From 0 to 1, how likely the photo is what somebody means. */

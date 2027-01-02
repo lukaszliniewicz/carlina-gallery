@@ -9,6 +9,7 @@
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
   import Icon from '../ui/Icon.svelte';
+  import { showSearchHelp } from './Help.svelte';
   import { addressOf, filterOf, iconOf, learnNames, leavesOut, nameOf, remember, starred, turned, types, type Condition, type Manner, type Named } from './labels';
   import { keepUsual, usual } from './usual';
 
@@ -246,6 +247,7 @@
       <button class="primary-action" type="submit">{t.search.title}</button>
       <button class="secondary-action" type="button" onclick={clear}>{t.panel.clear}</button>
       <label class="choice" title={t.panel.alwaysHelp}><input type="checkbox" bind:checked={always} /><span>{t.panel.always}</span></label>
+      <button class="text-action" type="button" onclick={showSearchHelp}>{t.searchHelp.title}</button>
     </div>
   </form>
 </Dialog>

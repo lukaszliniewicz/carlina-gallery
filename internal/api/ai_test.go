@@ -74,6 +74,11 @@ func (stub *stubAISettings) Judges(context.Context) ([]providers.Judge, error) {
 	return stub.judges, stub.err
 }
 
+func (stub *stubAISettings) UsedModels(_ context.Context, userID string) ([]aisettings.UsedModel, error) {
+	stub.calls = append(stub.calls, "used by "+userID)
+	return []aisettings.UsedModel{{For: aisettings.FindsPhotos, Name: "SigLIP 2", Where: providers.PlaceHere}}, stub.err
+}
+
 func (stub *stubAISettings) SearchModels(context.Context) (search.SearchModels, error) {
 	stub.calls = append(stub.calls, "models")
 	return stub.models, stub.err
@@ -185,6 +190,22 @@ func TestAIProvidersBelongToAdministrators(t *testing.T) {
 	}
 	if len(service.calls) != 0 {
 		t.Fatalf("refused requests reached the settings: %v", service.calls)
+	}
+}
+
+func TestEverybodyMayKnowWhichModelsGetTheirPhotos(t *testing.T) {
+	t.Parallel()
+	service := &stubAISettings{}
+	member := aiSettingsHandler(t, identity.SystemRoleUser, service, &bytes.Buffer{})
+	response := httptest.NewRecorder()
+	member.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/photos/models", nil))
+	if response.Code != http.StatusUnauthorized || len(service.calls) != 0 {
+		t.Fatalf("somebody who is not signed in: %d, %v", response.Code, service.calls)
+	}
+	response = httptest.NewRecorder()
+	member.ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/v1/photos/models", "", false))
+	if want := `{"models":[{"for":"search","name":"SigLIP 2","where":"here"}]}`; response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want || len(service.calls) != 1 {
+		t.Fatalf("a member: %d %s, want %s, %v", response.Code, response.Body, want, service.calls)
 	}
 }
 

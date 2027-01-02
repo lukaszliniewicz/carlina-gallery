@@ -1044,6 +1044,45 @@ export const pl: Text = {
     clear: 'Wyczyść'
   },
 
+  searchHelp: {
+    title: 'Jak działa wyszukiwanie',
+    words: 'Każde słowo musi być w nazwie pliku, tagu, miejsca, folderu, albumu lub aparatu, w dacie, na przykład „lipiec 2024”, w podpisie albo w opisie.',
+    meaning: 'Napisz, co pamiętasz, na przykład „dwie łódki wieczorem”. Model obejrzał zdjęcia i znajduje te, które najbardziej pasują, także bez tagów.',
+    again: 'Drugi model może jeszcze raz obejrzeć najlepsze z nich i ułożyć je w lepszej kolejności. To trwa dłużej.',
+    runs: {
+      here: (model) => `Robi to ${model} na komputerze galerii.`,
+      network: (model) => `Robi to ${model} na komputerze w sieci galerii.`,
+      outside: (model, service) => `Robi to ${model} na zewnątrz, ${service ? `w usłudze ${service}` : 'w usłudze w internecie'}, i dostaje Twoje słowa oraz małe kopie zdjęć.`
+    },
+    none: 'Twoje biblioteki jeszcze tego nie mają. Może to włączyć osoba, która prowadzi galerię.',
+    unknown: 'Galeria nie może teraz powiedzieć, których modeli używa.',
+    typing: 'Co można wpisać',
+    examples: {
+      person: ['Jan', 'Ktoś, kto ma imię'],
+      tag: ['Morze', 'Tag'],
+      place: ['Sopot', 'Miejscowość albo kraj'],
+      album: ['Wakacje', 'Album'],
+      folder: ['Camera', 'Ze wszystkim w środku'],
+      camera: ['Canon', 'Producent albo model'],
+      after: ['2020', 'Rok 2020 i później'],
+      before: ['2023', 'Do końca 2022'],
+      date: ['lipiec 2024', 'Albo 2024-07-19'],
+      format: ['HEIC', 'Albo JPEG, PNG, RAW…'],
+      stars: ['4', 'Cztery lub więcej']
+    },
+    without: ['Mem', 'Wszystkie oprócz nich'],
+    together: 'NOT znaczy to samo co minus. Dwie osoby, dwa tagi albo dwa albumy oznaczają jedno i drugie. Z dwóch miejsc, dat, aparatów, folderów lub formatów wystarczy jedno. Nazwę z kilku słów wpisz w cudzysłowie.',
+    missing: 'Gdy brakuje zdjęcia',
+    unseen: [
+      'Model jeszcze go nie obejrzał albo nie może oglądać zdjęć tej biblioteki.',
+      'Według daty widać tylko zdjęcia, które dobrze pasują. „Najpierw najtrafniejsze” pokazuje 500 najlepszych.'
+    ],
+    reasons: [
+      'Słowa nie szukają osób. Napisz „osoba:” i imię.',
+      'Zdjęcia bez daty nie ma w żadnym miesiącu ani roku.'
+    ]
+  },
+
   actions: {
     chosen: 'Zaznaczone zdjęcia',
     // It stands beside a cross and has little room on a phone.

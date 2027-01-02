@@ -11,6 +11,7 @@
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Icon, { type IconName } from '../ui/Icon.svelte';
+  import { showSearchHelp } from './Help.svelte';
   import { addressOf, conditionOf, conditionsIn, filterOf, iconOf, mannerIn, nameOf, names as shortcuts, remember, turned, type Condition, type Manner } from './labels';
   import { besides, choicesFor, folded, inQuotes, inWords, kindFor, Names, piecesIn, read, wordOf, type Piece, type Reading, type Word } from './line';
   import Panel from './Panel.svelte';
@@ -319,6 +320,7 @@
           {/each}
         </ul>
       {/if}
+      <button class="help" type="button" onpointerdown={(event) => event.preventDefault()} onclick={() => { close(); showSearchHelp(); }}>{t.searchHelp.title}</button>
     </div>
   {/if}
 </form>
@@ -347,7 +349,7 @@
     cursor: text;
   }
 
-  button {
+  label ~ button {
     position: absolute;
     inset: 1px 1px auto auto;
     display: grid;
@@ -358,7 +360,17 @@
     place-items: center;
   }
 
-  button:hover {
+  .help {
+    width: 100%;
+    min-height: 44px;
+    padding: 0 10px;
+    border-top: 1px solid var(--line);
+    color: var(--quiet);
+    text-align: left;
+  }
+
+  .help:hover,
+  label ~ button:hover {
     color: var(--ink);
     background: var(--press);
   }

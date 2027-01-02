@@ -61,8 +61,10 @@ func (model JudgingModel) normalize() (*JudgingModel, error) {
 
 // Judge is a connected model for a second look.
 type Judge struct {
-	Key          string
-	DisplayName  string
+	Key         string
+	DisplayName string
+	// Model is its name on the server.
+	Model        string
 	ConfigDigest string
 	AtOnce       int
 	Speed        *Speed
@@ -74,7 +76,7 @@ func (registry *Registry) Judges() []Judge {
 	for _, runtime := range registry.providers {
 		if model := runtime.config.Judges; model != nil {
 			judges = append(judges, Judge{
-				Key: runtime.config.Key, DisplayName: runtime.config.DisplayName, ConfigDigest: runtime.config.configDigest,
+				Key: runtime.config.Key, DisplayName: runtime.config.DisplayName, Model: model.ID, ConfigDigest: runtime.config.configDigest,
 				AtOnce: model.AtOnce, Speed: runtime.config.Speed,
 			})
 		}

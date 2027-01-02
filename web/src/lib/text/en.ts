@@ -1082,6 +1082,49 @@ export const en = {
     clear: 'Clear'
   },
 
+  /** The window that explains the search */
+  searchHelp: {
+    title: 'How search works',
+    words: 'Each word has to be in the name of the file, a tag, a place, a folder, an album, the camera, a date such as “July 2024”, the caption or the description.',
+    meaning: 'Write what you remember, such as “two boats in the evening”. A model has looked at the photos and finds those that come closest, also without any tags.',
+    again: 'A second model can look at the best ones again and put them in a better order. That takes longer.',
+    /** Where a model works. Outside, it gets the photos and the words. */
+    runs: {
+      here: (model: string) => `${model} does this on the computer of the gallery.`,
+      network: (model: string) => `${model} does this on a computer in the network of the gallery.`,
+      outside: (model: string, service?: string) => `${model} does this outside, ${service ? `at ${service}` : 'at a service on the internet'}, and gets your words and small copies of the photos.`
+    },
+    none: 'Your libraries do not have this yet. Whoever runs the gallery can set it up.',
+    unknown: 'The gallery cannot say at the moment which models it uses.',
+    typing: 'What you can type',
+    /** What can stand after the word, and what it finds */
+    examples: {
+      person: ['John', 'Somebody with a name'],
+      tag: ['Sea', 'A tag'],
+      place: ['Sopot', 'A town or a country'],
+      album: ['Summer', 'An album'],
+      folder: ['Camera', 'With all that is in it'],
+      camera: ['Canon', 'A maker or a model'],
+      after: ['2020', '2020 and later'],
+      before: ['2023', 'Until the end of 2022'],
+      date: ['July 2024', 'Or 2024-07-19'],
+      format: ['HEIC', 'Or JPEG, PNG, RAW…'],
+      stars: ['4', 'Four stars or more']
+    } satisfies Record<string, [value: string, finds: string]>,
+    without: ['Meme', 'All but these'],
+    together: 'NOT means the same as the minus. Two people, tags or albums mean both. Of two places, dates, cameras, folders or formats, one is enough. A name of several words belongs in quotation marks.',
+    missing: 'When a photo is missing',
+    /** Only for the search by what photos show */
+    unseen: [
+      'The model has not looked at it yet, or may not have the photos of this library.',
+      'By date, you see only the photos that fit well. “Best match first” shows the best 500.'
+    ],
+    reasons: [
+      'Words do not look for people. Write “person:” and the name.',
+      'A photo without a date is in no month and no year.'
+    ]
+  },
+
   /** Doing something with one or several photos */
   actions: {
     chosen: 'Chosen photos',
