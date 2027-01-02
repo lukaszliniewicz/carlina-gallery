@@ -978,6 +978,35 @@ export const en = {
     words: (text: string) => `Everything with “${text}”`,
     showing: (text: string) => `Photos that show “${text}”`,
     allIn: (library: string) => `Everything in ${library}`,
+    /** What a typed line finds. The conditions are names such as “John Smith, not Xiaomi”. */
+    finds: (conditions: string) => `Photos: ${conditions}`,
+    clear: 'Empty the field',
+    suggested: (number: number) => (number === 1 ? 'One suggestion' : `${number} suggestions`),
+    /** The words that somebody can type before a colon. The English ones work in every language. */
+    typed: {
+      person: 'person', tag: 'tag', place: 'place', album: 'album', folder: 'folder', camera: 'camera',
+      after: 'after', before: 'before', date: 'date', format: 'format', stars: 'stars'
+    },
+    problems: {
+      empty: (word: string) => `Write what you are looking for after “${word}:”.`,
+      several: (name: string) => `Several things are called “${name}”. Choose one from the list.`,
+      unclear: (name: string) => `Nothing is called just “${name}”. Choose something from the list, or write the whole name in quotation marks.`,
+      or: 'OR only works between two places, dates, cameras, folders or formats. Leave it out, and a photo has to have both.',
+      failed: 'The gallery could not look up these names. Try again.',
+      none: {
+        person: (name: string) => `There is no person called “${name}”.`,
+        tag: (name: string) => `There is no tag called “${name}”.`,
+        place: (name: string) => `There are no photos from a place called “${name}”.`,
+        album: (name: string) => `There is no album called “${name}”.`,
+        folder: (name: string) => `There is no folder called “${name}”.`,
+        camera: (name: string) => `There are no photos from a camera called “${name}”.`,
+        after: (time: string) => `“${time}” is no date. Write it as 2024, 2024-07 or 2024-07-19.`,
+        before: (time: string) => `“${time}” is no date. Write it as 2024, 2024-07 or 2024-07-19.`,
+        date: (time: string) => `There are no photos from “${time}”. You can write 2024, 2024-07, 2024-07-19 or July 2024.`,
+        format: (name: string) => `The gallery does not know the format “${name}”. It knows JPEG, HEIC, PNG, WebP, AVIF, JPEG XL, TIFF and RAW.`,
+        stars: (number: string) => `“${number}” is no number of stars. Write a number from 1 to 5.`
+      }
+    },
     addedBy: (person: string) => `Added by ${person}`,
     /** The kind is a name such as JPEG. */
     files: (kind: string) => `${kind} files`,
@@ -995,6 +1024,8 @@ export const en = {
     remove: (label: string) => `Remove ${label}`,
     area: 'Part of the map',
     or: 'or',
+    /** What somebody writes before a condition to leave it out. NOT works in every language. */
+    without: 'not',
     /** In the middle of a sentence */
     not: (label: string) => `not ${label}`,
     /** As a label of its own */

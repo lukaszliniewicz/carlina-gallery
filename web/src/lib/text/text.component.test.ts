@@ -38,4 +38,14 @@ describe('the language', () => {
     const { nameOf } = await import('../search/labels');
     expect([['taken', '2024-07'], ['taken', '2024-winter'], ['country', 'PL']].map((condition) => nameOf(condition as never))).toEqual(['Lipiec 2024', 'Zima 2024/25', 'Polska']);
   });
+
+  it('has words for the search of its own, and none that means something else in English', async () => {
+    const english = (await open(['en'])).t.search.typed;
+    const { t } = await open(['pl']);
+    const { piecesIn } = await import('../search/line');
+    for (const [word, name] of Object.entries(t.search.typed)) {
+      expect(Object.entries(english).filter(([other, same]) => same === name && other !== word)).toEqual([]);
+      expect(piecesIn(`-${name}:x ${word}:y`)).toMatchObject([{ word, not: true }, { word }]);
+    }
+  });
 });
