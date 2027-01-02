@@ -8,8 +8,8 @@ import { session } from '../session.svelte';
 import { t } from '../text';
 import type { IconName } from '../ui/Icon.svelte';
 
-/** One condition as it stands in the address of a page: `tag=…`, `taken=2024-07`, `is=raw`. */
-export type Condition = [kind: Kind, value: string];
+/** One condition as it stands in the address of a page: `tag=…`, `taken=2024-07`, `is=raw`. A minus leaves these photos out: `-tag=…`. */
+export type Condition = [kind: Kind | `-${Kind}`, value: string];
 
 /** What nobody would find by typing what they look for. Their names are in the texts. */
 const named = {
@@ -19,6 +19,7 @@ const named = {
   'three-stars': { rating: { min: 3 } },
   'four-stars': { rating: { min: 4 } },
   'five-stars': { rating: { min: 5 } },
+  located: { located: true },
   'no-place': { not: { located: true } },
   get recent() {
     return { added: { from: new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10) } };
@@ -69,7 +70,28 @@ export type Kind = keyof typeof selections;
 
 const isKind = (name: string): name is Kind => Object.hasOwn(selections, name);
 
-export const icons: Record<Kind, IconName> = {
+export const leavesOut = ([kind]: Condition) => kind.startsWith('-');
+
+/** The condition without its minus */
+const plain = ([kind, value]: Condition): [kind: Kind, value: string] => [kind.replace(/^-/, '') as Kind, value];
+
+/** Of what a photo shows, a model only knows what comes closest. Nothing is far enough from it to be left out. */
+const mayTurn = (kind: Kind) => kind !== 'meaning' && kind !== 'like';
+
+/** What have names for both sides */
+const opposites: Partial<Record<string, Named>> = { located: 'no-place', 'no-place': 'located' };
+
+/** The photos that this condition leaves out, if it can be turned round. */
+export function turned(condition: Condition): Condition | undefined {
+  const [kind, value] = plain(condition);
+  if (leavesOut(condition)) return [kind, value];
+  const opposite = kind === 'is' && opposites[value];
+  return opposite ? ['is', opposite] : mayTurn(kind) ? [`-${kind}`, value] : undefined;
+}
+
+export const iconOf = (condition: Condition) => icons[plain(condition)[0]];
+
+const icons: Record<Kind, IconName> = {
   place: 'place', country: 'place', area: 'place', tag: 'tag', person: 'people', taken: 'date', added: 'date', camera: 'camera', uploader: 'person', folder: 'folder', 'in-album': 'album', type: 'file', library: 'photos', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
 };
 
@@ -90,19 +112,30 @@ const valid = (kind: Kind, value: string) =>
 
 /** The conditions in an address, in its order, and each of them once. */
 export const conditionsIn = (search: string): Condition[] =>
-  [...new URLSearchParams(search)].filter((pair, index, all): pair is Condition =>
-    isKind(pair[0]) && valid(pair[0], pair[1]) && index === all.findIndex((other) => String(other) === String(pair)));
+  [...new URLSearchParams(search)].filter((pair, index, all): pair is Condition => {
+    const [kind, value] = plain(pair as Condition);
+    return isKind(kind) && (pair[0] === kind || mayTurn(kind)) && valid(kind, value) && index === all.findIndex((other) => String(other) === String(pair));
+  });
 
-export const selectionOf = ([kind, value]: Condition): Selection => selections[kind](value);
+export function selectionOf(condition: Condition): Selection {
+  const [kind, value] = plain(condition);
+  return leavesOut(condition) ? { not: selections[kind](value) } : selections[kind](value);
+}
 
 /** A photo has only one of each of these, so two labels of the same kind mean one or the other. */
 const single: Partial<Record<Kind, string>> = {
   place: 'place', country: 'place', taken: 'taken', added: 'added', camera: 'camera', uploader: 'uploader', folder: 'folder', type: 'type', library: 'library'
 };
 
+/** What a condition is an alternative to. The first and the last day are limits, and never that. */
+function choiceOf([kind, value]: Condition): string | undefined {
+  if (kind === 'is') return value === 'raw' ? single.type : undefined;
+  return kind === 'taken' && value.includes('..') ? undefined : (single as Partial<Record<string, string>>)[kind];
+}
+
 /** Within a group, one of the conditions is enough. */
 export const groupsOf = (conditions: Condition[]): Condition[][] =>
-  Object.values(Object.groupBy(conditions, ([kind], index) => single[kind] ?? `${kind} ${index}`)).map((group) => group!);
+  Object.values(Object.groupBy(conditions, (condition, index) => choiceOf(condition) ?? `${condition[0]} ${index}`)).map((group) => group!);
 
 export const selectionsOf = (conditions: Condition[]): Selection[] =>
   groupsOf(conditions).map((group) => (group.length > 1 ? { any: group.map(selectionOf) } : selectionOf(group[0])));
@@ -173,7 +206,14 @@ export function remember({ condition, label }: Pick<Suggestion, 'condition' | 'l
 }
 
 /** What a label says, if that is known without asking. */
-export function nameOf([kind, value]: Condition): string | undefined {
+export function nameOf(condition: Condition): string | undefined {
+  const [kind, value] = plain(condition);
+  if (!leavesOut(condition)) return nameOfPlain(kind, value);
+  const name = nameOfPlain(kind, value);
+  return name && t.search.leftOut(name);
+}
+
+function nameOfPlain(kind: Kind, value: string): string | undefined {
   if (kind === 'is') return t.search.named[value as Named];
   if (kind === 'area') return t.search.area;
   if (kind === 'like') return t.search.similar;
@@ -199,7 +239,7 @@ export function nameOf([kind, value]: Condition): string | undefined {
 export async function learnNames(conditions: Condition[], signal?: AbortSignal) {
   const missing = conditions.filter((condition) => !nameOf(condition));
   if (!missing.length) return;
-  const query = new URLSearchParams({ selection: JSON.stringify({ all: missing.map(selectionOf) }) });
+  const query = new URLSearchParams({ selection: JSON.stringify({ all: missing.map((condition) => selectionOf(plain(condition))) }) });
   const { labels } = await ask<{ labels: { label?: string; condition: Selection }[] }>(`/api/v1/photos/labels?${query}`, { signal });
   for (const { label, condition } of labels) if (label) remember({ label, condition });
 }
@@ -217,8 +257,18 @@ function during({ from, before }: Period = {}, [both, since, until]: ((days: str
   return last && until(dayTitle(last, true));
 }
 
+function namedLike(condition: Selection): Named | undefined {
+  const text = JSON.stringify(condition);
+  return names.find((one) => JSON.stringify(named[one]) === text);
+}
+
 function saying({ condition, label, missing }: NamedCondition): string | undefined {
   if (missing) return t.search.gone;
+  const fitting = namedLike(condition);
+  if (condition.not) {
+    const without = fitting ? undefined : saying({ condition: condition.not as Selection, label });
+    return fitting ? t.search.named[fitting] : without && t.search.not(without);
+  }
   if (label) remember({ condition, label });
   const known = conditionOf(condition);
   const name = known ? nameOf(known) : undefined;
@@ -230,12 +280,7 @@ function saying({ condition, label, missing }: NamedCondition): string | undefin
   // An album keeps the day from which it began to count.
   const when = during(added, [t.search.addedDuring, t.search.addedSince, t.search.addedUntil])
     ?? during(taken, [(days) => days, t.search.takenSince, t.search.takenUntil]);
-  if (when) return when;
-  const text = JSON.stringify(condition);
-  const fitting = names.find((one) => JSON.stringify(named[one]) === text);
-  if (fitting) return t.search.named[fitting];
-  const without = condition.not ? saying({ condition: condition.not as Selection, label }) : undefined;
-  return without ? t.search.not(without) : label;
+  return when ?? (fitting ? t.search.named[fitting] : label);
 }
 
 /** Conditions in one sentence: “Sopot or Hel, 2023”. */

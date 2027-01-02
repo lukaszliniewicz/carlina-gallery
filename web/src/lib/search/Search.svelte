@@ -7,7 +7,7 @@
   import { session } from '../session.svelte';
   import { t } from '../text';
   import Icon, { type IconName } from '../ui/Icon.svelte';
-  import { addressOf, conditionOf, conditionsIn, icons, mannerIn, nameOf, names, remember, type Condition, type Manner } from './labels';
+  import { addressOf, conditionOf, conditionsIn, iconOf, mannerIn, nameOf, names, remember, turned, type Condition, type Manner } from './labels';
   import Panel from './Panel.svelte';
   import { usual } from './usual';
 
@@ -34,7 +34,8 @@
   const collecting = $derived(page.url.searchParams.get('for'));
   const manner = $derived<Manner>(here === page.url.pathname ? mannerIn(page.url.search) : {});
   const more = (condition: Condition) => () => {
-    const conditions = [...present.filter((other) => String(other) !== String(condition)), condition];
+    // A photo cannot have something and be without it.
+    const conditions = [...present.filter((other) => ![condition, turned(condition)].some((one) => String(one) === String(other))), condition];
     // What somebody always wants is for a new search. The one on the page has a way of its own.
     return addressOf(here, conditions, collecting, condition[0] === 'meaning' && always ? { look: always.look, with: always.with, ...manner } : manner);
   };
@@ -53,16 +54,16 @@
     return first ? [...shown, written] : [written, ...shown];
   });
   const choices = $derived<Choice[]>([
-    ...(wanted ? writtenOrShown.map(({ kind, label }): Choice => ({ key: kind, icon: icons[kind], label, go: more([kind, wanted]) })) : []),
+    ...(wanted ? writtenOrShown.map(({ kind, label }): Choice => ({ key: kind, icon: iconOf([kind, wanted]), label, go: more([kind, wanted]) })) : []),
     ...fitting.filter(({ kind }) => kind !== 'meaning').flatMap(({ kind, label, photos, condition }): Choice[] => {
       if (kind === 'album') return collecting ? [] : [{ key: `album ${condition.album}`, icon: 'album', label, photos, go: () => `/albums/${condition.album}` }];
       const found = conditionOf(condition);
-      return found ? [{ key: String(found), icon: icons[found[0]], label: nameOf(found) ?? (found[0] === 'uploader' ? t.search.addedBy(label) : label), photos, go: more(found) }] : [];
+      return found ? [{ key: String(found), icon: iconOf(found), label: nameOf(found) ?? (found[0] === 'uploader' ? t.search.addedBy(label) : label), photos, go: more(found) }] : [];
     }),
     ...libraries.filter(({ library_name }) => (wanted ? folded(library_name).includes(folded(wanted)) : !present.length))
-      .map(({ library_id, library_name }): Choice => ({ key: `library ${library_id}`, icon: icons.library, label: t.search.allIn(library_name), go: more(['library', library_id]) })),
+      .map(({ library_id, library_name }): Choice => ({ key: `library ${library_id}`, icon: iconOf(['library', library_id]), label: t.search.allIn(library_name), go: more(['library', library_id]) })),
     ...names.filter((name) => (wanted ? folded(t.search.named[name]).includes(folded(wanted)) : name === 'recent' && !present.length))
-      .map((name): Choice => ({ key: `is ${name}`, icon: icons.is, label: t.search.named[name], go: more(['is', name]) }))
+      .map((name): Choice => ({ key: `is ${name}`, icon: iconOf(['is', name]), label: t.search.named[name], go: more(['is', name]) }))
   ]);
 
   const at = $derived(choices.findIndex(({ key }) => key === reached));

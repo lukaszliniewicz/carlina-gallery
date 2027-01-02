@@ -997,6 +997,10 @@ export const en = {
     or: 'or',
     /** In the middle of a sentence */
     not: (label: string) => `not ${label}`,
+    /** As a label of its own */
+    leftOut: (label: string) => `Not ${label}`,
+    leaveOut: 'Leave these photos out',
+    bringBack: 'Show only these photos',
     gone: 'No longer there',
     all: 'Choose all',
     keep: 'Keep as an album',
@@ -1016,6 +1020,7 @@ export const en = {
       'three-stars': 'Three stars or more',
       'four-stars': 'Four stars or more',
       'five-stars': 'Five stars',
+      located: 'With a place',
       'no-place': 'Without a place',
       recent: 'Added in the last 30 days'
     }
