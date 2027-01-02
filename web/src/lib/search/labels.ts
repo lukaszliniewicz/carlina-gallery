@@ -233,7 +233,9 @@ function saying({ condition, label, missing }: NamedCondition): string | undefin
   if (when) return when;
   const text = JSON.stringify(condition);
   const fitting = names.find((one) => JSON.stringify(named[one]) === text);
-  return fitting ? t.search.named[fitting] : label;
+  if (fitting) return t.search.named[fitting];
+  const without = condition.not ? saying({ condition: condition.not as Selection, label }) : undefined;
+  return without ? t.search.not(without) : label;
 }
 
 /** Conditions in one sentence: “Sopot or Hel, 2023”. */
