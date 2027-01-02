@@ -82,6 +82,22 @@ describe('the window for a search', () => {
     expect(goto).toHaveBeenLastCalledWith('/?meaning=boats&in-album=a&taken=2024-07-01..2024-07-14&is=two-stars&type=jpg&is=recent&order=newest&look=60&with=attic');
   });
 
+  it('leaves out what somebody turns round', async () => {
+    serve();
+    history.pushState({}, '', '/?in-album=a&-type=jpg&-is=two-stars');
+    const { user, go } = await open();
+    // The fields are for what the photos have.
+    expect([screen.getByLabelText<HTMLSelectElement>('Kind of file').value, screen.getByLabelText<HTMLSelectElement>('Stars').value]).toEqual(['', '']);
+    expect(screen.getByRole('button', { name: 'Not JPEG files' }).title).toBe('Show only these photos');
+    const summer = await screen.findByRole('button', { name: 'Summer' });
+    expect(summer.title).toBe('Leave these photos out');
+    await user.click(summer);
+    await user.click(screen.getByRole('button', { name: 'Remove Not Two stars or more' }));
+    expect(screen.getByRole('button', { name: 'Not Summer' })).toBeTruthy();
+    await go();
+    expect(goto).toHaveBeenLastCalledWith('/?-in-album=a&-type=jpg');
+  });
+
   it('empties everything', async () => {
     serve();
     history.pushState({}, '', '/favourites?words=boats&tag=t&type=jpg');

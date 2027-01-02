@@ -965,6 +965,9 @@ export const pl: Text = {
     area: 'Fragment mapy',
     or: 'lub',
     not: (label) => `oprócz: ${label}`,
+    leftOut: (label) => `Oprócz: ${label}`,
+    leaveOut: 'Pomiń te zdjęcia',
+    bringBack: 'Pokaż tylko te zdjęcia',
     gone: 'Już nie istnieje',
     all: 'Zaznacz wszystkie',
     keep: 'Zachowaj jako album',
@@ -983,6 +986,7 @@ export const pl: Text = {
       'three-stars': 'Co najmniej trzy gwiazdki',
       'four-stars': 'Co najmniej cztery gwiazdki',
       'five-stars': 'Pięć gwiazdek',
+      located: 'Z miejscem',
       'no-place': 'Bez miejsca',
       recent: 'Dodane w ciągu ostatnich 30 dni'
     }

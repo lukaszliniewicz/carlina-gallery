@@ -9,7 +9,7 @@
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
   import Icon from '../ui/Icon.svelte';
-  import { addressOf, filterOf, icons, learnNames, nameOf, remember, starred, types, type Condition, type Manner, type Named } from './labels';
+  import { addressOf, filterOf, iconOf, learnNames, leavesOut, nameOf, remember, starred, turned, types, type Condition, type Manner, type Named } from './labels';
   import { keepUsual, usual } from './usual';
 
   let { typed, conditions, favourites, manner, onsearch, onclose }: {
@@ -114,6 +114,11 @@
     finding = '';
   }
 
+  /** Puts another condition in the place of this one, or nothing. */
+  function instead(condition: Condition, other?: Condition) {
+    filters = filters.filter((one) => String(one) !== String(other)).flatMap((one) => (one !== condition ? [one] : other ? [other] : []));
+  }
+
   function enter(event: KeyboardEvent) {
     if (event.key !== 'Enter' || !finding.trim()) return;
     event.preventDefault();
@@ -178,10 +183,15 @@
       {#if filters.length}
         <div class="pills">
           {#each filters as condition (String(condition))}
-            {@const name = nameOf(condition) ?? (learned ? t.search.gone : '…')}
-            <button class="chosen" type="button" aria-label={t.search.remove(name)} onclick={() => (filters = filters.filter((other) => other !== condition))}>
-              <Icon name={icons[condition[0]]} /><span>{name}</span><Icon name="close" />
-            </button>
+            {@const known = nameOf(condition)}
+            {@const name = known ?? (learned ? t.search.gone : '…')}
+            {@const other = turned(condition)}
+            <div class="chosen" class:out={leavesOut(condition)}>
+              {#if other && known}
+                <button type="button" title={leavesOut(condition) ? t.search.bringBack : t.search.leaveOut} onclick={() => instead(condition, other)}><Icon name={iconOf(condition)} /><span>{name}</span></button>
+              {:else}<div><Icon name={iconOf(condition)} /><span>{name}</span></div>{/if}
+              <button class="away" type="button" aria-label={t.search.remove(name)} onclick={() => instead(condition)}><Icon name="close" /></button>
+            </div>
           {/each}
         </div>
       {/if}
@@ -192,7 +202,7 @@
       {#if others.length}
         <div class="pills">
           {#each finding.trim() ? others : others.slice(0, 6) as { condition, label } (String(condition))}
-            <button type="button" onclick={() => add(condition)}><Icon name={icons[condition[0]]} /><span>{nameOf(condition) ?? label}</span></button>
+            <button type="button" onclick={() => add(condition)}><Icon name={iconOf(condition)} /><span>{nameOf(condition) ?? label}</span></button>
           {/each}
         </div>
       {:else if finding.trim()}<p class="hint">{t.panel.nothing}</p>{/if}
@@ -309,9 +319,11 @@
     gap: 8px;
   }
 
-  .pills button {
+  .pills button,
+  .chosen > div {
     display: inline-flex;
     align-items: center;
+    min-width: 0;
     max-width: 100%;
     min-height: 40px;
     padding: 0 14px;
@@ -324,10 +336,38 @@
     background: var(--press);
   }
 
-  .pills .chosen {
+  .chosen {
+    display: inline-flex;
+    max-width: 100%;
+    border-radius: 20px;
     color: var(--thistle);
     background: var(--thistle-soft);
     font-weight: 600;
+  }
+
+  .out {
+    color: inherit;
+    background: var(--panel);
+  }
+
+  .pills .chosen > * {
+    padding-right: 6px;
+    border-radius: 20px 0 0 20px;
+    color: inherit;
+    background: none;
+    font-weight: inherit;
+  }
+
+  .pills .chosen .away {
+    flex: none;
+    justify-content: center;
+    width: 38px;
+    padding: 0;
+    border-radius: 0 20px 20px 0;
+  }
+
+  .pills .chosen button:hover {
+    background: var(--press);
   }
 
   .pills span {

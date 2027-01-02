@@ -83,6 +83,25 @@ describe('conditions in an address', () => {
     expect(conditionsIn('?in-album=a&type=jpg').map(nameOf)).toEqual(['Summer', 'JPEG files']);
   });
 
+  it('can leave something out, which is never an alternative', () => {
+    const search = '?person=john&-camera=Xiaomi&-camera=Canon&camera=X-T5&-folder=f&-is=raw';
+    expect(questionIn(search).selection).toEqual({ all: [
+      { person: 'john' }, { not: { camera: 'Xiaomi' } }, { not: { camera: 'Canon' } }, { camera: 'X-T5' }, { not: { folder: 'f', subfolders: true } }, { not: { type: 'raw' } }
+    ] });
+    expect(pageOf(search)).toBe(`/${search}`);
+    expect(nameOf(['-camera', 'Xiaomi'])).toBe('Not Xiaomi');
+    expect(nameOf(['-tag', 'nobody knows it'])).toBeUndefined();
+    // No model can say what a photo does not show.
+    expect(conditionsIn('?-meaning=people&-like=p&-type=exe&--tag=t&-for=a&-=x')).toEqual([]);
+  });
+
+  it('take a period as its limits, and RAW as a kind of file', () => {
+    expect(questionIn('?taken=2020-01-01..&taken=..2022-12-31&taken=2021&taken=2022').selection).toEqual({ all: [
+      { taken: { from: '2020-01-01' } }, { taken: { before: '2023-01-01' } }, { any: [{ taken: '2021' }, { taken: '2022' }] }
+    ] });
+    expect(questionIn('?is=raw&type=jpg&is=two-stars').selection).toEqual({ all: [{ any: [{ type: 'raw' }, { type: 'jpg' }] }, { rating: { min: 2 } }] });
+  });
+
   it.each([
     ['2024', '2024'], ['2024-07', 'July 2024'], ['2024-07-19', '19 Jul 2024'], ['2024-07-01..2024-07-14', '1 – 14 July 2024'],
     ['2024-07-01..', 'Taken since 1 Jul 2024'], ['..2024-07-01', 'Taken up to 1 Jul 2024']
@@ -208,8 +227,9 @@ describe('search', () => {
   it('asks for names that it does not know, and says when there is none', async () => {
     const server = fakeServer({ 'GET /api/v1/photos/labels': { labels: [{ kind: 'tag', label: 'Sea', condition: { tag: 's' } }, { kind: 'tag', condition: { tag: 'gone' }, missing: true }] } });
     render(Labels, { conditions: [['tag', 's'], ['tag', 'gone'], ['camera', 'X-T5']] });
-    await waitFor(() => expect(screen.getAllByRole('link').map((link) => link.getAttribute('aria-label')))
-      .toEqual(['Remove Sea', 'Remove No longer there', 'Remove X-T5']));
+    // What is gone can only be taken away.
+    await waitFor(() => expect(screen.getAllByRole('link').map((link) => link.getAttribute('aria-label') ?? link.textContent))
+      .toEqual(['Sea', 'Remove Sea', 'Remove No longer there', 'X-T5', 'Remove X-T5']));
     expect(JSON.parse(server.requests[0].query.get('selection')!)).toEqual({ all: [{ tag: 's' }, { tag: 'gone' }] });
     expect(addressOf('/', [])).toBe('/');
   });
@@ -220,11 +240,35 @@ describe('search', () => {
     render(Labels, { conditions: [['tag', 'later']] });
     await vi.waitFor(() => expect(server.requests).toHaveLength(1));
     await vi.advanceTimersByTimeAsync(100);
-    expect(screen.getByRole('link').textContent).toContain('…');
+    expect(screen.getByRole('link', { name: 'Remove …' })).toBeTruthy();
     server.on('GET /api/v1/photos/labels', { labels: [{ kind: 'tag', label: 'Later', condition: { tag: 'later' } }] });
     await vi.advanceTimersByTimeAsync(5100);
-    await waitFor(() => expect(screen.getByRole('link').textContent).toContain('Later'));
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Later' })).toBeTruthy());
     vi.useRealTimers();
+  });
+
+  it('turns a label round, and back', async () => {
+    const server = fakeServer({ 'GET /api/v1/photos/labels': { labels: [{ kind: 'tag', label: 'Meme', condition: { tag: 'meme' } }] } });
+    render(Labels, { conditions: [['person', 'john'], ['-tag', 'meme'], ['meaning', 'boats'], ['is', 'no-place']] });
+    const left = await screen.findByRole('link', { name: 'Not Meme' });
+    expect([left.getAttribute('href'), left.title]).toEqual(['/?person=john&tag=meme&meaning=boats&is=no-place', 'Show only these photos']);
+    expect(screen.getByRole('link', { name: 'Remove Not Meme' }).getAttribute('href')).toBe('/?person=john&meaning=boats&is=no-place');
+    // Without a place, turned round, has a name of its own.
+    expect(screen.getByRole('link', { name: 'Without a place' }).getAttribute('href')).toBe('/?person=john&-tag=meme&meaning=boats&is=located');
+    expect(screen.queryByRole('link', { name: 'Photos that show “boats”' })).toBeNull();
+    // The name is that of the tag, whether its photos are there or not.
+    expect(JSON.parse(server.requests[0].query.get('selection')!)).toEqual({ all: [{ person: 'john' }, { tag: 'meme' }] });
+  });
+
+  it('shows what somebody chooses although it was left out before', async () => {
+    const user = userEvent.setup();
+    history.pushState({}, '', '/?-tag=b&camera=X-T5');
+    fakeServer({ 'GET /api/v1/photos/suggestions': { suggestions: [{ kind: 'tag', label: 'Boat', condition: { tag: 'b' }, photos: 3 }] } });
+    render(Search);
+    await user.type(screen.getByRole('combobox'), 'boat');
+    await user.click(await screen.findByRole('option', { name: /^Boat/ }));
+    expect(goto).toHaveBeenLastCalledWith('/?camera=X-T5&tag=b');
+    history.pushState({}, '', '/');
   });
 
   it('finds photos by what they show', async () => {
