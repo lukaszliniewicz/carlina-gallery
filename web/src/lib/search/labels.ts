@@ -41,7 +41,8 @@ const selections = {
   place: (value) => ({ place: Number(value) }),
   country: (value) => ({ country: value }),
   area: (value) => selectionIn(boxOf(value)!),
-  tag: (value) => ({ tag: value }),
+  /** With all tags below it, so that nobody who leaves out documents gets receipts */
+  tag: (value) => ({ tag: value, below: true }),
   /** Somebody whose face is in the photo */
   person: (value) => ({ person: value }),
   /** A year, a month, a day, a season, or the first and the last day with two dots between them */

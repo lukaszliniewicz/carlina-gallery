@@ -1100,7 +1100,7 @@ export const en = {
     /** What can stand after the word, and what it finds */
     examples: {
       person: ['John', 'Somebody with a name'],
-      tag: ['Sea', 'A tag'],
+      tag: ['Sea', 'With the tags below it'],
       place: ['Sopot', 'A town or a country'],
       album: ['Summer', 'An album'],
       folder: ['Camera', 'With all that is in it'],

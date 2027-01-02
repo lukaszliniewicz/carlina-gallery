@@ -1059,7 +1059,7 @@ export const pl: Text = {
     typing: 'Co można wpisać',
     examples: {
       person: ['Jan', 'Ktoś, kto ma imię'],
-      tag: ['Morze', 'Tag'],
+      tag: ['Morze', 'Z tagami pod nim'],
       place: ['Sopot', 'Miejscowość albo kraj'],
       album: ['Wakacje', 'Album'],
       folder: ['Camera', 'Ze wszystkim w środku'],

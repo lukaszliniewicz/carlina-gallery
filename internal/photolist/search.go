@@ -262,19 +262,22 @@ func smartAlbum(id, library, text string) condition {
 	}
 }
 
-// tag finds the photos with a tag, and with all others of the same name.
+// tag finds the photos with a tag, and with all others of the same name. If a group of
+// tags has that name too, the tags of the group are not below the tag.
 func (search *search) tag(ctx context.Context, id string, below bool, origin string) (string, error) {
 	tags, err := search.ids(ctx, `
 		WITH tag AS MATERIALIZED (
 			SELECT * FROM `+phototags.NamesSQL+` AS tag WHERE library_id = ANY($2::uuid[])
 		), same AS MATERIALIZED (
-			SELECT tag_id FROM tag WHERE called IN (SELECT called FROM tag WHERE tag_id = $1::uuid)
+			SELECT tag_id, depth FROM tag WHERE called IN (SELECT called FROM tag WHERE tag_id = $1::uuid)
+		), top AS MATERIALIZED (
+			SELECT tag_id FROM same WHERE depth > 0 OR tag_id = $1::uuid
 		)
 		SELECT tag_id::text FROM same
 		UNION
-		SELECT node_id::text FROM carlina.active_tags WHERE $3 AND ancestors && ARRAY(SELECT tag_id FROM same) AND library_id = ANY($2::uuid[])
+		SELECT node_id::text FROM carlina.active_tags WHERE $3 AND ancestors && ARRAY(SELECT tag_id FROM top) AND library_id = ANY($2::uuid[])
 		UNION
-		SELECT keyword_id::text FROM carlina.file_keywords WHERE $3 AND ancestors && ARRAY(SELECT tag_id FROM same) AND library_id = ANY($2::uuid[])`,
+		SELECT keyword_id::text FROM carlina.file_keywords WHERE $3 AND ancestors && ARRAY(SELECT tag_id FROM top) AND library_id = ANY($2::uuid[])`,
 		id, search.libraries(), below)
 	if err != nil || len(tags) == 0 {
 		return search.gone("tag", id), err
