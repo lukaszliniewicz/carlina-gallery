@@ -52,9 +52,9 @@ async function next(reader: ReadableStreamDefaultReader<string>) {
 export class Stopped extends APIError {}
 
 /** What the server says line by line while it works. */
-export async function* lines<T>(path: string, body: unknown, signal?: AbortSignal): AsyncGenerator<T, void, undefined> {
+export async function* lines<T>(path: string, body: unknown, signal?: AbortSignal, method: 'POST' | 'PUT' = 'POST'): AsyncGenerator<T, void, undefined> {
   const response = await request(fetch, path, {
-    method: 'POST',
+    method,
     headers: { Accept: 'application/x-ndjson', 'Content-Type': 'application/json', 'X-CSRF-Token': session.current?.csrf_token ?? '' },
     body: JSON.stringify(body),
     signal
@@ -78,9 +78,9 @@ export async function* lines<T>(path: string, body: unknown, signal?: AbortSigna
  * For work that may take minutes. The server says how far it is, and the last line is its answer.
  * It is also for what takes seconds: Firefox gives up a silent request when the network changes.
  */
-export async function follow<T>(path: string, body?: unknown, onprogress: (done: number, all: number) => void = () => {}): Promise<T> {
+export async function follow<T>(path: string, body?: unknown, onprogress: (done: number, all: number) => void = () => {}, method?: 'PUT'): Promise<T> {
   let answer: T | undefined;
-  for await (const said of lines<T | { done: number; of: number }>(path, body)) {
+  for await (const said of lines<T | { done: number; of: number }>(path, body, undefined, method)) {
     if (said && typeof said === 'object' && 'of' in said) onprogress(said.done, said.of);
     else answer = said as T;
   }
