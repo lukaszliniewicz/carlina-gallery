@@ -985,8 +985,10 @@ export const en = {
     /** The words that somebody can type before a colon. The English ones work in every language. */
     typed: {
       person: 'person', tag: 'tag', place: 'place', album: 'album', folder: 'folder', camera: 'camera',
-      after: 'after', before: 'before', date: 'date', format: 'format', stars: 'stars'
+      after: 'after', before: 'before', date: 'date', format: 'format', stars: 'stars', has: 'has', file: 'file', is: 'is'
     },
+    /** What can stand after `has:` and `is:` */
+    values: { people: 'people', text: 'text', caption: 'caption', date: 'date', camera: 'camera', tag: 'tag', album: 'album', place: 'place', favourite: 'favourite' },
     problems: {
       empty: (word: string) => `Write what you are looking for after “${word}:”.`,
       several: (name: string) => `Several things are called “${name}”. Choose one from the list.`,
@@ -1004,9 +1006,16 @@ export const en = {
         before: (time: string) => `“${time}” is no date. Write it as 2024, 2024-07 or 2024-07-19.`,
         date: (time: string) => `There are no photos from “${time}”. You can write 2024, 2024-07, 2024-07-19 or July 2024.`,
         format: (name: string) => `The gallery does not know the format “${name}”. It knows JPEG, HEIC, PNG, WebP, AVIF, JPEG XL, TIFF and RAW.`,
-        stars: (number: string) => `“${number}” is no number of stars. Write a number from 1 to 5.`
+        stars: (number: string) => `“${number}” is no number of stars. Write a number from 1 to 5.`,
+        has: (thing: string) => `The gallery cannot look for photos that have “${thing}”. Choose something from the list.`,
+        is: (thing: string) => `The gallery does not know “is:${thing}”. You can write “is:favourite”.`
       }
     },
+    /** What a photo has, whatever it is */
+    present: { people: 'A face found', text: 'Text read in it', caption: 'With a caption', date: 'With a date', camera: 'With a known camera', tag: 'With a tag', album: 'In an album' },
+    /** In which something is missing. Nobody may have looked yet, so these promise nothing. */
+    absent: { people: 'No face found', text: 'No text read in it', caption: 'Without a caption', date: 'Without a date', camera: 'Without a known camera', tag: 'Without a tag', album: 'In no album', favourite: 'Not a favourite' },
+    inFileName: (text: string) => `“${text}” in the file name`,
     addedBy: (person: string) => `Added by ${person}`,
     /** The kind is a name such as JPEG. */
     files: (kind: string) => `${kind} files`,
@@ -1045,6 +1054,7 @@ export const en = {
     noneHelp: 'Take one of the labels away to see more.',
     noneNamed: (text: string) => `The gallery has looked for “${text}” in names, descriptions and tags. It can also look at what the photos show.`,
     named: {
+      favourite: 'Favourites',
       raw: 'RAW files',
       'one-star': 'One star or more',
       'two-stars': 'Two stars or more',
@@ -1109,7 +1119,10 @@ export const en = {
       before: ['2023', 'Until the end of 2022'],
       date: ['July 2024', 'Or 2024-07-19'],
       format: ['HEIC', 'Or JPEG, PNG, RAW…'],
-      stars: ['4', 'Four stars or more']
+      stars: ['4', 'Four stars or more'],
+      has: ['caption', 'Or people, text…'],
+      file: ['Screenshot', 'In the name of the file'],
+      is: ['favourite', 'Your favourites']
     } satisfies Record<string, [value: string, finds: string]>,
     without: ['Meme', 'All but these'],
     together: 'NOT means the same as the minus. Two people, tags or albums mean both. Of two places, dates, cameras, folders or formats, one is enough. A name of several words belongs in quotation marks.',

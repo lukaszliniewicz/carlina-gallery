@@ -43,6 +43,7 @@ func (err InputError) Error() string { return string(err) }
 //	{"place": ID of a town or region}, {"place": {"west": …, "south": …, "east": …, "north": …}},
 //	or {"place": {"latitude": …, "longitude": …, "radius_km": …}}
 //	{"located": true}
+//	{"has": "people", "text", "caption", "place", "date", "camera", "tag" or "album"}, whatever they are
 //	{"camera": model, with or without the maker, or a maker for all its cameras}
 //	{"type": "raw", or the ending of a format such as "jpg"}
 //	{"uploader": ID of a person}
@@ -226,6 +227,8 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 		}, nil
 	case "located":
 		return yesOrNo(given, name, func(search *search) string { return search.located("TRUE") })
+	case "has":
+		return has(given)
 	case "camera":
 		return parser.withText(given, name, (*search).camera)
 	case "type":

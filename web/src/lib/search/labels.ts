@@ -13,6 +13,7 @@ export type Condition = [kind: Kind | `-${Kind}`, value: string];
 
 /** What nobody would find by typing what they look for. Their names are in the texts. */
 const named = {
+  favourite: { favourite: 'mine' },
   raw: { type: 'raw' },
   'one-star': { rating: { min: 1 } },
   'two-stars': { rating: { min: 2 } },
@@ -28,6 +29,10 @@ const named = {
 
 export type Named = keyof typeof named;
 export const names = Object.keys(named) as Named[];
+/** What a photo can have, whatever it is. A place has names for both sides above. */
+export const things = ['people', 'text', 'caption', 'date', 'camera', 'tag', 'album'] as const;
+export type Thing = (typeof things)[number];
+
 export const starred = ['one-star', 'two-stars', 'three-stars', 'four-stars', 'five-stars'] as const satisfies Named[];
 
 /** Kinds of file, by the ending that the server knows them by. */
@@ -60,6 +65,9 @@ const selections = {
   type: (value) => ({ type: value }),
   library: (value) => ({ library: value }),
   words: (value) => ({ words: value }),
+  /** A part of the name of the file */
+  name: (value) => ({ name: value }),
+  has: (value) => ({ has: value }),
   /** What a photo shows, in the words of a person */
   meaning: (value) => ({ meaning: value, best }),
   /** What looks like another photo */
@@ -93,7 +101,7 @@ export function turned(condition: Condition): Condition | undefined {
 export const iconOf = (condition: Condition) => icons[plain(condition)[0]];
 
 const icons: Record<Kind, IconName> = {
-  place: 'place', country: 'place', area: 'place', tag: 'tag', person: 'people', taken: 'date', added: 'date', camera: 'camera', uploader: 'person', folder: 'folder', 'in-album': 'album', type: 'file', library: 'photos', words: 'search', meaning: 'photos', like: 'photos', is: 'photos'
+  place: 'place', country: 'place', area: 'place', tag: 'tag', person: 'people', taken: 'date', added: 'date', camera: 'camera', uploader: 'person', folder: 'folder', 'in-album': 'album', type: 'file', library: 'photos', words: 'search', name: 'file', has: 'photos', meaning: 'photos', like: 'photos', is: 'photos'
 };
 
 /** A year, a month or a day that is in the calendar. The server knows what else can be a time. */
@@ -109,7 +117,7 @@ export function inCalendar(value: string): boolean {
 }
 
 const valid = (kind: Kind, value: string) =>
-  kind === 'taken' ? inCalendar(value) : kind === 'added' ? !value.includes('..') && inCalendar(value) : kind === 'type' ? Object.hasOwn(types, value) : kind === 'is' ? Object.hasOwn(named, value) : kind === 'area' ? !!boxOf(value) : kind === 'place' ? /^\d+$/.test(value) : kind === 'country' ? /^[A-Z]{2}$/.test(value) : true;
+  kind === 'taken' ? inCalendar(value) : kind === 'added' ? !value.includes('..') && inCalendar(value) : kind === 'type' ? Object.hasOwn(types, value) : kind === 'is' ? Object.hasOwn(named, value) : kind === 'has' ? things.includes(value as Thing) : kind === 'area' ? !!boxOf(value) : kind === 'place' ? /^\d+$/.test(value) : kind === 'country' ? /^[A-Z]{2}$/.test(value) : true;
 
 /** The conditions in an address, in its order, and each of them once. */
 export const conditionsIn = (search: string): Condition[] =>
@@ -214,11 +222,19 @@ export function nameOf(condition: Condition): string | undefined {
   const [kind, value] = plain(condition);
   if (!leavesOut(condition)) return nameOfPlain(kind, value);
   const name = nameOfPlain(kind, value);
-  return name && t.search.leftOut(name);
+  return absenceOf(condition) ?? (name && t.search.leftOut(name));
+}
+
+/** Some of what is left out has words of its own. “No face found” does not promise that there is none. */
+export function absenceOf(condition: Condition): string | undefined {
+  const [kind, value] = plain(condition);
+  return leavesOut(condition) && (kind === 'has' || kind === 'is') ? (t.search.absent as Partial<Record<string, string>>)[value] : undefined;
 }
 
 function nameOfPlain(kind: Kind, value: string): string | undefined {
   if (kind === 'is') return t.search.named[value as Named];
+  if (kind === 'has') return t.search.present[value as Thing];
+  if (kind === 'name') return t.search.inFileName(value);
   if (kind === 'area') return t.search.area;
   if (kind === 'like') return t.search.similar;
   if (kind === 'meaning') return t.search.showing(value);
@@ -270,14 +286,17 @@ function saying({ condition, label, missing }: NamedCondition): string | undefin
   if (missing) return t.search.gone;
   const fitting = namedLike(condition);
   if (condition.not) {
-    const without = fitting ? undefined : saying({ condition: condition.not as Selection, label });
-    return fitting ? t.search.named[fitting] : without && t.search.not(without);
+    if (fitting) return t.search.named[fitting];
+    const inside = condition.not as Selection;
+    const inner = namedLike(inside);
+    const known: Condition | undefined = inner ? ['is', inner] : conditionOf(inside);
+    const without = saying({ condition: inside, label });
+    return (known && absenceOf([`-${plain(known)[0]}`, known[1]])) ?? (without && t.search.not(without));
   }
   if (label) remember({ condition, label });
   const known = conditionOf(condition);
   const name = known ? nameOf(known) : undefined;
   if (name) return name;
-  if (condition.favourite === 'mine') return t.pages.favourites;
   if (condition.person === null) return t.search.nameless;
   const { place, added, taken } = condition as { place?: unknown; added?: Period; taken?: Period };
   if (place && typeof place === 'object') return t.search.area;

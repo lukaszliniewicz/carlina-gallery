@@ -44,6 +44,11 @@ describe('a typed line', () => {
     ['after:"Winter 2023/24"', 'taken=2023-12-01..'], ['date:2024', 'taken=2024'], ['date:zima 2023', 'taken=2023-winter'], ['after:2023 before:2020', 'taken=2023-01-01.. taken=..2019-12-31'],
     ['-after:2020', '-taken=2020-01-01..'], ['date:2024 date:2025', 'taken=2024 taken=2025'],
     ['format:JPG', 'type=jpg'], ['format:heif stars:4', 'type=heic is=four-stars'], ['format:jpeg xl', 'type=jxl'], ['-stars:5 stars:3', '-is=five-stars is=three-stars'],
+    // What a photo has, whatever it is
+    ['has:people', 'has=people'], ['-has:faces', '-has=people'], ['NOT has:text beach', '-has=text “beach”'], ['has:tags has:Album', 'has=tag has=album'], ['has:place', 'is=located'], ['-has:place', 'is=no-place'],
+    ['has:title', 'has=caption'], ['-has:date', '-has=date'], ['has:camera', 'has=camera'],
+    ['file:Screenshot', 'name=Screenshot'], ['-file:Screenshot beach', '-name=Screenshot “beach”'], ['file:"my trip" beach', 'name=my trip “beach”'], ['file:IMG_2024 tag:Sea', 'name=IMG_2024 tag=sea'],
+    ['is:favourite', 'is=favourite'], ['-is:favorite stars:3', '-is=favourite is=three-stars'],
     ['tag:Sea tag:Sea', 'tag=sea'], ['', '']
   ])('means: %s', async (line, address) => {
     expect(await of(line)).toBe(address);
@@ -56,7 +61,8 @@ describe('a typed line', () => {
     ['person:Joh', 'Nothing is called just “Joh”. Choose something from the list, or write the whole name in quotation marks.'],
     ['person:', 'Write what you are looking for after “person:”.'], ['tag: person:John', 'Write what you are looking for after “tag:”.'],
     ['after:2024-13', '“2024-13” is no date. Write it as 2024, 2024-07 or 2024-07-19.'], ['stars:6', '“6” is no number of stars. Write a number from 1 to 5.'], ['format:doc', /^The gallery does not know the format “doc”/],
-    ['tag:Sea OR tag:Meme', /^OR only works between/], ['person:John OR place:Danzig', /^OR only works between/], ['beach OR format:jpeg', /^OR only works between/], ['-camera:Xiaomi OR camera:can', /^OR only works between/]
+    ['has:dog', 'The gallery cannot look for photos that have “dog”. Choose something from the list.'], ['is:raw', 'The gallery does not know “is:raw”. You can write “is:favourite”.'], ['has:', 'Write what you are looking for after “has:”.'],
+    ['has:text OR has:people', /^OR only works between/], ['tag:Sea OR tag:Meme', /^OR only works between/], ['person:John OR place:Danzig', /^OR only works between/], ['beach OR format:jpeg', /^OR only works between/], ['-camera:Xiaomi OR camera:can', /^OR only works between/]
   ])('says what is not clear: %s', async (line, says) => {
     expect(await of(line)).toMatch(typeof says === 'string' ? `! ${says}` : new RegExp(says.source.replace('^', '^! ')));
   });

@@ -101,7 +101,7 @@
 
   const forPiece = $derived<Choice[]>(!active ? [] : [
     ...(active.word ? choicesFor(active.word, active.value) : []).map(({ name, condition }): Choice =>
-      ({ key: String(condition), icon: iconOf(condition), label: nameOf(condition) ?? name, act: () => void write(active, active.word!, name) })),
+      ({ key: String(condition), icon: iconOf(condition), label: nameOf((active.not && turned(condition)) || condition) ?? name, act: () => void write(active, active.word!, name) })),
     ...fitting.flatMap((one): Choice[] => {
       const word = active.word ?? wordOf(one);
       const found = filterOf(one.condition);
