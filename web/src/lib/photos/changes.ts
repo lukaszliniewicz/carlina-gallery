@@ -89,6 +89,8 @@ export type Suggestion = {
   label: string;
   condition: Selection;
   photos?: number;
+  /** One of its names is just the text that was asked for. */
+  exact?: boolean;
 };
 
 /** `any-tag` finds tags also before their first photo, for somebody who wants to give one. */

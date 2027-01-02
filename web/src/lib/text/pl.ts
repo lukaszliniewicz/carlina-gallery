@@ -948,6 +948,33 @@ export const pl: Text = {
     found: 'Propozycje',
     words: (text) => `Wszystko, co zawiera „${text}”`,
     showing: (text) => `Zdjęcia, które przedstawiają „${text}”`,
+    finds: (conditions) => `Zdjęcia: ${conditions}`,
+    clear: 'Wyczyść pole',
+    suggested: (number) => `Podpowiedzi: ${number}`,
+    typed: {
+      person: 'osoba', tag: 'tag', place: 'miejsce', album: 'album', folder: 'folder', camera: 'aparat',
+      after: 'od', before: 'przed', date: 'data', format: 'format', stars: 'gwiazdki'
+    },
+    problems: {
+      empty: (word) => `Po „${word}:” napisz, czego szukasz.`,
+      several: (name) => `Kilka rzeczy nazywa się „${name}”. Wybierz jedną z listy.`,
+      unclear: (name) => `Nic nie nazywa się po prostu „${name}”. Wybierz coś z listy albo wpisz całą nazwę w cudzysłowie.`,
+      or: 'OR działa tylko między dwoma miejscami, datami, aparatami, folderami lub formatami. Bez niego zdjęcie musi spełniać oba warunki.',
+      failed: 'Galeria nie mogła sprawdzić tych nazw. Spróbuj ponownie.',
+      none: {
+        person: (name) => `Nie ma osoby o imieniu „${name}”.`,
+        tag: (name) => `Nie ma tagu o nazwie „${name}”.`,
+        place: (name) => `Nie ma zdjęć z miejsca o nazwie „${name}”.`,
+        album: (name) => `Nie ma albumu o nazwie „${name}”.`,
+        folder: (name) => `Nie ma folderu o nazwie „${name}”.`,
+        camera: (name) => `Nie ma zdjęć z aparatu o nazwie „${name}”.`,
+        after: (time) => `„${time}” to nie jest data. Wpisz ją jako 2024, 2024-07 albo 2024-07-19.`,
+        before: (time) => `„${time}” to nie jest data. Wpisz ją jako 2024, 2024-07 albo 2024-07-19.`,
+        date: (time) => `Nie ma zdjęć z czasu „${time}”. Możesz wpisać 2024, 2024-07, 2024-07-19 albo lipiec 2024.`,
+        format: (name) => `Galeria nie zna formatu „${name}”. Zna JPEG, HEIC, PNG, WebP, AVIF, JPEG XL, TIFF i RAW.`,
+        stars: (number) => `„${number}” to nie jest liczba gwiazdek. Wpisz liczbę od 1 do 5.`
+      }
+    },
     allIn: (library) => `Wszystko z biblioteki ${library}`,
     addedBy: (person) => `Od: ${person}`,
     files: (kind) => `Pliki ${kind}`,
@@ -964,6 +991,7 @@ export const pl: Text = {
     remove: (label) => `Usuń: ${label}`,
     area: 'Fragment mapy',
     or: 'lub',
+    without: 'nie',
     not: (label) => `oprócz: ${label}`,
     leftOut: (label) => `Oprócz: ${label}`,
     leaveOut: 'Pomiń te zdjęcia',

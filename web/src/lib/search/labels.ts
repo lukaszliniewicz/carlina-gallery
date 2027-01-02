@@ -96,7 +96,7 @@ const icons: Record<Kind, IconName> = {
 };
 
 /** A year, a month or a day that is in the calendar. The server knows what else can be a time. */
-function inCalendar(value: string): boolean {
+export function inCalendar(value: string): boolean {
   if (value.includes('..')) {
     const days = value.split('..');
     return days.length === 2 && days.some(Boolean) && days.every((day) => !day || (day.length === 10 && inCalendar(day))) && (!days[0] || !days[1] || days[0] <= days[1]);
@@ -132,6 +132,9 @@ function choiceOf([kind, value]: Condition): string | undefined {
   if (kind === 'is') return value === 'raw' ? single.type : undefined;
   return kind === 'taken' && value.includes('..') ? undefined : (single as Partial<Record<string, string>>)[kind];
 }
+
+/** Whether two labels beside each other mean one or the other */
+export const alternatives = (one: Condition, other: Condition) => !!choiceOf(one) && choiceOf(one) === choiceOf(other);
 
 /** Within a group, one of the conditions is enough. */
 export const groupsOf = (conditions: Condition[]): Condition[][] =>
