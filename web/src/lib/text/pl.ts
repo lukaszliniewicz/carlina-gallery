@@ -953,13 +953,15 @@ export const pl: Text = {
     suggested: (number) => `Podpowiedzi: ${number}`,
     typed: {
       person: 'osoba', tag: 'tag', place: 'miejsce', album: 'album', folder: 'folder', camera: 'aparat',
-      after: 'od', before: 'przed', date: 'data', format: 'format', stars: 'gwiazdki'
+      after: 'od', before: 'przed', date: 'data', format: 'format', stars: 'gwiazdki', has: 'ma', file: 'plik', is: 'jest'
     },
+    values: { people: 'osoby', text: 'tekst', caption: 'podpis', date: 'data', camera: 'aparat', tag: 'tag', album: 'album', place: 'miejsce', favourite: 'ulubione' },
     problems: {
       empty: (word) => `Po „${word}:” napisz, czego szukasz.`,
       several: (name) => `Kilka rzeczy nazywa się „${name}”. Wybierz jedną z listy.`,
       unclear: (name) => `Nic nie nazywa się po prostu „${name}”. Wybierz coś z listy albo wpisz całą nazwę w cudzysłowie.`,
-      or: 'OR działa tylko między dwoma miejscami, datami, aparatami, folderami lub formatami. Bez niego zdjęcie musi spełniać oba warunki.',
+      mixed: 'Gdy AND i OR stoją obok siebie, nie wiadomo, co należy do czego. Pomiń AND, a OR połączy dwie nazwy, między którymi stoi.',
+      or: 'OR działa tylko bezpośrednio między dwoma tagami, osobami, miejscami, albumami, datami, aparatami, folderami lub formatami i nie po minusie. Bez niego zdjęcie musi spełniać oba warunki.',
       failed: 'Galeria nie mogła sprawdzić tych nazw. Spróbuj ponownie.',
       none: {
         person: (name) => `Nie ma osoby o imieniu „${name}”.`,
@@ -972,10 +974,15 @@ export const pl: Text = {
         before: (time) => `„${time}” to nie jest data. Wpisz ją jako 2024, 2024-07 albo 2024-07-19.`,
         date: (time) => `Nie ma zdjęć z czasu „${time}”. Możesz wpisać 2024, 2024-07, 2024-07-19 albo lipiec 2024.`,
         format: (name) => `Galeria nie zna formatu „${name}”. Zna JPEG, HEIC, PNG, WebP, AVIF, JPEG XL, TIFF i RAW.`,
-        stars: (number) => `„${number}” to nie jest liczba gwiazdek. Wpisz liczbę od 1 do 5.`
+        stars: (number) => `„${number}” to nie jest liczba gwiazdek. Wpisz liczbę od 1 do 5.`,
+        has: (thing) => `Galeria nie umie szukać zdjęć, które mają „${thing}”. Wybierz coś z listy.`,
+        is: (thing) => `Galeria nie zna „jest:${thing}”. Możesz wpisać „jest:ulubione”.`
       }
     },
     allIn: (library) => `Wszystko z biblioteki ${library}`,
+    present: { people: 'Znaleziono twarz', text: 'Odczytano tekst', caption: 'Z podpisem', date: 'Z datą', camera: 'Ze znanym aparatem', tag: 'Z tagiem', album: 'W albumie' },
+    absent: { people: 'Nie znaleziono twarzy', text: 'Nie odczytano tekstu', caption: 'Bez podpisu', date: 'Bez daty', camera: 'Bez znanego aparatu', tag: 'Bez tagów', album: 'W żadnym albumie', favourite: 'Poza ulubionymi' },
+    inFileName: (text) => `„${text}” w nazwie pliku`,
     addedBy: (person) => `Od: ${person}`,
     files: (kind) => `Pliki ${kind}`,
     takenSince: (day) => `Zrobione od ${day}`,
@@ -991,6 +998,7 @@ export const pl: Text = {
     remove: (label) => `Usuń: ${label}`,
     area: 'Fragment mapy',
     or: 'lub',
+    and: 'i',
     without: 'nie',
     not: (label) => `oprócz: ${label}`,
     leftOut: (label) => `Oprócz: ${label}`,
@@ -1008,6 +1016,7 @@ export const pl: Text = {
     noneHelp: 'Usuń jedną z etykiet, aby zobaczyć więcej.',
     noneNamed: (text) => `Galeria szukała „${text}” w nazwach, opisach i tagach. Może też sprawdzić, co jest na zdjęciach.`,
     named: {
+      favourite: 'Ulubione',
       raw: 'Pliki RAW',
       'one-star': 'Co najmniej jedna gwiazdka',
       'two-stars': 'Co najmniej dwie gwiazdki',
@@ -1068,10 +1077,13 @@ export const pl: Text = {
       before: ['2023', 'Do końca 2022'],
       date: ['lipiec 2024', 'Albo 2024-07-19'],
       format: ['HEIC', 'Albo JPEG, PNG, RAW…'],
-      stars: ['4', 'Cztery lub więcej']
+      stars: ['4', 'Cztery lub więcej'],
+      has: ['podpis', 'Albo osoby, tekst…'],
+      file: ['Screenshot', 'W nazwie pliku'],
+      is: ['ulubione', 'Twoje ulubione']
     },
     without: ['Mem', 'Wszystkie oprócz nich'],
-    together: 'NOT znaczy to samo co minus. Dwie osoby, dwa tagi albo dwa albumy oznaczają jedno i drugie. Z dwóch miejsc, dat, aparatów, folderów lub formatów wystarczy jedno. Nazwę z kilku słów wpisz w cudzysłowie.',
+    together: 'NOT znaczy to samo co minus. Dwie osoby, dwa tagi albo dwa albumy oznaczają jedno i drugie, a z OR między nimi wystarczy jedno. Z dwóch miejsc, dat, aparatów, folderów lub formatów zawsze wystarczy jedno. Nazwę z kilku słów wpisz w cudzysłowie.',
     missing: 'Gdy brakuje zdjęcia',
     unseen: [
       'Model jeszcze go nie obejrzał albo nie może oglądać zdjęć tej biblioteki.',

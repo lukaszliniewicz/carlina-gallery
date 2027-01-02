@@ -61,6 +61,18 @@ describe('a line with conditions', () => {
     expect(field.value).toBe('');
   });
 
+  it('makes one label of two people with OR between them, who do not have to be in the same photo', async () => {
+    const server = serve();
+    const { user, field, options } = open();
+    await user.type(field, 'format:jpeg person:"John Smith" OR person:john');
+    await user.click(await screen.findByRole('option', { name: /^John\s*7/ }));
+    await waitFor(() => expect(options()).toEqual(['Photos: JPEG files, (John Smith or John)']));
+    const within = server.requests.filter(({ query }) => query.get('kind') === 'person' && query.has('selection')).map(({ query }) => query.get('selection'));
+    expect([...new Set(within)]).toEqual(['{"type":"jpg"}']);
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(goto.mock.calls).toEqual([['/?type=jpg&person=smith.or.one']]));
+  });
+
   it('waits for the names when somebody is quick', async () => {
     serve();
     const { user, field } = open();
@@ -108,6 +120,18 @@ describe('a line with conditions', () => {
     await user.type(field, 'sop');
     await user.click(await screen.findByRole('option', { name: /^Sopot/ }));
     expect(field.value).toBe('stars:"3" place:"Sopot" ');
+  });
+
+  it('offers what a photo can have, and says what is missing behind a minus', async () => {
+    serve();
+    const { user, field, options } = open();
+    await user.type(field, 'has:');
+    expect(options()).toEqual(['A face found', 'Text read in it', 'With a caption', 'With a date', 'With a known camera', 'With a tag', 'In an album', 'With a place']);
+    await user.clear(field);
+    await user.type(field, '-has:');
+    expect(options()).toEqual(['No face found', 'No text read in it', 'Without a caption', 'Without a date', 'Without a known camera', 'Without a tag', 'In no album', 'Without a place']);
+    await user.keyboard('{ArrowDown}{Enter}');
+    expect(field.value).toBe('-has:"people" ');
   });
 
   it('is emptied only by the second Escape, or by its button', async () => {

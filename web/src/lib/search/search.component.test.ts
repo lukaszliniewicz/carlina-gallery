@@ -32,6 +32,25 @@ describe('conditions in an address', () => {
     expect(nameOf(['country', 'PL'])).toBe('Poland');
   });
 
+  it('keep the words of a file name together', () => {
+    expect(questionIn('?name=my+trip&-name=IMG').selection).toEqual({ all: [{ name: '"my trip"' }, { not: { name: 'IMG' } }] });
+    expect([nameOf(['name', 'my trip']), sentence([{ condition: { name: '"my trip"' } }])]).toEqual(['“my trip” in the file name', '“my trip” in the file name']);
+  });
+
+  it('can name several things of which one is enough, or which are all left out', () => {
+    const search = '?tag=a.or.b&-person=c.or.d&in-album=e.or.e';
+    expect(questionIn(search).selection).toEqual({ all: [
+      { any: [{ tag: 'a', below: true }, { tag: 'b', below: true }] }, { not: { person: 'c' } }, { not: { person: 'd' } }, { album: 'e' }
+    ] });
+    expect(pageOf(search)).toBe(`/${search}`);
+    remember({ condition: { tag: 'a', below: true }, label: 'Sea' });
+    expect([nameOf(['tag', 'a.or.b']), nameOf(['tag', 'a.or.b'], 'gone')]).toEqual([undefined, 'Sea or gone']);
+    remember({ condition: { tag: 'b', below: true }, label: 'Beach' });
+    expect([nameOf(['tag', 'a.or.b']), nameOf(['-tag', 'a.or.b'])]).toEqual(['Sea or Beach', 'Not Sea or Beach']);
+    // What a photo has only one of already has an “or” between its labels.
+    expect(questionIn('?camera=A.or.B').selection).toEqual({ camera: 'A.or.B' });
+  });
+
   it('can have another order if there is one thing that the photos show', () => {
     expect(questionIn('?meaning=boats&order=newest')).toEqual({ selection: { meaning: 'boats', best: 500 }, sort: 'meaning', byDate: true });
     expect(questionIn('?order=oldest&meaning=boats&tag=t')).toMatchObject({ sort: 'meaning', byDate: true, oldestFirst: true });
@@ -80,7 +99,7 @@ describe('conditions in an address', () => {
     expect(questionIn('?taken=2024-07-01..').selection).toEqual({ taken: { from: '2024-07-01' } });
     expect(conditionsIn('?type=exe&taken=..&taken=2024-07-14..2024-07-01&taken=2024..2025&taken=2024-07-01..2024-02-30&added=2024-07-01..')).toEqual([]);
     remember({ label: 'Summer', condition: { album: 'a' } });
-    expect(conditionsIn('?in-album=a&type=jpg').map(nameOf)).toEqual(['Summer', 'JPEG files']);
+    expect(conditionsIn('?in-album=a&type=jpg').map((one) => nameOf(one))).toEqual(['Summer', 'JPEG files']);
   });
 
   it('can leave something out, which is never an alternative', () => {

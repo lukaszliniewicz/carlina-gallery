@@ -28,6 +28,7 @@ func TestLoadMigrations(t *testing.T) {
 		{Version: 3, Name: "own_quality", Checksum: "1ae2141701ef0b555d9f64aba0694502d7e1094546250719cec063a3ff86710d"},
 		{Version: 4, Name: "full_size_previews", Checksum: "ba21f100bfc99a8c95c7cb92423ab94a405d7e324d2bfc3235b51eea32ef1daa"},
 		{Version: 5, Name: "second_look", Checksum: "5e832a1c94ea5b0af65f44351538b0a7e4da1a29352adfc086f98e1d2a02098f"},
+		{Version: 6, Name: "captions_from_files", Checksum: "1b7e3f027074b0827fbaff7121510040e0f37e942033986b3fff32d2396c964f"},
 	}
 	if len(migrations) != len(released) {
 		t.Fatalf("there are %d steps, and this test knows %d", len(migrations), len(released))

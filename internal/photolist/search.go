@@ -414,7 +414,7 @@ func (search *search) at(ctx context.Context, condition string, values ...any) (
 		search.argument(libraries), search.argument(places))), nil
 }
 
-// words looks into the name of the file, into descriptions, and into the names of
+// words looks into the name of the file, into captions and descriptions, and into the names of
 // tags, places, countries, folders, albums and cameras. Months, seasons and years
 // have to be written out. The names of people are left out, because somebody may
 // have added all photos.
@@ -467,6 +467,8 @@ func (search *search) words(ctx context.Context, text string) (string, error) {
 				" AND carlina.searchable(seen.text) LIKE "+pattern+
 				" AND (seen.asset_id, seen.detail) NOT IN (SELECT asset_id, detail FROM carlina.corrected_details)"),
 			exists("photo_corrections AS said", "said.asset_id = photo.asset_id AND said.words LIKE "+pattern),
+			exists("photo_details AS details", "details.revision_id = photo.revision_id AND COALESCE(details.description, details.title) IS NOT NULL"+
+				" AND carlina.searchable(COALESCE(details.description, details.title)) LIKE "+pattern) + withoutCorrectionSQL("caption"),
 			search.tagged(tags, ""), at, search.takenWith(models, makers),
 			search.inFolders(keys["folder"]),
 			exists("album_photos AS member", "member.asset_id = photo.asset_id AND member.album_id = ANY("+search.argument(keys["album"])+"::uuid[])"),

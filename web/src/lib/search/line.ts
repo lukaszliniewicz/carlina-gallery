@@ -1,10 +1,10 @@
 import { moved } from '../photos/dates';
 import type { Suggestion } from '../photos/changes';
 import { t } from '../text';
-import { alternatives, filterOf, groupsOf, inCalendar, leavesOut, nameOf, starred, turned, types, type Condition } from './labels';
+import { absenceOf, alternatives, eitherOf, filterOf, groupsOf, inCalendar, isEither, leavesOut, nameOf, starred, things, turned, types, type Condition } from './labels';
 
 /** What can stand before a colon. People can also write these words in the language of the page. */
-export const words = ['person', 'tag', 'place', 'album', 'folder', 'camera', 'after', 'before', 'date', 'format', 'stars'] as const;
+export const words = ['person', 'tag', 'place', 'album', 'folder', 'camera', 'after', 'before', 'date', 'format', 'stars', 'has', 'file', 'is'] as const;
 export type Word = (typeof words)[number];
 
 /** A condition or a piece of text, where it stands in the line. */
@@ -22,13 +22,22 @@ export type Piece = {
   /** Nothing more belongs to it, because its second quotation mark is there. */
   closed?: boolean;
   not?: boolean;
+  /** What stands before it */
   or?: boolean;
+  and?: boolean;
 };
 
 /** As the server compares names */
 export const folded = (text: string) => text.normalize('NFD').replace(/\p{Mn}/gu, '').toLowerCase().replaceAll('ł', 'l');
 
 const not = () => folded(t.search.without);
+
+/** “or” and “and”, also in the language of the page */
+const isOr = (written = '') => ['or', t.search.or].includes(written.toLowerCase());
+const isAnd = (written = '') => ['and', t.search.and].includes(written.toLowerCase());
+
+/** In capitals, this is no ordinary word of a text that somebody looks for. */
+const beginsWithOr = (text: string) => ['OR', t.search.or.toUpperCase()].some((or) => text === or || text.startsWith(`${or} `));
 
 const wordFor = (typed: string) => words.find((word) => [word, folded(t.search.typed[word])].includes(folded(typed)));
 
@@ -40,13 +49,13 @@ export function piecesIn(line: string): Piece[] {
   const letters = plainly(line);
   const pieces: Piece[] = [];
   // Right before a condition, these words mean what they say, also in small letters: nobody who writes “not tag:Meme” wants to see memes.
-  const beginning = new RegExp(`(^|\\s)(?:(and|or)\\s+)?(?:(not|${not()})\\s+|(-)\\s*)?(\\p{L}+):\\s*`, 'giu');
+  const beginning = new RegExp(`(^|\\s)(?:(and|or|${t.search.and}|${t.search.or})\\s+)?(?:(not|${not()})\\s+|(-)\\s*)?(\\p{L}+):\\s*`, 'giu');
   /** The next condition, which has the beginning of the line or a space before it */
   const next = (from: number) => {
     beginning.lastIndex = Math.max(0, from - 1);
     for (let found = beginning.exec(letters); found; found = beginning.exec(letters)) {
       const word = wordFor(found[5]);
-      if (word) return { word, from: found.index + found[1].length, at: beginning.lastIndex, or: found[2]?.toLowerCase() === 'or', not: !!(found[3] || found[4]) };
+      if (word) return { word, from: found.index + found[1].length, at: beginning.lastIndex, or: isOr(found[2]), and: isAnd(found[2]), not: !!(found[3] || found[4]) };
       beginning.lastIndex = found.index + 1;
     }
     return undefined;
@@ -69,6 +78,16 @@ export function piecesIn(line: string): Piece[] {
   }
   addText(end, line.length);
   return pieces;
+}
+
+/** The pieces that stand in one row of ORs with this one. One of them is enough, so they do not limit each other. */
+export function besideOr(pieces: Piece[], piece: Piece | undefined): Piece[] {
+  const index = pieces.indexOf(piece!);
+  if (index < 0) return [];
+  let [first, last] = [index, index];
+  while (pieces[first].or && first > 0) first--;
+  while (pieces[last + 1]?.or) last++;
+  return pieces.slice(first, last + 1);
 }
 
 /** How a name stands in the line, so that it ends where it should. */
@@ -97,29 +116,36 @@ function timeOf(word: Word, time: string): string {
   return word === 'after' ? `${first}..` : `..${moved(first, -24 * 60).slice(0, 10)}`;
 }
 
-const formats: [value: Condition, names: string[]][] = [
-  ...Object.entries(types).map(([ending, name]): [Condition, string[]] => [['type', ending], [ending, folded(name)]]),
-  [['is', 'raw'], ['raw']]
-];
-const otherNames: Record<string, string> = { heif: 'heic' };
+/** What can stand after a word of which the page has the list itself. Other names count as well, and are not shown. */
+type Choice = { name: string; condition: Condition; others?: string[] };
+
+const synonyms: Record<string, string[]> = { heic: ['heif'], people: ['person', 'face', 'faces'], caption: ['title'], tag: ['tags'], album: ['albums'], favourite: ['favorite', 'favourites'] };
+
+function listFor(word: Word): Choice[] {
+  if (word === 'format') return [...Object.entries(types).map(([ending, name]): Choice => ({ name, condition: ['type', ending], others: [ending, ...(synonyms[ending] ?? [])] })), { name: 'RAW', condition: ['is', 'raw'] }];
+  if (word === 'stars') return starred.map((name, index) => ({ name: String(index + 1), condition: ['is', name] }));
+  if (word === 'is') return [{ name: t.search.values.favourite, condition: ['is', 'favourite'], others: ['favourite', ...synonyms.favourite] }];
+  if (word !== 'has') return [];
+  return [...things.map((thing): Choice => ({ name: t.search.values[thing], condition: ['has', thing], others: [thing, ...(synonyms[thing] ?? [])] })), { name: t.search.values.place, condition: ['is', 'located'], others: ['place'] }];
+}
+
+const namesOf = ({ name, others = [] }: Choice) => [name, ...others].map(folded);
 
 /** What can be told without asking */
 function told(word: Word, value: string): Condition | undefined {
-  if (word === 'format') return formats.find(([, names]) => names.includes(otherNames[folded(value)] ?? folded(value)))?.[0];
-  if (word === 'stars') return /^[1-5]$/.test(value) ? ['is', starred[Number(value) - 1]] : undefined;
+  if (word === 'file') return ['name', value];
+  const one = listFor(word).find((choice) => namesOf(choice).includes(folded(value)));
+  if (one) return one.condition;
   const time = word === 'after' || word === 'before' || word === 'date' ? timeIn(value) : undefined;
   return time ? ['taken', timeOf(word, time)] : undefined;
 }
 
 /** The choices for a word of which the page has the list itself */
-export const choicesFor = (word: Word, value: string): { name: string; condition: Condition }[] =>
-  word === 'format' ? formats.filter(([, names]) => names.some((name) => name.startsWith(folded(value)))).map(([condition, names]) => ({ name: names.at(-1)!.toUpperCase(), condition }))
-  : word === 'stars' ? starred.map((name, index) => ({ name: String(index + 1), condition: ['is', name] satisfies Condition })).filter(({ name }) => name.startsWith(value))
-  : [];
+export const choicesFor = (word: Word, value: string) => listFor(word).filter((choice) => namesOf(choice).some((name) => name.startsWith(folded(value))));
 
 /** The kind of suggestion that has the names for a word */
 export const kindFor = (word: Word): Suggestion['kind'] | undefined =>
-  word === 'format' || word === 'stars' ? undefined : word === 'after' || word === 'before' ? 'date' : word;
+  word === 'after' || word === 'before' ? 'date' : word === 'format' || word === 'stars' || word === 'has' || word === 'file' || word === 'is' ? undefined : word;
 
 /** A condition of the kind that a word makes, where several of a kind mean one or the other */
 const examples: Partial<Record<Word, Condition>> = { place: ['place', '1'], camera: ['camera', 'X'], folder: ['folder', 'f'], date: ['taken', '2024'], after: ['taken', '2024'], before: ['taken', '2024'] };
@@ -210,7 +236,8 @@ export async function read(line: string, names: Names): Promise<Reading> {
     const { word, value, quoted } = piece;
     if (!word) return { text: value };
     if (!value) return { says: t.search.problems.empty(t.search.typed[word]) };
-    const parts = quoted ? [value] : value.split(/\s+/).slice(0, longest);
+    // A part of a name of a file is one word, or stands in quotation marks.
+    const parts = quoted ? [value] : value.split(/\s+/).slice(0, word === 'file' ? 1 : longest);
     const whole = await names.find(word, quoted ? value : parts.join(' '));
     const rest = (length: number) => (quoted ? '' : value.split(/\s+/).slice(length).join(' '));
     if (whole.exact) return whole.condition ? { condition: whole.condition, text: rest(parts.length) } : { says: t.search.problems.several(value) };
@@ -223,20 +250,29 @@ export async function read(line: string, names: Names): Promise<Reading> {
       return answer.condition ? { condition: answer.condition, text: rest(length) } : { says: t.search.problems.several(name) };
     }
     if (whole.condition) return { condition: whole.condition, text: rest(parts.length) };
-    return { says: whole.fitting ? t.search.problems.unclear(value) : t.search.problems.none[word](value) };
+    return { says: whole.fitting ? t.search.problems.unclear(value) : t.search.problems.none[word as Exclude<Word, 'file'>](value) };
   }));
 
   const reading: Reading = { conditions: [], text: found.map(({ text }) => text).filter(Boolean).join(' ') };
+  const conditions: Condition[] = [];
+  /** What stands right before an OR, without a text between them */
   let before: Condition | undefined;
-  for (const [index, { condition, says }] of found.entries()) {
+  for (const [index, { condition, text, says }] of found.entries()) {
     const piece = pieces[index];
-    const wanted = condition && (piece.not ? turned(condition) : condition);
-    const apart = piece.or && !(before && wanted && alternatives(before, wanted)) ? t.search.problems.or : undefined;
+    let wanted = condition && (piece.not ? turned(condition) : condition);
+    const either = piece.or && before && wanted ? eitherOf(before, wanted) : undefined;
+    // With an OR beside it, nobody can say what an AND belongs to.
+    const mixed = piece.and && (pieces[index - 1]?.or || pieces[index + 1]?.or) ? t.search.problems.mixed : undefined;
+    const apart = mixed ?? ((piece.or && !either && !(before && wanted && alternatives(before, wanted))) || ((condition || index) && beginsWithOr(text ?? '')) ? t.search.problems.or : undefined);
     if (says ?? apart) reading.problem ??= { says: (says ?? apart)!, piece, name: !!says };
-    if (wanted && !reading.conditions.some((other) => String(other) === String(wanted))) reading.conditions.push(wanted);
-    before = wanted;
+    if (either) {
+      conditions.pop();
+      wanted = either;
+    }
+    if (wanted) conditions.push(wanted);
+    before = text ? undefined : wanted;
   }
-  reading.conditions = asOnePeriod(reading.conditions);
+  reading.conditions = asOnePeriod(conditions.filter((one, index) => index === conditions.findIndex((other) => String(other) === String(one))));
   return reading;
 }
 
@@ -249,8 +285,11 @@ function asOnePeriod(conditions: Condition[]): Condition[] {
   return conditions.flatMap((one) => (one === from[0] ? [both] : one === until[0] ? [] : [one]));
 }
 
-/** The conditions in words: “John Smith, Sopot or Hel, not Xiaomi”. */
-export const inWords = (conditions: Condition[]) => groupsOf(conditions).map((group) => group.map((one) => {
-  const other = leavesOut(one) ? turned(one) : undefined;
-  return other ? t.search.not(nameOf(other) ?? other[1]) : (nameOf(one) ?? one[1]);
-}).join(` ${t.search.or} `)).join(', ');
+/** The conditions in words: “John Smith, (Sopot or Hel), not Xiaomi”. Without the brackets, this could mean any of the three. */
+export const inWords = (conditions: Condition[]) => groupsOf(conditions).map((group, _, all) => {
+  const said = group.map((one) => {
+    const other = leavesOut(one) && !absenceOf(one) ? turned(one) : undefined;
+    return other ? t.search.not(nameOf(other) ?? other[1]) : (nameOf(one) ?? one[1]);
+  }).join(` ${t.search.or} `);
+  return all.length > 1 && (group.length > 1 || isEither(group[0])) ? `(${said})` : said;
+}).join(', ');
