@@ -41,6 +41,10 @@
   let at = $state(0);
   let step = $state(0);
   let bar = 0;
+  /** Where this page has scrolled to by itself. */
+  let put = 0;
+  /** Where the wall begins on the page. */
+  let begins: number | undefined;
 
   // An order by hand has no days, so it needs no room for them.
   const withDays = $derived(!withoutMonths(list.question));
@@ -54,7 +58,16 @@
   function look() {
     if (!wall) return;
     screen = window.innerHeight - bar;
-    at = bar - wall.getBoundingClientRect().top;
+    const { top } = wall.getBoundingClientRect();
+    const now = Math.round(top + window.scrollY);
+    const moved = now - (begins ?? now);
+    begins = now;
+    at = bar - top;
+    // Something above the photos has appeared or gone. They stay where they are, unless somebody is at the very top.
+    if (moved && at + moved > 0) {
+      window.scrollBy({ top: moved, behavior: 'instant' });
+      at += moved;
+    } else put -= moved;
     if (Math.abs(at - step) > screen / 4) step = at;
   }
 
@@ -74,11 +87,17 @@
     look();
   });
 
+  $effect(() => {
+    const page = wall?.closest('main');
+    if (!page) return;
+    const watching = new ResizeObserver(look);
+    watching.observe(page);
+    return () => watching.disconnect();
+  });
+
   // The places before the last change, to find what was on the screen then.
   let before: Place[] = [];
   let wished: Anchor | undefined = page.state.at;
-  /** Where this page has scrolled to by itself. */
-  let put = 0;
   /** A photo that gets the keyboard as soon as it is laid out. */
   let awaited: string | undefined;
 
