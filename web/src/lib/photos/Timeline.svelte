@@ -41,6 +41,10 @@
   let at = $state(0);
   let step = $state(0);
   let bar = 0;
+  /** Where this page has scrolled to by itself. */
+  let put = 0;
+  /** Where the wall begins on the page. */
+  let begins: number | undefined;
 
   // An order by hand has no days, so it needs no room for them.
   const withDays = $derived(!withoutMonths(list.question));
@@ -54,13 +58,22 @@
   function look() {
     if (!wall) return;
     screen = window.innerHeight - bar;
-    at = bar - wall.getBoundingClientRect().top;
+    const { top } = wall.getBoundingClientRect();
+    const now = Math.round(top + window.scrollY);
+    const moved = now - (begins ?? now);
+    begins = now;
+    at = bar - top;
+    // Something above the photos has appeared or gone. They stay where they are, unless somebody is at the very top.
+    if (moved && at + moved > 0) {
+      window.scrollBy({ top: moved, behavior: 'instant' });
+      at += moved;
+    } else put -= moved;
     if (Math.abs(at - step) > screen / 4) step = at;
   }
 
   function scrolled() {
     look();
-    if (Math.abs(at - put) > 40) wished = awaited = undefined;
+    if (Math.abs(at - put) > 40) wished = awaited = sought = undefined;
   }
 
   function goTo(place: number) {
@@ -74,13 +87,21 @@
     look();
   });
 
+  $effect(() => {
+    const page = wall?.closest('main');
+    if (!page) return;
+    const watching = new ResizeObserver(look);
+    watching.observe(page);
+    return () => watching.disconnect();
+  });
+
   // The places before the last change, to find what was on the screen then.
   let before: Place[] = [];
   let wished: Anchor | undefined = page.state.at;
-  /** Where this page has scrolled to by itself. */
-  let put = 0;
   /** A photo that gets the keyboard as soon as it is laid out. */
-  let awaited: string | undefined;
+  let awaited = page.state.at?.photo;
+  /** The photo for which somebody came here. It stands out for a moment. */
+  let sought = $state(page.state.at?.photo);
 
   $effect(() => {
     const now = places;
@@ -118,7 +139,9 @@
     id: 'timeline',
     capture: () => (at > 0 ? anchorAt(places, at) : undefined),
     restore: (anchor) => {
-      if (!before.length) wished = anchor;
+      if (before.length) return;
+      wished = anchor;
+      awaited = sought = undefined;
     }
   });
 
@@ -207,7 +230,7 @@
               ><Icon name="tick" /></button>{dayName(day.date, day.width)}{#if day.width > 250}<span>{whereabouts(day)}</span>{/if}
             </h2>{/if}
             {#each day.tiles as tile (tile.photo.id)}
-              <Tile {tile} href={hrefOf(tile.photo)} stop={tile.photo.id === stop} chosen={chosen.has(tile.photo.id)} {choosing} {onopen} onpick={pick} {oncarry} />
+              <Tile {tile} href={hrefOf(tile.photo)} stop={tile.photo.id === stop} chosen={chosen.has(tile.photo.id)} sought={tile.photo.id === sought} {choosing} {onopen} onpick={pick} {oncarry} />
             {/each}
           </section>
         {/each}

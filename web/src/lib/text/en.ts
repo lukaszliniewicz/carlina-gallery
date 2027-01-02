@@ -164,6 +164,7 @@ export const en = {
     tags: 'Tags',
     addedBy: 'Added by',
     noDate: 'No date',
+    inTimeline: 'Show in the timeline',
     byHand: 'Set by hand',
     change: 'Change',
     changeDate: 'Change the date',

@@ -6,12 +6,14 @@
   import type { Photo } from './api';
   import type { Tile } from './wall';
 
-  let { tile, href, stop, chosen, choosing, onopen, onpick, oncarry }: {
+  let { tile, href, stop, chosen, sought = false, choosing, onopen, onpick, oncarry }: {
     tile: Tile;
     href: string;
     /** Tab reaches this photo. */
     stop: boolean;
     chosen: boolean;
+    /** Somebody has come here for this photo. */
+    sought?: boolean;
     /** Some photo is chosen, so a click chooses too and does not open. */
     choosing: boolean;
     /** Opens the photo above the page. Without a plain click, the browser follows the link as usual. */
@@ -54,7 +56,7 @@
   }
 </script>
 
-<div class={['tile', { chosen, choosing }]} style:left="{tile.left}px" style:top="{tile.top}px" style:width="{tile.width}px" style:height="{tile.height}px">
+<div class={['tile', { chosen, sought, choosing }]} style:left="{tile.left}px" style:top="{tile.top}px" style:width="{tile.width}px" style:height="{tile.height}px">
   <a
     {href} tabindex={stop ? 0 : -1} data-photo={photo.id} aria-keyshortcuts="x" onclick={click} onpointerdown={down} onpointerup={() => clearTimeout(press)}
     onpointercancel={() => clearTimeout(press)} oncontextmenu={(event) => { if (touched) event.preventDefault(); }}
@@ -163,6 +165,23 @@
   .chosen .heart {
     right: 16px;
     bottom: 14px;
+  }
+
+  .sought::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 4px solid var(--thistle);
+    opacity: 0;
+    animation: sought 3s;
+    pointer-events: none;
+  }
+
+  @keyframes sought {
+    0%,
+    60% {
+      opacity: 1;
+    }
   }
 
   @media (max-width: 700px) {

@@ -22,7 +22,7 @@
   });
 
   function close(photo?: Photo) {
-    void goto(pageOf(search), photo && { state: { at: { month: monthOf(photo, list.question), share: 0, photo: photo.id } } });
+    void goto(pageOf(search), photo && { state: { at: { month: monthOf(photo, list.question), share: 0, photo: photo.id, below: -window.innerHeight / 3 } } });
   }
 </script>
 

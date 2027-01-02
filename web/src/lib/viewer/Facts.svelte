@@ -18,11 +18,13 @@
   import { message } from '../ui/message.svelte';
   import Seen from './Seen.svelte';
 
-  let { photo, changes, readonly, onask, onmark, onchange }: {
+  let { photo, changes, readonly, onday, onask, onmark, onchange }: {
     photo: Photo;
     /** Another number means that something about the photo has changed. */
     changes: number;
     readonly: boolean;
+    /** Shows all photos, at the day of this one. */
+    onday?: () => void;
     onask: (question: Question) => void;
     /** Somebody is in the photo whom the gallery has not found. */
     onmark: () => void;
@@ -112,7 +114,7 @@
   <dl>
     <div>
       <dt><Icon name="date" /><span class="sr-only">{t.photo.date}</span></dt>
-      <dd>{photo.taken ? moment(photo.taken, photo.day_only) : t.photo.noDate}</dd>
+      <dd>{#if photo.taken && onday}<button class="link" type="button" title={t.photo.inTimeline} onclick={onday}>{moment(photo.taken, photo.day_only)}</button>{:else}{photo.taken ? moment(photo.taken, photo.day_only) : t.photo.noDate}{/if}</dd>
       {#if may?.correct}<dd class="fix"><button type="button" aria-label={t.photo.changeDate} onclick={() => onask('date')}>{t.photo.change}</button></dd>{/if}
       {#if details?.taken_from === 'person'}<dd>{t.photo.byHand}</dd>{/if}
     </div>
@@ -390,8 +392,16 @@
     gap: 6px;
   }
 
-  dd a {
+  dd a,
+  .link {
     text-underline-offset: 3px;
+  }
+
+  .link {
+    min-height: 44px;
+    margin-block: -10px;
+    text-align: left;
+    text-decoration: underline;
   }
 
   dd + .album {

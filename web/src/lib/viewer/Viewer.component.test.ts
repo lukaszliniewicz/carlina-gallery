@@ -1,13 +1,16 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeServer, status, type RecordedRequest } from '../../test/fake-server';
 import { library, session as signedIn } from '../../test/fixtures';
 import { monthOfPhotos, summary } from '../../test/photos';
-import type { Details, Photo } from '../photos/api';
+import type { Details, Photo, Question } from '../photos/api';
 import { PhotoList } from '../photos/list.svelte';
 import { session } from '../session.svelte';
 import Viewer from './Viewer.svelte';
+
+const goto = vi.hoisted(() => vi.fn());
+vi.mock('$app/navigation', async (original) => ({ ...(await original()), goto }));
 
 const july = monthOfPhotos('2024-07', 3);
 const june = monthOfPhotos('2024-06', 40);
@@ -22,6 +25,7 @@ const details = (photo: Photo): Details => ({
 let server: ReturnType<typeof fakeServer>;
 
 beforeEach(() => {
+  goto.mockReset();
   // The test environment knows dialogs, but not how to show them.
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   HTMLElement.prototype.setPointerCapture = () => {};
@@ -34,8 +38,8 @@ beforeEach(() => {
   });
 });
 
-async function open(photo: Photo) {
-  const list = new PhotoList({});
+async function open(photo: Photo, question: Question = {}) {
+  const list = new PhotoList(question);
   await list.refresh();
   const onstay = vi.fn();
   const onclose = vi.fn();
@@ -93,6 +97,30 @@ describe('viewer', () => {
     await waitFor(() => expect(server.calls(`GET /api/v1/photos/${encodeURIComponent(july[1].id)}`)).toHaveLength(1));
     await user.click(button);
     expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
+  it('leads from the date to the other photos of that time', async () => {
+    const { user, onclose } = await open(june[3], { selection: { favourite: 'mine' } });
+    const link = async () => {
+      if (!document.querySelector('aside')) await user.keyboard('i');
+      return screen.getByRole('button', { name: /June 2024 at 12:00$/ });
+    };
+    expect((await link()).title).toBe('Show in the timeline');
+    await user.click(await link());
+    expect(goto).toHaveBeenCalledExactlyOnceWith('/', { state: { at: { month: '2024-06', share: 0, photo: june[3].id, below: expect.any(Number) as number } } });
+    expect(onclose).not.toHaveBeenCalled();
+  });
+
+  it('only closes the photo if all of them are below it, and has no way from the trash', async () => {
+    const { user, onclose } = await open(june[3]);
+    await user.click(screen.getByRole('button', { name: /June 2024 at 12:00$/ }));
+    expect(onclose).toHaveBeenCalledOnce();
+    expect(goto).not.toHaveBeenCalled();
+    cleanup();
+    await open(june[3], { selection: { trashed: true }, sort: 'trashed' });
+    expect(screen.getByRole('complementary').textContent).toContain('June 2024 at 12:00');
+    expect(screen.queryByRole('button', { name: /June 2024 at 12:00$/ })).toBeNull();
+    await user.keyboard('i'); // The next test begins without the details.
   });
 
   it('goes on to the next photo when this one goes to the trash', async () => {

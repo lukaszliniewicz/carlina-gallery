@@ -153,6 +153,7 @@ export const pl: Text = {
     tags: 'Tagi',
     addedBy: 'Dodane przez',
     noDate: 'Bez daty',
+    inTimeline: 'Pokaż na osi czasu',
     byHand: 'Ustawione ręcznie',
     change: 'Zmień',
     changeDate: 'Zmień datę',
