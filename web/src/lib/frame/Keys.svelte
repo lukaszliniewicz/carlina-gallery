@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+  import { showSearchHelp } from '../search/Help.svelte';
   import { t } from '../text';
   import Dialog from '../ui/Dialog.svelte';
 
@@ -29,6 +30,7 @@
         {/each}
       </dl>
     {/each}
+    <button class="text-action" type="button" onclick={() => { open = false; showSearchHelp(); }}>{t.searchHelp.title}</button>
   </Dialog>
 {/if}
 

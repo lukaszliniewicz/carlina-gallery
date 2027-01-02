@@ -47,6 +47,7 @@ var rights = map[string]right{
 	"POST /api/v1/photos/summary":    by("sum_up_photos", identity.ScopeView),
 	"POST /api/v1/photos/within":     {closed: otherwise},
 	"GET /api/v1/photos/looks":       {closed: otherwise},
+	"GET /api/v1/photos/models":      {closed: otherwise},
 	"POST /api/v1/photos/looks":      {closed: otherwise},
 	"GET /api/v1/photos/suggestions": by("look_up", identity.ScopeView),
 	"GET /api/v1/photos/places":      by("look_up", identity.ScopeView),

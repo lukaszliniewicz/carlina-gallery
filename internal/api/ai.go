@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
@@ -27,6 +28,7 @@ type AISettings interface {
 	Describers(context.Context) ([]providers.VisionProvider, error)
 	Judges(context.Context) ([]providers.Judge, error)
 	SearchModels(context.Context) (search.SearchModels, error)
+	UsedModels(ctx context.Context, userID string) ([]aisettings.UsedModel, error)
 	ChooseSearchModel(ctx context.Context, actor settings.Actor, spaceID string) (search.SearchModels, error)
 	OwnModel(ctx context.Context, threads int, searchFaces bool) (aisettings.OwnModel, error)
 	StartOwnModel(ctx context.Context, actor settings.Actor, libraries []string) error
@@ -37,6 +39,11 @@ type AISettings interface {
 const maximumAISettingsBodyBytes = 64 << 10
 
 func registerAISettingsRoutes(mux *routes, dependencies Dependencies) {
+	// The photos are theirs, so everybody may know which models get them.
+	mux.HandleFunc("GET /api/v1/photos/models", showList(dependencies, nil, func(request *http.Request, userID string, _ url.Values) (any, error) {
+		models, err := dependencies.AISettings.UsedModels(request.Context(), userID)
+		return map[string]any{"models": models}, err
+	}))
 	tested := func(request *http.Request, provider aisettings.Provider, err error) (any, error) {
 		if err == nil && provider.CanDescribe && (provider.Describes == nil || provider.Describes.Problem == "") {
 			tryAgain(request, dependencies, provider.Key)

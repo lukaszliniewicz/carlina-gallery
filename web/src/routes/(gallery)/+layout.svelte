@@ -1,6 +1,7 @@
 <script lang="ts">
   import Keys from '#lib/frame/Keys.svelte';
   import Navigation from '#lib/frame/Navigation.svelte';
+  import Help from '#lib/search/Help.svelte';
   import UploadPanel from '#lib/uploads/UploadPanel.svelte';
 
   let { children } = $props();
@@ -10,6 +11,7 @@
 <div class="page">{@render children()}</div>
 <UploadPanel />
 <Keys />
+<Help />
 
 <style>
   .page {

@@ -12,6 +12,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -143,6 +144,11 @@ func newProviderRuntime(config ProviderConfig, credential []byte, own OwnModel) 
 // Definitions returns what the search tables store about one provider.
 func (registry *Registry) Definitions(key string) (search.ProviderDefinition, []search.SpaceDefinition) {
 	return registry.providers[key].config.definitions()
+}
+
+// Where says in which place a provider is.
+func (registry *Registry) Where(ctx context.Context, key string) Place {
+	return registry.providers[key].config.place(ctx, net.DefaultResolver.LookupNetIP)
 }
 
 func (registry *Registry) Probe(ctx context.Context, space search.Space) ProbeResult {

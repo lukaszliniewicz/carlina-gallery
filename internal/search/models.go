@@ -253,6 +253,20 @@ func (repository *Repository) DeleteUnusedVectors(ctx context.Context, limit int
 	return deleted, err
 }
 
+// SearchedWith returns the model that answers the searches of a person, or none if none
+// of their libraries can be searched now.
+func (repository *Repository) SearchedWith(ctx context.Context, userID string) (Space, bool, error) {
+	space, err := searchSpace(ctx, repository.pool)
+	if errors.Is(err, ErrEmbeddingUnavailable) {
+		return Space{}, false, nil
+	}
+	if err != nil {
+		return Space{}, false, err
+	}
+	libraries, err := searchedLibraries(ctx, repository.pool, space, userID)
+	return space, len(libraries) != 0, err
+}
+
 // searchSpace returns the model that answers searches.
 func searchSpace(ctx context.Context, database querier) (Space, error) {
 	space, err := scanSpace(database.QueryRow(ctx, selectSpaces+`
