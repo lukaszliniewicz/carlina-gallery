@@ -365,11 +365,11 @@ unless its configuration has `client_max_body_size 0;`.
 
 The database is brought up to date at the start.
 
-To choose the version yourself, write it into `.env`. With `0.10` you get only corrections of
-that version, and with `0.10.0` nothing changes until you change the number:
+To choose the version yourself, write it into `.env`. With `0.11` you get only corrections of
+that version, and with `0.11.0` nothing changes until you change the number:
 
 ```sh
-GALLERY_VERSION=0.10
+GALLERY_VERSION=0.11
 ```
 
 ## Back up and restore
