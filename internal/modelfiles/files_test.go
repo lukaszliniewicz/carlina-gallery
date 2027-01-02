@@ -171,7 +171,7 @@ func TestAFileInsideAZIPFile(t *testing.T) {
 		if all, here := files.Sizes(); all != size || here != size {
 			t.Errorf("%d of %d bytes, want %d", here, all, size)
 		}
-		if names := there(); !slices.Equal(names, []string{"model"}) || !slices.Equal(published.asked, want) {
+		if names := there(); !slices.Equal(names, []string{"model", "model.checked"}) || !slices.Equal(published.asked, want) {
 			t.Errorf("files %q, asked for %q, want %q", names, published.asked, want)
 		}
 	}
@@ -242,6 +242,78 @@ func TestCheckedFilesAreThereForEverybodyAtOnce(t *testing.T) {
 	defer files.mutex.Unlock()
 	if err := files.Check(); err != nil {
 		t.Fatalf("checked files are missing while somebody else looks at them: %v", err)
+	}
+}
+
+func TestAfterARestartTheFilesAreThereAtOnce(t *testing.T) {
+	t.Parallel()
+	always := func(context.Context) (bool, error) { return true, nil }
+	for name, test := range map[string]struct {
+		change func(*testing.T, *Files)
+		// Whether they can be used before somebody has read them, and what is fetched after that.
+		atOnce bool
+		asked  []string
+	}{
+		"nothing has changed": {func(*testing.T, *Files) {}, true, nil},
+		"somebody has written to a file": {func(t *testing.T, files *Files) {
+			files.put(t, "b", []byte("wrong"))
+			writtenAt(t, files, "b", time.Now().Add(time.Hour))
+		}, false, []string{"b "}},
+		"a file is damaged and nothing shows it": {func(t *testing.T, files *Files) {
+			before, err := os.Stat(filepath.Join(files.Directory, "b"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			files.put(t, "b", []byte("wrong"))
+			writtenAt(t, files, "b", before.ModTime())
+		}, true, []string{"b "}},
+		"there is no note": {func(t *testing.T, files *Files) {
+			if err := os.Remove(files.notePath()); err != nil {
+				t.Fatal(err)
+			}
+		}, false, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			published, before := newRelease(t)
+			if err := before.Fetch(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			published.asked = nil
+			test.change(t, before)
+			files := &Files{Directory: before.Directory, Address: before.Address, Files: before.Files, Client: before.Client}
+			files.mutex.Lock() // Somebody reads them.
+			if err := files.Check(); (err == nil) != test.atOnce {
+				t.Errorf("at once: %v", err)
+			}
+			files.mutex.Unlock()
+			if ready, err := NewFetching(files).Fetch(t.Context(), always); err != nil && !ready && !errors.Is(err, Damaged) {
+				t.Fatal(err)
+			} else if !ready {
+				if files.Check() == nil {
+					t.Error("a damaged file can be used")
+				}
+				if ready, err := NewFetching(files).Fetch(t.Context(), always); err != nil || !ready {
+					t.Fatalf("the second attempt: %v, %v", ready, err)
+				}
+			}
+			if err := files.Check(); err != nil || !slices.Equal(published.asked, test.asked) {
+				t.Errorf("%v, asked for %q, want %q", err, published.asked, test.asked)
+			}
+			if err := files.Remove(); err != nil {
+				t.Fatal(err)
+			}
+			if left, err := os.ReadDir(files.Directory); err != nil || len(left) > 0 {
+				t.Errorf("%v is left, %v", left, err)
+			}
+		})
+	}
+}
+
+func writtenAt(t *testing.T, files *Files, name string, when time.Time) {
+	t.Helper()
+	if err := os.Chtimes(filepath.Join(files.Directory, name), when, when); err != nil {
+		t.Fatal(err)
 	}
 }
 

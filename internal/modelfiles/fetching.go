@@ -76,7 +76,8 @@ func (fetching *Fetching) Fetch(ctx context.Context, wanted func(context.Context
 	if want, err := wanted(ctx); err != nil || !want {
 		return false, err
 	}
-	if fetching.files.Check() == nil {
+	// This is where the files are read after a restart, while others already use them.
+	if fetching.files.Read() == nil {
 		return true, nil
 	}
 	err = fetching.files.Fetch(fetchContext)

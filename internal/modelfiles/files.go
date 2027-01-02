@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -128,13 +130,21 @@ func sizeOf(path string) int64 {
 }
 
 // Check returns ErrMissing unless all files are there and are the right ones. It reads
-// them once, which takes a few seconds, and later looks only whether they still exist.
+// them if nobody has done so, and later looks only whether they still exist. After a
+// restart, it relies on the note from before, because on a slow disk it takes most of a
+// minute to read them. Read makes sure of them then.
 func (files *Files) Check() error {
-	for _, file := range files.Files {
-		if sizeOf(files.path(file)) != file.Bytes {
-			files.checked.Store(false)
-			return ErrMissing
-		}
+	if files.complete() && (files.checked.Load() || files.noted()) {
+		return nil
+	}
+	return files.Read()
+}
+
+// Read is like Check, but a note from before a restart is not enough for it.
+func (files *Files) Read() error {
+	if !files.complete() {
+		files.checked.Store(false)
+		return ErrMissing
 	}
 	if files.checked.Load() {
 		return nil
@@ -143,13 +153,50 @@ func (files *Files) Check() error {
 		return ErrMissing // They are on their way, or somebody else reads them.
 	}
 	defer files.mutex.Unlock()
+	// As they are now. Somebody could put another file there in the meantime.
+	note := files.note()
 	for _, file := range files.Files {
 		if !file.is(files.path(file)) {
+			_ = os.Remove(files.notePath())
 			return ErrMissing
 		}
 	}
-	files.checked.Store(true)
+	files.found(note)
 	return nil
+}
+
+// complete says whether all files are there with the right size.
+func (files *Files) complete() bool {
+	return !slices.ContainsFunc(files.Files, func(file File) bool { return sizeOf(files.path(file)) != file.Bytes })
+}
+
+// note is a line for each file, with what changes when somebody writes to it.
+func (files *Files) note() string {
+	var note strings.Builder
+	for _, file := range files.Files {
+		found, err := os.Stat(files.path(file))
+		if err != nil {
+			return ""
+		}
+		fmt.Fprintln(&note, file.SHA256, found.Size(), found.ModTime().UnixNano(), file.Name)
+	}
+	return note.String()
+}
+
+// notePath is beside the files. Several models can be in one folder.
+func (files *Files) notePath() string { return files.path(files.Files[0]) + ".checked" }
+
+// noted says whether these files were right when somebody read them before a restart.
+func (files *Files) noted() bool {
+	before, err := os.ReadFile(files.notePath())
+	return err == nil && len(before) > 0 && string(before) == files.note()
+}
+
+// found keeps in mind that the contents are right. Without the note, the next start has to
+// read them before anybody can use them, and nothing else is lost.
+func (files *Files) found(note string) {
+	files.checked.Store(true)
+	_ = os.WriteFile(files.notePath(), []byte(note), 0o600)
 }
 
 // is says whether a file has the right contents.
@@ -183,7 +230,9 @@ func (files *Files) Fetch(ctx context.Context) error {
 	case err != nil && !errors.As(err, &known):
 		return fmt.Errorf("%w: %w", NotPossible, err)
 	}
-	files.checked.Store(err == nil)
+	if err == nil {
+		files.found(files.note())
+	}
 	return err
 }
 
@@ -331,12 +380,14 @@ func (files *Files) Remove() error {
 	files.mutex.Lock()
 	defer files.mutex.Unlock()
 	files.checked.Store(false)
-	var failed error
+	gone := []string{files.notePath()}
 	for _, file := range files.Files {
-		for _, path := range []string{files.path(file), files.path(file) + ".part", files.path(file) + ".unpacked"} {
-			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				failed = errors.Join(failed, err)
-			}
+		gone = append(gone, files.path(file), files.path(file)+".part", files.path(file)+".unpacked")
+	}
+	var failed error
+	for _, path := range gone {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = errors.Join(failed, err)
 		}
 	}
 	return failed
