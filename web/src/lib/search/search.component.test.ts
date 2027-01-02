@@ -21,13 +21,13 @@ describe('conditions in an address', () => {
       { favourite: 'mine' }, { place: 3099828 }, { taken: '2024-07' }, { folder: 'f', subfolders: true }, { not: { located: true } }, { words: 'two boats' }
     ] } });
     expect(pageOf(search)).toBe('/favourites?place=3099828&taken=2024-07&folder=f&is=no-place&words=two+boats');
-    expect(questionIn('?tag=t')).toEqual({ selection: { tag: 't' } });
+    expect(questionIn('?tag=t')).toEqual({ selection: { tag: 't', below: true } });
     expect(questionIn('')).toEqual({});
   });
 
   it('mean one or the other where a photo can only have one', () => {
     expect(questionIn('?taken=2023&tag=a&place=7&taken=2024-summer&tag=b&country=PL').selection).toEqual({ all: [
-      { any: [{ taken: '2023' }, { taken: '2024-summer' }] }, { tag: 'a' }, { any: [{ place: 7 }, { country: 'PL' }] }, { tag: 'b' }
+      { any: [{ taken: '2023' }, { taken: '2024-summer' }] }, { tag: 'a', below: true }, { any: [{ place: 7 }, { country: 'PL' }] }, { tag: 'b', below: true }
     ] });
     expect(nameOf(['country', 'PL'])).toBe('Poland');
   });
@@ -149,7 +149,7 @@ describe('search', () => {
     render(Search);
     await userEvent.setup().click(screen.getByRole('combobox'));
     await waitFor(() => expect(server.requests).toHaveLength(1));
-    expect(JSON.parse(server.requests[0].query.get('selection')!)).toEqual({ all: [{ favourite: 'mine' }, { tag: 't' }] });
+    expect(JSON.parse(server.requests[0].query.get('selection')!)).toEqual({ all: [{ favourite: 'mine' }, { tag: 't', below: true }] });
     history.pushState({}, '', '/');
   });
 
@@ -198,8 +198,8 @@ describe('search', () => {
 
   it('say what an album leaves out', () => {
     expect(sentence([
-      { condition: { person: 'j' }, label: 'John' }, { condition: { not: { tag: 'm' } }, label: 'Meme' }, { condition: { not: { type: 'heic' } } }, { condition: { not: { located: true } } },
-      { condition: { not: { camera: 'Xiaomi' } }, label: 'Xiaomi' }, { condition: { not: { tag: 'x' } }, missing: true }
+      { condition: { person: 'j' }, label: 'John' }, { condition: { not: { tag: 'm', below: true } }, label: 'Meme' }, { condition: { not: { type: 'heic' } } }, { condition: { not: { located: true } } },
+      { condition: { not: { camera: 'Xiaomi' } }, label: 'Xiaomi' }, { condition: { not: { tag: 'x', below: true } }, missing: true }
     ])).toBe('John, not Meme, not HEIC files, Without a place, not Xiaomi, No longer there');
     // The name belongs to the tag itself, and not to its opposite.
     expect(nameOf(['tag', 'm'])).toBe('Meme');
@@ -230,7 +230,7 @@ describe('search', () => {
     // What is gone can only be taken away.
     await waitFor(() => expect(screen.getAllByRole('link').map((link) => link.getAttribute('aria-label') ?? link.textContent))
       .toEqual(['Sea', 'Remove Sea', 'Remove No longer there', 'X-T5', 'Remove X-T5']));
-    expect(JSON.parse(server.requests[0].query.get('selection')!)).toEqual({ all: [{ tag: 's' }, { tag: 'gone' }] });
+    expect(JSON.parse(server.requests[0].query.get('selection')!)).toEqual({ all: [{ tag: 's', below: true }, { tag: 'gone', below: true }] });
     expect(addressOf('/', [])).toBe('/');
   });
 
@@ -257,7 +257,7 @@ describe('search', () => {
     expect(screen.getByRole('link', { name: 'Without a place' }).getAttribute('href')).toBe('/?person=john&-tag=meme&meaning=boats&is=located');
     expect(screen.queryByRole('link', { name: 'Photos that show “boats”' })).toBeNull();
     // The name is that of the tag, whether its photos are there or not.
-    expect(JSON.parse(server.requests[0].query.get('selection')!)).toEqual({ all: [{ person: 'john' }, { tag: 'meme' }] });
+    expect(JSON.parse(server.requests[0].query.get('selection')!)).toEqual({ all: [{ person: 'john' }, { tag: 'meme', below: true }] });
   });
 
   it('shows what somebody chooses although it was left out before', async () => {
@@ -279,7 +279,7 @@ describe('search', () => {
     await user.click(await screen.findByRole('option', { name: 'Photos that show “two boats”' }));
     expect(goto).toHaveBeenLastCalledWith('/?meaning=two+boats');
     expect(questionIn('?meaning=two+boats&tag=t')).toEqual({
-      selection: { all: [{ meaning: 'two boats', best: 500 }, { tag: 't' }] }, sort: 'meaning'
+      selection: { all: [{ meaning: 'two boats', best: 500 }, { tag: 't', below: true }] }, sort: 'meaning'
     });
     // No calendar has these days.
     expect(conditionsIn('?added=2026-12-32&taken=2026-02-30&taken=2026-13&taken=2026&taken=2026-07&taken=2024-winter&added=2026-12-27')).toEqual([

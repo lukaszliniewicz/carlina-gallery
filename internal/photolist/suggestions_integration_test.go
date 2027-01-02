@@ -238,6 +238,65 @@ func TestAnExactNameComesFirst(t *testing.T) {
 	}
 }
 
+// Whoever leaves out documents does not want to see receipts.
+func TestATagHasThePhotosOfTheTagsBelowIt(t *testing.T) {
+	pool, gallery := openGallery(t)
+	testsupport.Exec(t, pool, `
+		INSERT INTO carlina.file_keywords (keyword_id, library_id, path, ancestors) VALUES
+			(md5('Document')::uuid, $1::uuid, '{Document}', '{}'), (md5('Receipt')::uuid, $1::uuid, '{Document,Receipt}', ARRAY[md5('Document')::uuid]),
+			(md5('Restaurant')::uuid, $1::uuid, '{Document,Receipt,Restaurant}', ARRAY[md5('Document')::uuid, md5('Receipt')::uuid]),
+			(md5('Restaurant elsewhere')::uuid, $1::uuid, '{Places,Restaurant}', ARRAY[md5('Places')::uuid]), (md5('Group')::uuid, $1::uuid, '{Subject}', '{}')`, gallery.LibraryID)
+	// A library begins with groups of tags. This one is called like a keyword, and has another tag in it.
+	testsupport.Exec(t, pool, `
+		UPDATE carlina.file_keywords SET path = ARRAY[(SELECT label FROM carlina.active_tags WHERE library_id = $1::uuid AND facet = 'subject' AND ancestors = '{}')]
+		WHERE keyword_id = md5('Group')::uuid`, gallery.LibraryID)
+	var group string
+	if err := pool.QueryRow(t.Context(), `SELECT path[1] FROM carlina.file_keywords WHERE keyword_id = md5('Group')::uuid`).Scan(&group); err != nil {
+		t.Fatal(err)
+	}
+	for index, names := range [][]string{{"Document"}, {"Document", "Receipt", "Restaurant"}, {"Receipt"}, {"Restaurant elsewhere"}, {"Group"}, {}} {
+		photo := gallery.AddPhoto(t, testsupport.Original{Name: fmt.Sprintf("%d.jpg", index)})
+		testsupport.Exec(t, pool, `
+			INSERT INTO carlina.revision_keywords (revision_id, keyword_id, library_id)
+			SELECT $1::uuid, md5(name)::uuid, $2::uuid FROM unnest($3::text[]) AS name`, photo.RevisionID, gallery.LibraryID, names)
+		if len(names) == 0 {
+			testsupport.Exec(t, pool, `
+				INSERT INTO carlina.photo_tags (asset_id, tag_id, origin)
+				SELECT $1::uuid, node_id, 'ai' FROM carlina.active_tags WHERE library_id = $2::uuid AND label = 'Animals'`, photo.AssetID, gallery.LibraryID)
+		}
+	}
+	testsupport.Exec(t, pool, `INSERT INTO carlina.photo_tags SELECT asset_id, tag_id, origin FROM carlina.photo_tags_now`)
+
+	for text, want := range map[string]string{
+		"document": "tag Document 3", "receipt": "tag Receipt 2", "restaurant": "tag Restaurant 2", "animals": "tag Animals 1", group: "tag " + group + " 1",
+		// A photo with a tag and another one below it is still one photo.
+		"": "tag Document 3, tag Receipt 2, tag Restaurant 2, tag Animals 1, tag " + group + " 1",
+	} {
+		got := suggested(t, pool, gallery.UserID, text, "tag", "")
+		if text == "" {
+			parts := strings.Split(got, ", ")
+			slices.Sort(parts[3:])
+			got = strings.Join(parts, ", ")
+		}
+		if got != want {
+			t.Errorf("%q: %s, want %s", text, got, want)
+		}
+	}
+	for condition, want := range map[string]int{
+		`{"not":{"tag":"` + keyword(t, pool, "Document") + `","below":true}}`: 3, `{"not":{"tag":"` + keyword(t, pool, "Document") + `"}}`: 4,
+		`{"tag":"` + keyword(t, pool, "Group") + `","below":true}`: 1,
+	} {
+		if got := len(walk(t, pool, gallery.UserID, photolist.Query{Selection: selection(t, condition), Limit: 100})); got != want {
+			t.Errorf("%s finds %d photos, want %d", condition, got, want)
+		}
+	}
+	// The name of a tag below it is a name of its own.
+	labels, err := photolist.New(pool).Labels(t.Context(), gallery.UserID, `{"all":[{"tag":"`+keyword(t, pool, "Receipt")+`","below":true},{"tag":"`+keyword(t, pool, "Restaurant elsewhere")+`"}]}`)
+	if err != nil || len(labels) != 2 || labels[0].Label != "Receipt" || labels[1].Label != "Restaurant" {
+		t.Errorf("labels: %+v, %v", labels, err)
+	}
+}
+
 func TestThingsOfTheSameNameAreToldApart(t *testing.T) {
 	pool, gallery := openGallery(t)
 	addPlaces(t, pool)

@@ -65,8 +65,10 @@ type thing struct {
 	// condition finds the photos.
 	condition any
 	// keys are what the SQL of the kind calls it, its own ID first if it has one. A
-	// region has those of all its places.
+	// region has those of all its places, and a tag or a folder those of all below it.
 	keys []string
+	// same is how many of the first keys are the thing itself. Tags of the same name are one.
+	same int
 	// known says that this person may know the name also without a photo.
 	known bool
 	// ready says that it is a tag which can be given to a photo.
@@ -227,9 +229,14 @@ func (search *search) candidates(ctx context.Context, text, wanted string) ([]ca
 		}
 		for index := range found {
 			if one := &found[index]; one.kind == kind.name {
+				// A photo can have a tag and another one below it.
+				photos := map[string]bool{}
 				for _, key := range one.keys {
-					one.often += often[key]
+					for _, photo := range often[key] {
+						photos[photo] = true
+					}
 				}
+				one.often = len(photos)
 				// Clearly more than anybody counts.
 				if one.often*all > 2*maximumCount*len(sample) {
 					one.photos = maximumCount + 1
@@ -286,15 +293,16 @@ func (search *search) sample(ctx context.Context) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (search *search) often(ctx context.Context, kind kind, photos []string) (map[string]int, error) {
+// often returns which of some photos each thing of a kind has.
+func (search *search) often(ctx context.Context, kind kind, photos []string) (map[string][]string, error) {
 	rows, _ := search.transaction.Query(ctx, `
-		SELECT COALESCE(`+kind.key+`, ''), count(*) FROM carlina.listed_photos AS photo `+kind.joins+`
+		SELECT COALESCE(`+kind.key+`, ''), array_agg(photo.asset_id::text) FROM carlina.listed_photos AS photo `+kind.joins+`
 		WHERE photo.asset_id = ANY($1::uuid[]) GROUP BY 1`, photos)
-	often := map[string]int{}
+	often := map[string][]string{}
 	var key string
-	var number int
-	_, err := pgx.ForEachRow(rows, []any{&key, &number}, func() error {
-		often[key] = number
+	var having []string
+	_, err := pgx.ForEachRow(rows, []any{&key, &having}, func() error {
+		often[key] = slices.Clone(having)
 		return nil
 	})
 	return often, err
@@ -320,21 +328,53 @@ func (search *search) count(ctx context.Context, condition any, limit int) (int,
 }
 
 // tags are one for each name, as in lists. Every member of a library may see the
-// tags that it has. The keywords of files are only on their photos.
+// tags that it has. The keywords of files are only on their photos. Like a folder, a tag
+// has the photos of all tags below it, so whoever leaves out documents does not get
+// receipts. The groups at the top are no tags and have no photos.
 func (search *search) tags(ctx context.Context) ([]thing, error) {
 	rows, _ := search.transaction.Query(ctx, `
-		SELECT array_agg(tag_id::text ORDER BY from_file, deprecated, tag_id), (array_agg(name ORDER BY from_file, deprecated, tag_id))[1], NOT bool_and(from_file),
-			bool_or(NOT from_file AND NOT deprecated AND depth > 0)
-		FROM `+phototags.NamesSQL+` AS tag WHERE library_id = ANY($1::uuid[]) GROUP BY called ORDER BY called`, search.libraries())
+		SELECT tag_id::text, name, called, from_file, deprecated, depth > 0, ancestors::text[]
+		FROM `+phototags.NamesSQL+` AS tag WHERE library_id = ANY($1::uuid[]) ORDER BY called, from_file, deprecated, tag_id`, search.libraries())
 	var things []thing
-	var ids []string
-	var name string
-	var known, ready bool
-	_, err := pgx.ForEachRow(rows, []any{&ids, &name, &known, &ready}, func() error {
-		things = append(things, thing{label: name, search: placenames.Searchable(name), condition: map[string]any{"tag": ids[0]}, keys: slices.Clone(ids), known: known, ready: ready})
+	type below struct {
+		id    string
+		above []string
+	}
+	var nested []below
+	known := map[string]int{} // where the thing of a tag is
+	var id, name, called, last string
+	var fromFile, deprecated, isTag, hasTag bool
+	var ancestors []string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &name, &called, &fromFile, &deprecated, &isTag, &ancestors}, func() error {
+		if len(things) == 0 || called != last {
+			things = append(things, thing{label: name, search: placenames.Searchable(name), condition: map[string]any{"tag": id}})
+			last, hasTag = called, false
+		}
+		one := &things[len(things)-1]
+		one.keys, one.same = append(one.keys, id), one.same+1
+		one.known = one.known || !fromFile
+		one.ready = one.ready || !fromFile && !deprecated && isTag
+		if isTag {
+			if !hasTag {
+				one.condition, hasTag = map[string]any{"tag": id, "below": true}, true
+			}
+			known[id] = len(things) - 1
+		}
+		if len(ancestors) != 0 {
+			nested = append(nested, below{id, slices.Clone(ancestors)})
+		}
 		return nil
-	})
-	return things, err
+	}); err != nil {
+		return nil, err
+	}
+	for _, one := range nested {
+		for _, ancestor := range one.above {
+			if index, isTag := known[ancestor]; isTag {
+				things[index].keys = append(things[index].keys, one.id)
+			}
+		}
+	}
+	return things, nil
 }
 
 func (search *search) uploaders(ctx context.Context) ([]thing, error) {
@@ -785,7 +825,7 @@ func (search *search) label(ctx context.Context, condition json.RawMessage) (Lab
 		}
 		id := given.String()
 		index := slices.IndexFunc(things, func(thing thing) bool {
-			return thing.keys[0] == id || wanted == "tag" && slices.Contains(thing.keys, id)
+			return slices.Contains(thing.keys[:max(thing.same, 1)], id)
 		})
 		if index >= 0 && !things[index].known {
 			photos, err := search.count(ctx, things[index].condition, 1)
