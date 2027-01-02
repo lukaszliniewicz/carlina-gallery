@@ -993,7 +993,8 @@ export const en = {
       empty: (word: string) => `Write what you are looking for after “${word}:”.`,
       several: (name: string) => `Several things are called “${name}”. Choose one from the list.`,
       unclear: (name: string) => `Nothing is called just “${name}”. Choose something from the list, or write the whole name in quotation marks.`,
-      or: 'OR only works between two places, dates, cameras, folders or formats. Leave it out, and a photo has to have both.',
+      mixed: 'With AND and OR beside each other, nobody can tell what belongs together. Leave AND out, and OR joins the two names beside it.',
+      or: 'OR only works right between two tags, people, places, albums, dates, cameras, folders or formats, and not behind a minus. Leave it out, and a photo has to have both.',
       failed: 'The gallery could not look up these names. Try again.',
       none: {
         person: (name: string) => `There is no person called “${name}”.`,
@@ -1033,6 +1034,7 @@ export const en = {
     remove: (label: string) => `Remove ${label}`,
     area: 'Part of the map',
     or: 'or',
+    and: 'and',
     /** What somebody writes before a condition to leave it out. NOT works in every language. */
     without: 'not',
     /** In the middle of a sentence */
@@ -1125,7 +1127,7 @@ export const en = {
       is: ['favourite', 'Your favourites']
     } satisfies Record<string, [value: string, finds: string]>,
     without: ['Meme', 'All but these'],
-    together: 'NOT means the same as the minus. Two people, tags or albums mean both. Of two places, dates, cameras, folders or formats, one is enough. A name of several words belongs in quotation marks.',
+    together: 'NOT means the same as the minus. Two people, tags or albums mean both, and with OR between them, one is enough. Of two places, dates, cameras, folders or formats, one is always enough. A name of several words belongs in quotation marks.',
     missing: 'When a photo is missing',
     /** Only for the search by what photos show */
     unseen: [

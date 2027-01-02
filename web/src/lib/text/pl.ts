@@ -960,7 +960,8 @@ export const pl: Text = {
       empty: (word) => `Po „${word}:” napisz, czego szukasz.`,
       several: (name) => `Kilka rzeczy nazywa się „${name}”. Wybierz jedną z listy.`,
       unclear: (name) => `Nic nie nazywa się po prostu „${name}”. Wybierz coś z listy albo wpisz całą nazwę w cudzysłowie.`,
-      or: 'OR działa tylko między dwoma miejscami, datami, aparatami, folderami lub formatami. Bez niego zdjęcie musi spełniać oba warunki.',
+      mixed: 'Gdy AND i OR stoją obok siebie, nie wiadomo, co należy do czego. Pomiń AND, a OR połączy dwie nazwy, między którymi stoi.',
+      or: 'OR działa tylko bezpośrednio między dwoma tagami, osobami, miejscami, albumami, datami, aparatami, folderami lub formatami i nie po minusie. Bez niego zdjęcie musi spełniać oba warunki.',
       failed: 'Galeria nie mogła sprawdzić tych nazw. Spróbuj ponownie.',
       none: {
         person: (name) => `Nie ma osoby o imieniu „${name}”.`,
@@ -997,6 +998,7 @@ export const pl: Text = {
     remove: (label) => `Usuń: ${label}`,
     area: 'Fragment mapy',
     or: 'lub',
+    and: 'i',
     without: 'nie',
     not: (label) => `oprócz: ${label}`,
     leftOut: (label) => `Oprócz: ${label}`,
@@ -1081,7 +1083,7 @@ export const pl: Text = {
       is: ['ulubione', 'Twoje ulubione']
     },
     without: ['Mem', 'Wszystkie oprócz nich'],
-    together: 'NOT znaczy to samo co minus. Dwie osoby, dwa tagi albo dwa albumy oznaczają jedno i drugie. Z dwóch miejsc, dat, aparatów, folderów lub formatów wystarczy jedno. Nazwę z kilku słów wpisz w cudzysłowie.',
+    together: 'NOT znaczy to samo co minus. Dwie osoby, dwa tagi albo dwa albumy oznaczają jedno i drugie, a z OR między nimi wystarczy jedno. Z dwóch miejsc, dat, aparatów, folderów lub formatów zawsze wystarczy jedno. Nazwę z kilku słów wpisz w cudzysłowie.',
     missing: 'Gdy brakuje zdjęcia',
     unseen: [
       'Model jeszcze go nie obejrzał albo nie może oglądać zdjęć tej biblioteki.',

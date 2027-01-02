@@ -13,7 +13,7 @@
   import Icon, { type IconName } from '../ui/Icon.svelte';
   import { showSearchHelp } from './Help.svelte';
   import { addressOf, conditionOf, conditionsIn, filterOf, iconOf, mannerIn, nameOf, names as shortcuts, remember, turned, type Condition, type Manner } from './labels';
-  import { besides, choicesFor, folded, inQuotes, inWords, kindFor, Names, piecesIn, read, wordOf, type Piece, type Reading, type Word } from './line';
+  import { besideOr, besides, choicesFor, folded, inQuotes, inWords, kindFor, Names, piecesIn, read, wordOf, type Piece, type Reading, type Word } from './line';
   import Panel from './Panel.svelte';
   import { usual } from './usual';
 
@@ -88,11 +88,11 @@
     const unclear = reading?.line === text ? reading.problem : undefined;
     if (unclear && !(unclear.name && unclear.piece.from === active?.from)) return [];
     const done = reading?.line === text && !reading.problem ? reading : undefined;
-    const conditions = done ? inWords(done.conditions) : pieces.filter(({ word, value }) => word && value).map(({ word, value, not }) => {
+    const conditions = done ? inWords(done.conditions) : pieces.filter(({ word, value }) => word && value).reduce((said, { word, value, not, or }) => {
       const condition = names.known(word!, value);
       const name = condition ? inWords([condition]) : value;
-      return not ? t.search.not(name) : name;
-    }).join(', ');
+      return `${said}${!said ? '' : or ? ` ${t.search.or} ` : ', '}${not ? t.search.not(name) : name}`;
+    }, '');
     const words = done ? done.text : pieces.filter(({ word }) => !word).map(({ value }) => value).join(' ');
     if (!conditions) return [];
     if (!words) return [{ key: 'whole', icon: 'search', label: t.search.finds(conditions), act: () => void search(), whole: true }];
@@ -128,8 +128,9 @@
     if (!open || !sought) return;
     const { text: words, kind } = sought;
     // What is to be left out does not have to be in these photos.
+    const alike = besideOr(pieces, active);
     const others = pieces.flatMap((piece): Condition[] => {
-      const known = piece !== active && piece.word ? names.known(piece.word, piece.value) : undefined;
+      const known = !alike.includes(piece) && piece.word ? names.known(piece.word, piece.value) : undefined;
       const wanted = known && piece.not ? turned(known) : known;
       return wanted ? [wanted] : [];
     });

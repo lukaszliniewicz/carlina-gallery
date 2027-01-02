@@ -126,9 +126,27 @@ export const conditionsIn = (search: string): Condition[] =>
     return isKind(kind) && (pair[0] === kind || mayTurn(kind)) && valid(kind, value) && index === all.findIndex((other) => String(other) === String(pair));
   });
 
-export function selectionOf(condition: Condition): Selection {
+/** Of these, a photo can have several. Two labels mean both of them, and one label can name some of which one is enough: `tag=….or.…`. */
+const several = new Set<Kind>(['tag', 'person', 'in-album']);
+const between = '.or.';
+
+/** What one label names, without its minus */
+function partsOf(condition: Condition): [kind: Kind, value: string][] {
   const [kind, value] = plain(condition);
-  return leavesOut(condition) ? { not: selections[kind](value) } : selections[kind](value);
+  return several.has(kind) ? [...new Set(value.split(between))].map((one) => [kind, one]) : [[kind, value]];
+}
+
+/** Whether this label names several things of which one is enough */
+export const isEither = (condition: Condition) => partsOf(condition).length > 1;
+
+/** One label for both, if there can be one */
+export const eitherOf = (one: Condition, other: Condition): Condition | undefined =>
+  one[0] === other[0] && several.has(one[0] as Kind) ? [one[0], partsOf([one[0], `${one[1]}${between}${other[1]}`]).map(([, value]) => value).join(between)] : undefined;
+
+/** What a photo has to fulfil for this label. Without “one or the other” is without both. */
+function selectionsFor(condition: Condition): Selection[] {
+  const parts = partsOf(condition).map(([kind, value]): Selection => selections[kind](value));
+  return leavesOut(condition) ? parts.map((not) => ({ not })) : parts.length > 1 ? [{ any: parts }] : parts;
 }
 
 /** A photo has only one of each of these, so two labels of the same kind mean one or the other. */
@@ -150,7 +168,7 @@ export const groupsOf = (conditions: Condition[]): Condition[][] =>
   Object.values(Object.groupBy(conditions, (condition, index) => choiceOf(condition) ?? `${condition[0]} ${index}`)).map((group) => group!);
 
 export const selectionsOf = (conditions: Condition[]): Selection[] =>
-  groupsOf(conditions).map((group) => (group.length > 1 ? { any: group.map(selectionOf) } : selectionOf(group[0])));
+  groupsOf(conditions).flatMap((group) => (group.length > 1 ? [{ any: group.flatMap(selectionsFor) }] : selectionsFor(group[0])));
 
 /** The condition that a suggestion stands for. Albums have pages of their own, so they are none. */
 export function conditionOf(selection: Selection): Condition | undefined {
@@ -217,11 +235,11 @@ export function remember({ condition, label }: Pick<Suggestion, 'condition' | 'l
   if (found) knownNames().set(key(found), label);
 }
 
-/** What a label says, if that is known without asking. */
-export function nameOf(condition: Condition): string | undefined {
-  const [kind, value] = plain(condition);
-  if (!leavesOut(condition)) return nameOfPlain(kind, value);
-  const name = nameOfPlain(kind, value);
+/** What a label says, if that is known without asking. `unknown` stands for one of several whose name is missing. */
+export function nameOf(condition: Condition, unknown?: string): string | undefined {
+  const names = partsOf(condition).map((part, _, all) => nameOfPlain(...part) ?? (all.length > 1 ? unknown : undefined));
+  const name = names.includes(undefined) ? undefined : names.join(` ${t.search.or} `);
+  if (!leavesOut(condition)) return name;
   return absenceOf(condition) ?? (name && t.search.leftOut(name));
 }
 
@@ -257,9 +275,9 @@ function nameOfPlain(kind: Kind, value: string): string | undefined {
 
 /** Asks for the names that are missing. A thing that is gone or hidden stays without one. */
 export async function learnNames(conditions: Condition[], signal?: AbortSignal) {
-  const missing = conditions.filter((condition) => !nameOf(condition));
+  const missing = conditions.flatMap(partsOf).filter((condition) => !nameOf(condition));
   if (!missing.length) return;
-  const query = new URLSearchParams({ selection: JSON.stringify({ all: missing.map((condition) => selectionOf(plain(condition))) }) });
+  const query = new URLSearchParams({ selection: JSON.stringify({ all: missing.flatMap(selectionsFor) }) });
   const { labels } = await ask<{ labels: { label?: string; condition: Selection }[] }>(`/api/v1/photos/labels?${query}`, { signal });
   for (const { label, condition } of labels) if (label) remember({ label, condition });
 }

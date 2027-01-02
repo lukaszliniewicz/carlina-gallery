@@ -184,7 +184,7 @@
       {#if filters.length}
         <div class="pills">
           {#each filters as condition (String(condition))}
-            {@const known = nameOf(condition)}
+            {@const known = nameOf(condition, learned ? t.search.gone : undefined)}
             {@const name = known ?? (learned ? t.search.gone : '…')}
             {@const other = turned(condition)}
             <div class="chosen" class:out={leavesOut(condition)}>

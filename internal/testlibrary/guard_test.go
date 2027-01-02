@@ -101,6 +101,7 @@ func TestPagesThatRequestsRead(t *testing.T) {
 		{"photos of an album", 43000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"album":"%s"}`, testlibrary.ID("album", 1))}), 200},
 		{"photos of a smart album", 15000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"album":"%s"}`, testlibrary.ID("smart album", 5))}), 200},
 		// Several processes look for them, and how far each gets ahead varies.
+		{"photos with one tag or another", 13000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"any":[{"tag":"%s","below":true},{"tag":"%s","below":true}]}`, testlibrary.ID("tag of library 1", 1), testlibrary.ID("tag of library 1", 2))}), 200},
 		{"photos with a tag or one below it", 26000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"tag":"%s","below":true}`, testlibrary.ID("tag of library 1", 1))}), 200},
 		{"photos without a tag", 16000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"not":{"tag":"%s"}}`, testlibrary.ID("tag of library 1", 1))}), 200},
 		{"photos of a rare camera and four stars", 75000, list(photolist.Query{Limit: 200, Selection: choose(t, `{"all":[{"camera":"X-T4"},{"rating":{"min":4}}]}`)}), 200},

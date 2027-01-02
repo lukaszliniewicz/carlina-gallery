@@ -21,7 +21,7 @@
   // The names are the same for every page, so they are not part of this one. This only says when they have come.
   const asked = new SvelteSet<string>();
   const labels = $derived(groupsOf(conditions).flatMap((group) => group.map((condition, index) => ({
-    condition, name: (asked.size, nameOf(condition)), missing: asked.has(String(condition)), or: index > 0, other: turned(condition)
+    condition, name: nameOf(condition, asked.has(String(condition)) ? t.search.gone : undefined), missing: asked.has(String(condition)), or: index > 0, other: turned(condition)
   }))));
 
   $effect(() => {

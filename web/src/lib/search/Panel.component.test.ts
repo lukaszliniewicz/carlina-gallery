@@ -98,6 +98,15 @@ describe('the window for a search', () => {
     expect(goto).toHaveBeenLastCalledWith('/?-in-album=a&-type=jpg');
   });
 
+  it('keeps the other one when one of two things is gone', async () => {
+    serve();
+    history.pushState({}, '', '/?in-album=a.or.gone');
+    const { user, go } = await open();
+    await user.click(await screen.findByRole('button', { name: 'Summer or No longer there' }));
+    await go();
+    expect(goto).toHaveBeenLastCalledWith('/?-in-album=a.or.gone');
+  });
+
   it('empties everything', async () => {
     serve();
     history.pushState({}, '', '/favourites?words=boats&tag=t&type=jpg');

@@ -61,6 +61,18 @@ describe('a line with conditions', () => {
     expect(field.value).toBe('');
   });
 
+  it('makes one label of two people with OR between them, who do not have to be in the same photo', async () => {
+    const server = serve();
+    const { user, field, options } = open();
+    await user.type(field, 'format:jpeg person:"John Smith" OR person:john');
+    await user.click(await screen.findByRole('option', { name: /^John\s*7/ }));
+    await waitFor(() => expect(options()).toEqual(['Photos: JPEG files, (John Smith or John)']));
+    const within = server.requests.filter(({ query }) => query.get('kind') === 'person' && query.has('selection')).map(({ query }) => query.get('selection'));
+    expect([...new Set(within)]).toEqual(['{"type":"jpg"}']);
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(goto.mock.calls).toEqual([['/?type=jpg&person=smith.or.one']]));
+  });
+
   it('waits for the names when somebody is quick', async () => {
     serve();
     const { user, field } = open();
