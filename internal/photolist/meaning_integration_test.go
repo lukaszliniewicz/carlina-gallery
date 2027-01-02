@@ -283,7 +283,7 @@ func TestASmartAlbumByMeaningIsTheSameEverywhere(t *testing.T) {
 	suggestions, err := repository.Suggestions(t.Context(), gallery.UserID, "Boats  ", "", selection(t, `{"meaning":"boats"}`))
 	want := []photolist.Suggestion{
 		{Kind: "meaning", Label: "Boats", Condition: map[string]any{"meaning": "Boats"}},
-		{Kind: "album", Label: "Boats", Condition: map[string]any{"album": album}},
+		{Kind: "album", Label: "Boats", Condition: map[string]any{"album": album}, Exact: true},
 	}
 	if err != nil || !reflect.DeepEqual(suggestions, want) {
 		t.Errorf("suggestions: %+v, %v", suggestions, err)

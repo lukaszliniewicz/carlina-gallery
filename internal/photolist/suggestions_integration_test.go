@@ -82,7 +82,11 @@ func suggested(t *testing.T, pool *pgxpool.Pool, userID, text, kind, within stri
 			t.Errorf("%s %s says %d photos, and %s finds %d", suggestion.Kind, suggestion.Label, suggestion.Photos, both, photos)
 		}
 		labels, err := photolist.New(pool).Labels(t.Context(), userID, string(condition))
-		if err != nil || len(labels) != 1 || labels[0].Kind != suggestion.Kind || !strings.EqualFold(labels[0].Label, suggestion.Label) || labels[0].Missing {
+		named := suggestion.Label
+		if suggestion.Kind == "place" {
+			named, _, _ = strings.Cut(named, " (") // Whether there are two of them is too much to ask for each label.
+		}
+		if err != nil || len(labels) != 1 || labels[0].Kind != suggestion.Kind || !strings.EqualFold(labels[0].Label, named) || labels[0].Missing {
 			t.Errorf("%s is called %+v, %v, and %s before", condition, labels, err, suggestion.Label)
 		}
 		found = append(found, fmt.Sprintf("%s %s %d", suggestion.Kind, suggestion.Label, suggestion.Photos))
@@ -207,6 +211,84 @@ func TestSuggestions(t *testing.T) {
 	}
 }
 
+// Many names begin with the same letters, and the frequent ones would hide the one
+// that somebody has written out.
+func TestAnExactNameComesFirst(t *testing.T) {
+	pool, gallery := openGallery(t)
+	photos := []testsupport.Photo{gallery.AddPhoto(t, testsupport.Original{Name: "0.jpg"}), gallery.AddPhoto(t, testsupport.Original{Name: "1.jpg"})}
+	for index, name := range []string{"Car", "Cart", "Cargo", "Carpet", "Cardinal", "Carnival", "Carol", "Carp", "Carrot", "Cartoon", "Carving", "Łódź", "Łódź by night"} {
+		testsupport.Exec(t, pool, `INSERT INTO carlina.file_keywords (keyword_id, library_id, path, ancestors) VALUES (md5($2)::uuid, $1::uuid, ARRAY[$2], '{}')`, gallery.LibraryID, name)
+		for _, photo := range photos[:min(len(photos), index+1)] {
+			testsupport.Exec(t, pool, `INSERT INTO carlina.revision_keywords (revision_id, keyword_id, library_id) VALUES ($1::uuid, md5($2)::uuid, $3::uuid)`, photo.RevisionID, name, gallery.LibraryID)
+		}
+	}
+	testsupport.Exec(t, pool, `INSERT INTO carlina.photo_tags SELECT asset_id, tag_id, origin FROM carlina.photo_tags_now`)
+	for text, want := range map[string]string{"car": "Car", " CAR ": "Car", "lodz": "Łódź", "carn": ""} {
+		suggestions, err := photolist.New(pool).Suggestions(t.Context(), gallery.UserID, text, "tag", photolist.Selection{})
+		if err != nil || len(suggestions) == 0 {
+			t.Fatalf("%q: %+v, %v", text, suggestions, err)
+		}
+		exact := ""
+		if suggestions[0].Exact {
+			exact = suggestions[0].Label
+		}
+		if exact != want || slices.ContainsFunc(suggestions[1:], func(one photolist.Suggestion) bool { return one.Exact }) {
+			t.Errorf("%q: %+v, want %q alone as the exact one", text, suggestions, want)
+		}
+	}
+}
+
+func TestThingsOfTheSameNameAreToldApart(t *testing.T) {
+	pool, gallery := openGallery(t)
+	addPlaces(t, pool)
+	testsupport.Exec(t, pool, `
+		INSERT INTO carlina.places (place_id, name, other_names, search, country, region_id, population, position) VALUES
+			(2, 'Opolskie', '{}', 'opolskie', 'PL', 2, 0, NULL), (21, 'Hel', '{}', 'hel', 'PL', 2, 30, ST_MakePoint(17.90, 50.60)::geography)`)
+	photos := []testsupport.Photo{gallery.AddPhoto(t, testsupport.Original{Name: "0.jpg"}), gallery.AddPhoto(t, testsupport.Original{Name: "1.jpg"})}
+	locate(t, pool, photos[0], 18.80, 54.60)
+	locate(t, pool, photos[1], 17.90, 50.60)
+	makers := []string{gallery.UserID, gallery.AddMember(t, "second", "contributor")}
+	var names []string
+	for index, maker := range makers {
+		testsupport.Exec(t, pool, `
+			WITH album AS (INSERT INTO carlina.albums (library_id, created_by, private, name) VALUES ($1::uuid, $2::uuid, FALSE, 'Seaside') RETURNING album_id)
+			INSERT INTO carlina.album_photos (album_id, asset_id, position) SELECT album_id, $3::uuid, 1 FROM album`, gallery.LibraryID, maker, photos[index].AssetID)
+		name := ""
+		if err := pool.QueryRow(t.Context(), `SELECT display_name FROM carlina.users WHERE user_id = $1::uuid`, maker).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, "album Seaside ("+name+") 1")
+	}
+	// Both are in the same library, so its name would not help.
+	got := strings.Split(suggested(t, pool, gallery.UserID, "seaside", "", ""), ", ")
+	if slices.Sort(got); !slices.Equal(got, slices.Sorted(slices.Values(names))) {
+		t.Errorf("albums %q, want %q", got, names)
+	}
+	if got := suggested(t, pool, gallery.UserID, "hel", "", ""); got != "place Hel (Opolskie) 1, place Hel (Pomorskie) 1" && got != "place Hel (Pomorskie) 1, place Hel (Opolskie) 1" {
+		t.Errorf("towns: %s", got)
+	}
+}
+
+func TestAMakerStandsForAllItsCameras(t *testing.T) {
+	pool, gallery := openGallery(t)
+	for index, camera := range [][2]string{{"Canon", "EOS R6"}, {"CANON", "Canon EOS 5D"}, {"FUJIFILM", "X-T4"}, {"", "Scanner"}, {"", "Scanner 2"}} {
+		photo := gallery.AddPhoto(t, testsupport.Original{Name: strconv.Itoa(index) + ".jpg"})
+		testsupport.Exec(t, pool, `
+			INSERT INTO carlina.photo_details (revision_id, library_id, camera_make, camera_model)
+			SELECT revision_id, library_id, NULLIF($2, ''), $3 FROM carlina.asset_revisions WHERE revision_id = $1::uuid
+			ON CONFLICT (revision_id) DO UPDATE SET camera_make = EXCLUDED.camera_make, camera_model = EXCLUDED.camera_model`, photo.RevisionID, camera[0], camera[1])
+		testsupport.Relist(t, pool, photo.AssetID)
+	}
+	for text, want := range map[string]string{
+		"canon": "camera CANON 2, camera Canon EOS 5D 1, camera Canon EOS R6 1", "fuji": "camera FUJIFILM X-T4 1",
+		"x-t4": "camera FUJIFILM X-T4 1", "scanner": "camera Scanner 1, camera Scanner 2 1",
+	} {
+		if got := suggested(t, pool, gallery.UserID, text, "", ""); got != want {
+			t.Errorf("%q: %s, want %s", text, got, want)
+		}
+	}
+}
+
 // Most sources have a folder for the year.
 func TestAWinterBeginsInTheYearBefore(t *testing.T) {
 	pool, gallery := openGallery(t)
@@ -327,7 +409,7 @@ func TestLabelsNameEachPartOfASelection(t *testing.T) {
 	addPlaces(t, pool)
 	const unknown = `"00000000-0000-4000-8000-000000000001"`
 	labels, err := photolist.New(pool).Labels(t.Context(), gallery.UserID, `{"all":[{"place":11},{"place":99},{"tag":`+unknown+`},{"album":`+unknown+
-		`},{"folder":`+unknown+`,"subfolders":true},{"taken":"2024"},{"taken":"2024-07-19"},{"taken":{"from":"2024-01-01"}},{"camera":"X-T4"},{"favourite":"mine"},{"rating":{"min":4}},{"not":{"place":11}}]}`)
+		`},{"folder":`+unknown+`,"subfolders":true},{"taken":"2024"},{"taken":"2024-07-19"},{"taken":{"from":"2024-01-01"}},{"camera":"X-T4"},{"favourite":"mine"},{"rating":{"min":4}},{"not":{"place":11}},{"not":{"tag":`+unknown+`}},{"not":{"type":"jpg"}},{"not":{"all":[{"place":11}]}}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +419,9 @@ func TestLabelsNameEachPartOfASelection(t *testing.T) {
 		`{"kind":"folder","condition":{"folder":` + unknown + `,"subfolders":true},"missing":true},{"kind":"date","label":"2024","condition":{"taken":"2024"}},` +
 		`{"kind":"date","label":"19 July 2024","condition":{"taken":"2024-07-19"}},{"kind":"date","condition":{"taken":{"from":"2024-01-01"}}},` +
 		`{"kind":"camera","label":"X-T4","condition":{"camera":"X-T4"}},{"kind":"favourite","condition":{"favourite":"mine"}},` +
-		`{"kind":"rating","condition":{"rating":{"min":4}}},{"kind":"not","condition":{"not":{"place":11}}}]`; string(got) != want {
+		`{"kind":"rating","condition":{"rating":{"min":4}}},{"kind":"place","label":"Hel","condition":{"not":{"place":11}},"not":true},` +
+		`{"kind":"tag","condition":{"not":{"tag":` + unknown + `}},"missing":true,"not":true},{"kind":"type","condition":{"not":{"type":"jpg"}},"not":true},` +
+		`{"kind":"not","condition":{"not":{"all":[{"place":11}]}},"not":true}]`; string(got) != want {
 		t.Errorf("labels %s\nwant %s", got, want)
 	}
 	for text, want := range map[string]int{"": 0, `{"all":[]}`: 0, `{"place":11}`: 1} {

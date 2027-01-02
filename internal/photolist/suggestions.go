@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -30,6 +31,8 @@ type Suggestion struct {
 	// missing if there are more than a thousand, because counting them takes longer
 	// than typing the next letter, and for everything about meaning.
 	Photos int `json:"photos,omitempty"`
+	// Exact says that one of its names is just what somebody has typed.
+	Exact bool `json:"exact,omitempty"`
 	// Unused says that this person sees no photo with it. Only tags come without
 	// one, and only where somebody looks for a tag to give.
 	Unused bool `json:"unused,omitempty"`
@@ -94,7 +97,7 @@ var kinds = []kind{
 type candidate struct {
 	thing
 	kind string
-	// rank is how well it fits, 0 is best.
+	// rank is how well it fits, or without a text its place among those of its kind.
 	rank int
 	// often is in how many photos of the sample it is.
 	often int
@@ -173,7 +176,9 @@ func (repository *Repository) Suggestions(ctx context.Context, userID, text, wan
 			if one.photos > maximumCount || len(search.rankings) > 0 {
 				one.photos = 0
 			}
-			suggestions = append(suggestions, Suggestion{one.kind, one.label, one.condition, one.photos, unused})
+			suggestions = append(suggestions, Suggestion{
+				Kind: one.kind, Label: one.label, Condition: one.condition, Photos: one.photos, Exact: text != "" && one.rank == exactly, Unused: unused,
+			})
 		}
 		return nil
 	})
@@ -193,7 +198,7 @@ func (search *search) candidates(ctx context.Context, text, wanted string) ([]ca
 			return nil, err
 		}
 		for _, thing := range things {
-			if rank := fits(thing.search, text); rank >= 0 {
+			if rank := fits(thing.search, text); rank < nowhere {
 				found = append(found, candidate{thing: thing, kind: kind.name, rank: rank})
 			}
 		}
@@ -251,19 +256,28 @@ func (search *search) candidates(ctx context.Context, text, wanted string) ([]ca
 	return found, nil
 }
 
-// fits says how well one of the names in a text fits: 0 if it begins with what
-// somebody has typed, 1 if a word in it does, 2 if it is anywhere, and -1 if it is
-// not there.
+// How well a name fits what somebody has typed, the best first.
+const (
+	exactly = iota
+	atTheBeginning
+	atAWord
+	anywhere
+	nowhere
+)
+
+// fits says how well the best of the names in a text fits.
 func fits(names, typed string) int {
 	switch {
+	case strings.Contains("\n"+names+"\n", "\n"+typed+"\n"):
+		return exactly
 	case strings.Contains("\n"+names, "\n"+typed):
-		return 0
+		return atTheBeginning
 	case strings.Contains(names, " "+typed):
-		return 1
+		return atAWord
 	case strings.Contains(names, typed):
-		return 2
+		return anywhere
 	}
-	return -1
+	return nowhere
 }
 
 func (search *search) sample(ctx context.Context) ([]string, error) {
@@ -305,22 +319,6 @@ func (search *search) count(ctx context.Context, condition any, limit int) (int,
 	return pgx.CollectExactlyOneRow(rows, pgx.RowTo[int])
 }
 
-// things reads things from rows with an ID, a label, known and smart.
-// The condition is {condition: ID}.
-func (search *search) things(ctx context.Context, condition, sql string, arguments ...any) ([]thing, error) {
-	rows, _ := search.transaction.Query(ctx, sql, arguments...)
-	var things []thing
-	var id, label string
-	var known, smart bool
-	_, err := pgx.ForEachRow(rows, []any{&id, &label, &known, &smart}, func() error {
-		things = append(things, thing{
-			label: label, search: placenames.Searchable(label), condition: map[string]any{condition: id}, keys: []string{id}, known: known, smart: smart,
-		})
-		return nil
-	})
-	return things, err
-}
-
 // tags are one for each name, as in lists. Every member of a library may see the
 // tags that it has. The keywords of files are only on their photos.
 func (search *search) tags(ctx context.Context) ([]thing, error) {
@@ -340,16 +338,39 @@ func (search *search) tags(ctx context.Context) ([]thing, error) {
 }
 
 func (search *search) uploaders(ctx context.Context) ([]thing, error) {
-	return search.things(ctx, "uploader", `
-		SELECT user_id::text, display_name, FALSE, FALSE FROM carlina.users
+	rows, _ := search.transaction.Query(ctx, `
+		SELECT user_id::text, display_name FROM carlina.users
 		WHERE user_id IN (SELECT user_id FROM carlina.library_memberships WHERE library_id = ANY($1::uuid[])) ORDER BY 2, 1`, search.libraries())
+	var things []thing
+	var id, name string
+	_, err := pgx.ForEachRow(rows, []any{&id, &name}, func() error {
+		things = append(things, thing{label: name, search: placenames.Searchable(name), condition: map[string]any{"uploader": id}, keys: []string{id}})
+		return nil
+	})
+	return things, err
 }
 
+// albums say in which library they are, or who made them, if there are two of the
+// same name.
 func (search *search) albums(ctx context.Context) ([]thing, error) {
-	return search.things(ctx, "album", `
-		SELECT album.album_id::text, album.name, `+MayChangeAlbumSQL+`, album.selection IS NOT NULL FROM carlina.albums AS album
+	rows, _ := search.transaction.Query(ctx, `
+		SELECT album.album_id::text, album.name, `+MayChangeAlbumSQL+`, album.selection IS NOT NULL, library.name, maker.display_name FROM carlina.albums AS album
 		JOIN carlina.library_memberships AS membership ON membership.library_id = album.library_id AND membership.user_id = $2::uuid
+		JOIN carlina.libraries AS library ON library.library_id = album.library_id
+		JOIN carlina.users AS maker ON maker.user_id = album.created_by
 		WHERE album.library_id = ANY($1::uuid[]) AND `+VisibleAlbumSQL+` ORDER BY 2, 1`, search.libraries(), search.userID)
+	var things []thing
+	var libraries, makers []string
+	var id, name, library, maker string
+	var known, smart bool
+	_, err := pgx.ForEachRow(rows, []any{&id, &name, &known, &smart, &library, &maker}, func() error {
+		things = append(things, thing{label: name, search: placenames.Searchable(name), condition: map[string]any{"album": id}, keys: []string{id}, known: known, smart: smart})
+		libraries, makers = append(libraries, library), append(makers, maker)
+		return nil
+	})
+	distinguish(things, libraries)
+	distinguish(things, makers)
+	return things, err
 }
 
 // folders are found by their own name. The label has the folders above, because
@@ -392,23 +413,34 @@ func (search *search) folders(ctx context.Context) ([]thing, error) {
 	return things, nil
 }
 
-// distinguish adds something to the labels that are there more than once.
+// distinguish adds something to the labels that are there more than once, if it
+// tells them apart.
 func distinguish(things []thing, by []string) {
-	same := map[string]int{}
-	for _, thing := range things {
-		same[thing.label]++
+	differences := map[string]map[string]bool{}
+	for index, thing := range things {
+		if differences[thing.label] == nil {
+			differences[thing.label] = map[string]bool{}
+		}
+		differences[thing.label][by[index]] = true
 	}
 	for index := range things {
-		if thing := &things[index]; same[thing.label] > 1 && thing.label != by[index] {
+		if thing := &things[index]; len(differences[thing.label]) > 1 && by[index] != "" && thing.label != by[index] {
 			thing.label += " (" + by[index] + ")"
 		}
 	}
 }
 
+// cameras are found by the model alone and with the maker. A maker of several
+// cameras has the photos of all of them.
 func (search *search) cameras(ctx context.Context) ([]thing, error) {
 	rows, _ := search.transaction.Query(ctx, `SELECT DISTINCT model, maker FROM `+camerasSQL+` AS camera ORDER BY 1, 2`, search.libraries())
 	var things []thing
-	known := map[string]int{}
+	type brand struct {
+		name    string
+		cameras []int
+		keys    []string
+	}
+	known, brands := map[string]int{}, map[string]brand{}
 	var model, maker string
 	_, err := pgx.ForEachRow(rows, []any{&model, &maker}, func() error {
 		label := model
@@ -420,16 +452,30 @@ func (search *search) cameras(ctx context.Context) ([]thing, error) {
 		if !found {
 			index = len(things)
 			known[strings.ToLower(label)] = index
-			things = append(things, thing{label: label, search: placenames.Searchable(label), condition: map[string]any{"camera": label}})
+			things = append(things, thing{label: label, search: placenames.Searchable(label + "\n" + model), condition: map[string]any{"camera": label}})
 		}
-		things[index].keys = append(things[index].keys, model+"\n"+maker)
+		key := model + "\n" + maker
+		things[index].keys = append(things[index].keys, key)
+		made := brands[strings.ToLower(maker)]
+		made.name, made.keys = cmp.Or(made.name, maker), append(made.keys, key)
+		if !slices.Contains(made.cameras, index) {
+			made.cameras = append(made.cameras, index)
+		}
+		brands[strings.ToLower(maker)] = made
 		return nil
 	})
+	for _, name := range slices.Sorted(maps.Keys(brands)) {
+		_, isCamera := known[name]
+		if made := brands[name]; name != "" && !isCamera && len(made.cameras) > 1 {
+			things = append(things, thing{label: made.name, search: placenames.Searchable(made.name), condition: map[string]any{"camera": made.name}, keys: made.keys})
+		}
+	}
 	return things, err
 }
 
 // places are the towns with photos, and the regions and countries with all photos
-// of their towns, by the names that this person may know.
+// of their towns, by the names that this person may know. If there are two of the
+// same name, their labels say where they are.
 func (search *search) places(ctx context.Context) ([]thing, error) {
 	rows, _ := search.transaction.Query(ctx, `
 		SELECT used.library_id || ' ' || used.place_id, shown.place_id, shown.name, shown.search,
@@ -441,31 +487,35 @@ func (search *search) places(ctx context.Context) ([]thing, error) {
 		LEFT JOIN carlina.places AS region ON region.place_id = shown.region_id
 		ORDER BY shown.name, used.place_id, used.library_id`, search.libraries(), search.userID)
 	var things []thing
+	var within []string
 	known := map[any]int{}
-	add := func(key, kind string, id any, name, search string) {
+	add := func(key, kind string, id any, name, search, in string) {
 		index, found := known[id]
 		if !found {
 			index = len(things)
 			known[id] = index
 			things = append(things, thing{label: name, search: search, condition: map[string]any{kind: id}})
+			within = append(within, in)
 		}
 		things[index].keys = append(things[index].keys, key)
 	}
 	var key, town, townSearch, region, regionSearch, code string
 	var townID, regionID int
 	_, err := pgx.ForEachRow(rows, []any{&key, &townID, &town, &townSearch, &regionID, &region, &regionSearch, &code}, func() error {
+		country, found := countries()[code]
 		// Berlin is a town and a region. The region has all photos of the town.
 		if town != region {
-			add(key, "place", townID, town, townSearch)
+			add(key, "place", townID, town, townSearch, cmp.Or(region, country.name))
 		}
 		if region != "" {
-			add(key, "place", regionID, region, regionSearch)
+			add(key, "place", regionID, region, regionSearch, country.name)
 		}
-		if country, found := countries()[code]; found {
-			add(key, "country", code, country.name, country.search)
+		if found {
+			add(key, "country", code, country.name, country.search, "")
 		}
 		return nil
 	})
+	distinguish(things, within)
 	return things, err
 }
 
@@ -497,7 +547,7 @@ var countries = sync.OnceValue(func() map[string]country {
 func countriesNamed(typed string) []string {
 	var codes []string
 	for code, country := range countries() {
-		if rank := fits(country.search, typed); rank == 0 || rank == 1 {
+		if fits(country.search, typed) <= atAWord {
 			codes = append(codes, code)
 		}
 	}
@@ -597,6 +647,8 @@ type Label struct {
 	Missing bool `json:"missing,omitempty"`
 	// Or says that a photo needs either this one or the one before.
 	Or bool `json:"or,omitempty"`
+	// Not says that the condition leaves out what the label names.
+	Not bool `json:"not,omitempty"`
 }
 
 // kindOf is the kind that has the names for a condition.
@@ -647,6 +699,14 @@ func (search *search) label(ctx context.Context, condition json.RawMessage) (Lab
 	var given map[string]json.RawMessage
 	if err := json.Unmarshal(condition, &given); err != nil {
 		return Label{}, err
+	}
+	if inside, leavesOut := given["not"]; leavesOut {
+		label, err := search.label(ctx, inside)
+		if label.Not || slices.Contains([]string{"all", "any"}, label.Kind) {
+			label = Label{Kind: "not"} // no single thing
+		}
+		label.Condition, label.Not = condition, true
+		return label, err
 	}
 	label := Label{Condition: condition}
 	for name := range given {

@@ -177,6 +177,15 @@ describe('search', () => {
     expect(sentence([{ condition: { country: 'PL' }, label: 'Poland' }, { condition: { person: null } }])).toBe('Poland, Faces without a name');
   });
 
+  it('say what an album leaves out', () => {
+    expect(sentence([
+      { condition: { person: 'j' }, label: 'John' }, { condition: { not: { tag: 'm' } }, label: 'Meme' }, { condition: { not: { type: 'heic' } } }, { condition: { not: { located: true } } },
+      { condition: { not: { camera: 'Xiaomi' } }, label: 'Xiaomi' }, { condition: { not: { tag: 'x' } }, missing: true }
+    ])).toBe('John, not Meme, not HEIC files, Without a place, not Xiaomi, No longer there');
+    // The name belongs to the tag itself, and not to its opposite.
+    expect(nameOf(['tag', 'm'])).toBe('Meme');
+  });
+
   it('have words for a part of the map and for a day from which on photos count', () => {
     expect(sentence([
       { condition: { place: { west: 18, south: 54, east: 19, north: 55 } } }, { condition: { taken: '2024' }, label: '2024' }, { condition: { added: { from: '2026-11-29' } } }

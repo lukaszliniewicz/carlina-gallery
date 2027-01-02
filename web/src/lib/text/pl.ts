@@ -964,6 +964,7 @@ export const pl: Text = {
     remove: (label) => `Usuń: ${label}`,
     area: 'Fragment mapy',
     or: 'lub',
+    not: (label) => `oprócz: ${label}`,
     gone: 'Już nie istnieje',
     all: 'Zaznacz wszystkie',
     keep: 'Zachowaj jako album',

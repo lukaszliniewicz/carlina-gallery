@@ -995,6 +995,8 @@ export const en = {
     remove: (label: string) => `Remove ${label}`,
     area: 'Part of the map',
     or: 'or',
+    /** In the middle of a sentence */
+    not: (label: string) => `not ${label}`,
     gone: 'No longer there',
     all: 'Choose all',
     keep: 'Keep as an album',
