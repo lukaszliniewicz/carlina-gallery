@@ -30,10 +30,12 @@ const (
 	maximumChangeTime = 20 * time.Minute
 
 	progressType = "application/x-ndjson"
-	// How often a line about the progress is written, at most and at least. Proxies
-	// close a connection that is silent for a minute.
-	progressPause   = 500 * time.Millisecond
-	progressSilence = 15 * time.Second
+	// progressPause is between two lines about the progress.
+	progressPause = 500 * time.Millisecond
+	// longestSilence is for every answer that takes a while. Proxies close a connection that
+	// is silent for a minute. Firefox does so after 5 seconds if the network of its computer
+	// has just changed, and a container that starts there is enough for that.
+	longestSilence = 4 * time.Second
 )
 
 // askAboutPhotos is for questions whose photos do not fit into an address.
@@ -137,7 +139,7 @@ func writeProgress(writer http.ResponseWriter) (report func(photochanges.Progres
 			case <-ticker.C:
 			}
 			progress := latest.Load()
-			if progress == nil || (progress == written || !progress.Changed) && time.Since(last) < progressSilence {
+			if progress == nil || (progress == written || !progress.Changed) && time.Since(last) < longestSilence/2 {
 				continue
 			}
 			if !started {
@@ -156,6 +158,17 @@ func writeProgress(writer http.ResponseWriter) (report func(photochanges.Progres
 		<-stopped
 		return started
 	})
+}
+
+// keepInTouch is for work that takes a while and cannot say how far it is. What is written
+// after finish is the last line then. Whoever does not ask for lines gets only the answer.
+func keepInTouch(writer http.ResponseWriter, request *http.Request) (finish func() bool) {
+	if !strings.Contains(request.Header.Get("Accept"), progressType) {
+		return func() bool { return false }
+	}
+	report, finish := writeProgress(writer)
+	report(photochanges.Progress{})
+	return finish
 }
 
 // readAboutPhotos checks who asks, and reads what about.

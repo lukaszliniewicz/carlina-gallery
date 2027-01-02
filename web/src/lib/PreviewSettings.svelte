@@ -31,7 +31,7 @@
     <fieldset disabled={!status || busy}>
       <legend>{t.previewSettings.question}</legend>
       <p>{t.previewSettings.help}</p>
-      <Choices {auth} {previews} />
+      <Choices {previews} />
       <div class="actions"><button class="primary-action" type="submit" disabled={!changed}>{t.common.save}</button></div>
     </fieldset>
     {#if saved && !changed}<p class="form-message success" role="status">{t.previewSettings.saved}</p>{/if}

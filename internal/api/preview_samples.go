@@ -150,6 +150,8 @@ func registerPreviewSampleRoutes(mux *routes, dependencies Dependencies) {
 		_ = http.NewResponseController(writer).SetWriteDeadline(time.Now().Add(samplesTime + 30*time.Second))
 		ctx, cancel := context.WithTimeout(request.Context(), samplesTime)
 		defer cancel()
+		finish := keepInTouch(writer, request)
+		defer finish()
 
 		// The worker may be busy, so this stays within what it leaves to others.
 		here, err := computer.Look(dependencies.Config.PreviewDirectory)
@@ -179,6 +181,7 @@ func registerPreviewSampleRoutes(mux *routes, dependencies Dependencies) {
 			// Its file is gone or has changed since the last scan, so another one has its turn.
 			wanted.Not = append(wanted.Not, photo)
 		}
+		finish()
 		switch {
 		case errors.Is(err, previews.ErrNotFound), errors.Is(err, catalog.ErrNotFound):
 			writeError(writer, request, http.StatusNotFound, "no_photos", "there is no photo to compare")

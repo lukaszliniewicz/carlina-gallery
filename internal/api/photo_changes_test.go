@@ -113,16 +113,16 @@ func TestALongChangeSaysHowFarItIs(t *testing.T) {
 			}
 		}, nil, 200, `{"done":1000,"of":9000}` + "\n" + `{"done":4000,"of":9000}` + "\n" + `{"done":6000,"of":9000}` + "\n" + `{"done":9000,"of":9000}` + "\n" + result},
 		"one long step": {progressType, func(report func(photochanges.Progress)) {
-			step(report, 0, false, time.Second)
+			step(report, 0, false, 900*time.Millisecond)
 			step(report, 1000, true, 40*time.Second)
-		}, nil, 200, strings.Repeat(`{"done":1000,"of":9000}`+"\n", 3) + result},
-		"nobody lets go of the photos": {progressType, func(report func(photochanges.Progress)) { step(report, 0, false, 20*time.Second) }, nil, 200,
+		}, nil, 200, strings.Repeat(`{"done":1000,"of":9000}`+"\n", 20) + result},
+		"nobody lets go of the photos": {progressType, func(report func(photochanges.Progress)) { step(report, 0, false, 3*time.Second) }, nil, 200,
 			`{"done":0,"of":9000}` + "\n" + result},
 		"a short change": {progressType, func(report func(photochanges.Progress)) { step(report, 9000, true, 100*time.Millisecond) }, nil, 200, result},
 		"another number": {progressType, nil, photolist.OtherNumber(815), 409, `"photos":815`},
-		"signed out": {progressType, func(report func(photochanges.Progress)) { step(report, 1000, false, 5*time.Second) }, photochanges.ErrSignedOut, 401,
+		"signed out": {progressType, func(report func(photochanges.Progress)) { step(report, 1000, false, time.Second) }, photochanges.ErrSignedOut, 401,
 			`"code":"authentication_required"`},
-		"signed out after a while": {progressType, func(report func(photochanges.Progress)) { step(report, 0, false, 20*time.Second) }, photochanges.ErrSignedOut, 200,
+		"signed out after a while": {progressType, func(report func(photochanges.Progress)) { step(report, 0, false, 3*time.Second) }, photochanges.ErrSignedOut, 200,
 			`{"done":0,"of":9000}` + "\n" + `{"error":{"code":"authentication_required",`},
 		"nobody asks for it": {"application/json", func(report func(photochanges.Progress)) { step(report, 1000, true, 40*time.Second) }, nil, 200, result},
 	} {

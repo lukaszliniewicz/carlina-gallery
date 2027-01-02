@@ -1,4 +1,4 @@
-import { ask } from '../request';
+import { ask, follow } from '../request';
 import { APIError } from '../auth';
 import { settingsProblem } from '../settings-api';
 import { t } from '../text';
@@ -40,14 +40,14 @@ const one = (key: string) => `${at}/providers/${encodeURIComponent(key)}`;
 export const providers = async () => (await ask<{ providers: Provider[] }>(at)).providers;
 
 export const connect = (provider: { kind: Kind; endpoint?: string; credential?: string; model?: { id: string }; timeout_seconds?: number } & Options) =>
-  ask<Provider>(`${at}/providers`, { method: 'POST', body: provider });
+  follow<Provider>(`${at}/providers`, provider);
 
 export const change = (key: string, provider: { name: string; endpoint: string; timeout_seconds: number; credential?: string } & Options) =>
   ask<Provider>(one(key), { method: 'PUT', body: provider });
 
-export const check = (key: string) => ask<Provider>(`${one(key)}/check`, { method: 'POST' });
+export const check = (key: string) => follow<Provider>(`${one(key)}/check`);
 
-export const testSpeed = (key: string) => ask<Provider>(`${one(key)}/speed`, { method: 'POST' });
+export const testSpeed = (key: string) => follow<Provider>(`${one(key)}/speed`);
 
 export const remove = (key: string) => ask<void>(one(key), { method: 'DELETE' });
 

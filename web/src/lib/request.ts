@@ -30,7 +30,7 @@ export function ask<T>(path: string, options: {
 /** The connection broke while the server was at work. It goes on, and nobody knows yet what comes of it. */
 export class BrokenOff extends Error {}
 
-/** The server says something at least every 15 seconds. A proxy can keep a connection open that leads nowhere any more. */
+/** The server says something every few seconds. A proxy can keep a connection open that leads nowhere any more. */
 const silence = 45_000;
 
 async function next(reader: ReadableStreamDefaultReader<string>) {
@@ -66,16 +66,19 @@ export async function* lines<T>(path: string, body: unknown, signal?: AbortSigna
     const lines = (rest + value).split('\n');
     rest = lines.pop() ?? '';
     for (const line of lines.filter(Boolean)) {
-      const said = JSON.parse(line) as T | { error: { code: string; message: string } };
-      if (said && typeof said === 'object' && 'error' in said) throw new Stopped(said.error.message, response.status, said.error.code);
+      const said = JSON.parse(line) as T | { error: { code: string; message: string; [more: string]: unknown } };
+      if (said && typeof said === 'object' && 'error' in said) throw new Stopped(said.error.message, response.status, said.error.code, said.error);
       yield said as T;
     }
     ended = done;
   }
 }
 
-/** For work that may take minutes. The server says how far it is, and the last line is its answer. */
-export async function follow<T>(path: string, body: unknown, onprogress: (done: number, all: number) => void): Promise<T> {
+/**
+ * For work that may take minutes. The server says how far it is, and the last line is its answer.
+ * It is also for what takes seconds: Firefox gives up a silent request when the network changes.
+ */
+export async function follow<T>(path: string, body?: unknown, onprogress: (done: number, all: number) => void = () => {}): Promise<T> {
   let answer: T | undefined;
   for await (const said of lines<T | { done: number; of: number }>(path, body)) {
     if (said && typeof said === 'object' && 'of' in said) onprogress(said.done, said.of);

@@ -1,7 +1,7 @@
 <!-- One photo in two qualities on the whole screen: with a line between them that moves, or side by side. -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { APIError, type AuthenticatedSession } from '../auth';
+  import { APIError } from '../auth';
   import { fileSize } from '../photos/facts';
   import { fit, keepInside, zoom, type Box, type Point } from '../photos/zoom';
   import { t } from '../text';
@@ -11,8 +11,7 @@
   type Side = 'left' | 'right';
   type Choice = { format: Format; quality: Quality };
 
-  let { auth, chosen, onchoose, onclose }: {
-    auth: AuthenticatedSession;
+  let { chosen, onchoose, onclose }: {
     /** What somebody has chosen so far. It is beside the original at first. */
     chosen: Choice;
     onchoose: (choice: Choice) => void;
@@ -73,7 +72,7 @@
 
   /** Nothing comes of it if somebody has closed this, or wants another photo, before it had its turn. */
   function make(turn: number, format: Format, photo: { asset_id?: string; not?: string[] }) {
-    const made = last.then(() => (turn === request ? makeSamples(auth.csrf_token, format, { ...photo, quality: own }) : undefined));
+    const made = last.then(() => (turn === request ? makeSamples(format, { ...photo, quality: own }) : undefined));
     last = made.catch(() => undefined);
     return made;
   }

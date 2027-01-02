@@ -41,7 +41,7 @@
 
 <form class="settings-form" onsubmit={save}>
   <fieldset disabled={!previews.status || previews.busy}>
-    <Choices {auth} {previews} />
+    <Choices {previews} />
     <div class="actions"><button class="primary-action" type="submit">{t.setup.next}</button></div>
   </fieldset>
   {#if previews.problem}<p class="form-message error" role="alert">{previews.problem}</p>{/if}

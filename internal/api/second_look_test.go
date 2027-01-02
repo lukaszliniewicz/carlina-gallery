@@ -97,7 +97,7 @@ func TestASecondLook(t *testing.T) {
 	}
 }
 
-// Some proxies give up when nothing comes for a minute, and a model needs a while to load.
+// Firefox may give up when nothing comes for 5 seconds, and a model needs a while to load.
 func TestASecondLookIsNeverSilentForLong(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -105,7 +105,7 @@ func TestASecondLookIsNeverSilentForLong(t *testing.T) {
 		response := httptest.NewRecorder()
 		stub.handler(t).ServeHTTP(response, authenticatedRequest(http.MethodPost, "/api/v1/photos/looks", lookQuestion, true))
 		body := response.Body.String()
-		if strings.ReplaceAll(body, "{}\n", "") != lookAnswer || strings.Count(body, "{}\n") < 6 || strings.HasSuffix(body, "{}\n") {
+		if strings.ReplaceAll(body, "{}\n", "") != lookAnswer || strings.Count(body, "{}\n") < 12 || strings.HasSuffix(body, "{}\n") {
 			t.Errorf("the answer was %s", body)
 		}
 	})

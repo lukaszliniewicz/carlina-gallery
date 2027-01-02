@@ -19,13 +19,8 @@ type SecondLook interface {
 	Look(ctx context.Context, actor search.Actor, request secondlook.Request, listener secondlook.Listener) (secondlook.Ended, error)
 }
 
-const (
-	// lookSilence is how long nothing comes while a model is loaded. Some proxies give up
-	// after a minute without a word.
-	lookSilence = 10 * time.Second
-	// lookWriteTime is how long a browser may take for one line.
-	lookWriteTime = 30 * time.Second
-)
+// lookWriteTime is how long a browser may take for one line.
+const lookWriteTime = 30 * time.Second
 
 func registerSecondLookRoutes(mux *routes, dependencies Dependencies) {
 	mux.HandleFunc("GET /api/v1/photos/looks", showList(dependencies, nil, func(request *http.Request, userID string, _ url.Values) (any, error) {
@@ -90,7 +85,7 @@ func (lines *lines) begin(first any) {
 	lines.writer.Header().Set("X-Accel-Buffering", "no") // nginx would collect the lines
 	lines.write(first)
 	go func() {
-		ticker := time.NewTicker(lookSilence / 2)
+		ticker := time.NewTicker(longestSilence / 2)
 		defer ticker.Stop()
 		for {
 			select {
@@ -105,7 +100,7 @@ func (lines *lines) begin(first any) {
 
 func (lines *lines) fill() {
 	lines.mutex.Lock()
-	silent := time.Since(lines.latest) >= lookSilence/2
+	silent := time.Since(lines.latest) >= longestSilence/2
 	lines.mutex.Unlock()
 	if silent {
 		lines.write(struct{}{})
