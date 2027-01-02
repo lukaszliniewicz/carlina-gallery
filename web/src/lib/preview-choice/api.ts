@@ -1,4 +1,5 @@
 import { fileSize } from '../photos/facts';
+import { follow } from '../request';
 import { settingsRequest } from '../settings-api';
 
 export const qualities = ['compact', 'balanced', 'fine'] as const;
@@ -41,5 +42,5 @@ export const roughSize = (bytes: number) => fileSize(Number(bytes.toPrecision(2)
 export const getMeanings = () => settingsRequest<Meanings>('previews/choices?numbers=true');
 
 /** The previews of one photo in every quality with a name, and in `quality`. `not` names photos that were shown already. */
-export const makeSamples = (csrfToken: string, format: Format, photo: { asset_id?: string; not?: string[]; quality?: Quality }) =>
-  settingsRequest<Samples>('previews/samples', { method: 'POST', csrfToken, body: { format, ...photo } });
+export const makeSamples = (format: Format, photo: { asset_id?: string; not?: string[]; quality?: Quality }) =>
+  follow<Samples>('/api/v1/admin/settings/previews/samples', { format, ...photo });

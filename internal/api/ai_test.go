@@ -12,6 +12,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/lukaszliniewicz/carlina-gallery/internal/aisettings"
 	"github.com/lukaszliniewicz/carlina-gallery/internal/config"
@@ -33,6 +35,8 @@ type stubAISettings struct {
 	actor     settings.Actor
 	connected aisettings.NewProvider
 	changed   aisettings.ProviderChange
+	// wait is how long a test of a provider takes.
+	wait time.Duration
 }
 
 func (stub *stubAISettings) Providers(context.Context) ([]aisettings.Provider, error) {
@@ -42,6 +46,7 @@ func (stub *stubAISettings) Providers(context.Context) ([]aisettings.Provider, e
 
 func (stub *stubAISettings) Connect(_ context.Context, actor settings.Actor, input aisettings.NewProvider) (aisettings.Provider, error) {
 	stub.calls, stub.actor, stub.connected = append(stub.calls, "connect"), actor, input
+	time.Sleep(stub.wait)
 	return stub.provider, stub.err
 }
 
@@ -263,6 +268,42 @@ func TestTheQueueGoesOnWithAProviderThatWorksAgain(t *testing.T) {
 		if response.Code >= 300 || entries.last != test.last {
 			t.Errorf("%s: %d, the queue did %q", name, response.Code, entries.last)
 		}
+	}
+}
+
+// A model may need a while to load. Firefox gives up a silent request after 5 seconds if the
+// network of its computer has changed.
+func TestATestOfAProviderIsNeverSilentForLong(t *testing.T) {
+	t.Parallel()
+	const line = `{"done":0,"of":0}` + "\n"
+	missing := &aisettings.TestError{Problem: aisettings.ProblemModelNotFound, Models: []string{"a", "b"}}
+	for name, test := range map[string]struct {
+		accept string
+		wait   time.Duration
+		err    error
+		status int
+		lines  int
+		end    string
+	}{
+		"slow":                {progressType, 21 * time.Second, nil, http.StatusOK, 8, `"key":"home"`},
+		"slow and wrong":      {progressType, 21 * time.Second, missing, http.StatusOK, 8, `"models":["a","b"]`},
+		"fast":                {progressType, time.Second, nil, http.StatusCreated, 0, `"key":"home"`},
+		"fast and wrong":      {progressType, time.Second, missing, http.StatusUnprocessableEntity, 0, `"models":["a","b"]`},
+		"without signs of it": {"application/json", 21 * time.Second, nil, http.StatusCreated, 0, `"key":"home"`},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			handler := aiSettingsHandler(t, identity.SystemRoleAdmin, &stubAISettings{provider: aisettings.Provider{Key: "home"}, wait: test.wait, err: test.err}, &bytes.Buffer{})
+			response := httptest.NewRecorder()
+			request := authenticatedRequest(http.MethodPost, aiSettingsPath+"/providers", aiConnectBody, true)
+			request.Header.Set("Accept", test.accept)
+			handler.ServeHTTP(response, request)
+			body := response.Body.String()
+			end := strings.TrimLeft(strings.ReplaceAll(body, line, ""), "\n")
+			if response.Code != test.status || strings.Count(body, line) < test.lines || test.lines == 0 && strings.Contains(body, line) ||
+				!strings.Contains(end, test.end) || strings.Count(end, "\n") != 1 || !strings.HasSuffix(body, end) {
+				t.Errorf("%s: %d %s", name, response.Code, body)
+			}
+		})
 	}
 }
 

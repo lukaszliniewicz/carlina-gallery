@@ -1,6 +1,5 @@
 <!-- How the previews look: the choices, what is behind them, what they mean here, and a comparison on a photo. -->
 <script lang="ts">
-  import type { AuthenticatedSession } from '../auth';
   import { t } from '../text';
   import Explain from '../ui/Explain.svelte';
   import Icon from '../ui/Icon.svelte';
@@ -9,7 +8,7 @@
   import Compare from './Compare.svelte';
   import Meaning from './Meaning.svelte';
 
-  let { auth, previews }: { auth: AuthenticatedSession; previews: Previews } = $props();
+  let { previews }: { previews: Previews } = $props();
 
   const id = $props.id();
   let comparing = $state(false);
@@ -116,7 +115,7 @@
 
 {#if meanings}<Meaning {meanings} choice={previews.choice} now={previews.now} />{/if}
 {#if comparing}
-  <Compare {auth} chosen={previews.choice} onclose={() => (comparing = false)} onchoose={(chosen) => (previews.choice = { ...previews.choice, ...chosen })} />
+  <Compare chosen={previews.choice} onclose={() => (comparing = false)} onchoose={(chosen) => (previews.choice = { ...previews.choice, ...chosen })} />
 {/if}
 
 <style>

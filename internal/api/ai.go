@@ -179,7 +179,10 @@ func changeAISettings(writer http.ResponseWriter, request *http.Request, depende
 	// The answer waits for the provider, for longer than other answers may take.
 	// Test recorders have no deadline to set.
 	_ = http.NewResponseController(writer).SetWriteDeadline(time.Now().Add(aisettings.LongestTest + 30*time.Second))
+	finish := keepInTouch(writer, request)
+	defer finish()
 	result, err := change(settings.Actor{UserID: session.User.ID, SessionID: session.ID, RequestID: requestID(request)})
+	finish()
 	switch {
 	case err != nil:
 		writeAISettingsError(writer, request, dependencies, err)
