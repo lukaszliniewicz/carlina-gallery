@@ -5,7 +5,7 @@ import { fakeServer, status } from '../../test/fake-server';
 import { config, library, session as signedIn, uuid } from '../../test/fixtures';
 import { session } from '../session.svelte';
 import AISettings from './AISettings.svelte';
-import { extraOf } from './api';
+import { change, check, connect, extraOf, testSpeed } from './api';
 
 const path = '/api/v1/admin/settings/ai';
 const local = {
@@ -315,6 +315,20 @@ describe('AI providers', () => {
     show([local]);
     expect(await screen.findByRole('heading', { name: 'Search service' })).toBeTruthy();
     expect(screen.queryByText('Which model should search use?')).toBeNull();
+  });
+
+  it('takes signs of life from every test of a provider, and an error after them', async () => {
+    const lines = (...said: unknown[]) => () => new Response(said.map((line) => `${JSON.stringify(line)}\n`).join(''), { headers: { 'Content-Type': 'application/x-ndjson' } });
+    const working = { done: 0, of: 0 };
+    const one = `${path}/providers/second`;
+    const routes = [`POST ${path}/providers`, `PUT ${one}`, `POST ${one}/check`, `POST ${one}/speed`];
+    const server = fakeServer(Object.fromEntries(routes.map((route) => [route, lines(working, working, second)])));
+    const ask = () => [connect({ kind: 'second_look' }), change('second', { name: 'd1-2b', endpoint: '', timeout_seconds: 60 }), check('second'), testSpeed('second')];
+    expect(await Promise.all(ask())).toEqual([second, second, second, second]);
+    // Without them, Firefox gives up a model that has to be loaded first.
+    expect(routes.map((route) => server.calls(route)[0]?.headers.get('Accept'))).toEqual(routes.map(() => 'application/x-ndjson'));
+    for (const route of routes) server.on(route, lines(working, { error: { code: 'model_not_found', message: 'No', models: ['d3-mini'] } }));
+    for (const asked of ask()) await expect(asked).rejects.toMatchObject({ code: 'model_not_found', details: { models: ['d3-mini'] } });
   });
 
   it('takes only a JSON object as extra fields', () => {

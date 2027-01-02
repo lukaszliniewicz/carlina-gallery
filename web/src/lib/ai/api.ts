@@ -43,7 +43,7 @@ export const connect = (provider: { kind: Kind; endpoint?: string; credential?: 
   follow<Provider>(`${at}/providers`, provider);
 
 export const change = (key: string, provider: { name: string; endpoint: string; timeout_seconds: number; credential?: string } & Options) =>
-  ask<Provider>(one(key), { method: 'PUT', body: provider });
+  follow<Provider>(one(key), provider, undefined, 'PUT');
 
 export const check = (key: string) => follow<Provider>(`${one(key)}/check`);
 
