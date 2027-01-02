@@ -228,7 +228,7 @@ func (parser *parser) condition(name string, given fields, depth int) (condition
 	case "located":
 		return yesOrNo(given, name, func(search *search) string { return search.located("TRUE") })
 	case "has":
-		return has(given)
+		return parser.has(given)
 	case "camera":
 		return parser.withText(given, name, (*search).camera)
 	case "type":

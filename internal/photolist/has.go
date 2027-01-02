@@ -39,7 +39,7 @@ var anything = map[string]func(search *search) string{
 	},
 }
 
-func has(given fields) (condition, error) {
+func (parser *parser) has(given fields) (condition, error) {
 	var what string
 	if err := given.take("has", &what); err != nil {
 		return nil, err
@@ -48,5 +48,7 @@ func has(given fields) (condition, error) {
 	if !known {
 		return nil, wrongValue("has")
 	}
+	// Everybody has other private albums, so a photo in no album is not the same for everybody.
+	parser.mine = parser.mine || what == "album"
 	return func(_ context.Context, search *search) (string, error) { return find(search), nil }, nil
 }

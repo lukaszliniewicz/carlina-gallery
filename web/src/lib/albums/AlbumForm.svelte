@@ -18,8 +18,8 @@
     onclose: () => void;
   } = $props();
 
-  // Other people have other favourites and stars, so an album of these cannot be the same for everyone.
-  const personal = $derived(/"favourite":"mine"|"rating":/.test(JSON.stringify(selection ?? {})));
+  // Other people have other favourites, stars and private albums, so an album of these cannot be the same for everyone.
+  const personal = $derived(/"favourite":"mine"|"rating":|"has":"album"/.test(JSON.stringify(selection ?? {})));
   const memberships = $derived(session.current?.memberships ?? []);
   /** The library that somebody has chosen here. It stays when the page learns which one is near. */
   let picked = $state<string>();

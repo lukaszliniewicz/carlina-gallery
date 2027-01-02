@@ -65,8 +65,8 @@ const selections = {
   type: (value) => ({ type: value }),
   library: (value) => ({ library: value }),
   words: (value) => ({ words: value }),
-  /** A part of the name of the file */
-  name: (value) => ({ name: value }),
+  /** A part of the name of the file. Words with a space between them belong together. */
+  name: (value) => ({ name: value.includes(' ') ? `"${value}"` : value }),
   has: (value) => ({ has: value }),
   /** What a photo shows, in the words of a person */
   meaning: (value) => ({ meaning: value, best }),
@@ -234,7 +234,7 @@ export function absenceOf(condition: Condition): string | undefined {
 function nameOfPlain(kind: Kind, value: string): string | undefined {
   if (kind === 'is') return t.search.named[value as Named];
   if (kind === 'has') return t.search.present[value as Thing];
-  if (kind === 'name') return t.search.inFileName(value);
+  if (kind === 'name') return t.search.inFileName(value.replaceAll('"', ''));
   if (kind === 'area') return t.search.area;
   if (kind === 'like') return t.search.similar;
   if (kind === 'meaning') return t.search.showing(value);

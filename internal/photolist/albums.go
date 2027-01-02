@@ -238,7 +238,7 @@ func CheckSmartAlbum(ctx context.Context, transaction pgx.Tx, userID, library, t
 		return InputError("an album cannot have photos from the trash")
 	}
 	if selection.mine && !private {
-		return InputError("an album for the library cannot depend on your own favourites or stars")
+		return InputError("an album for the library cannot depend on your own favourites, stars or albums")
 	}
 	search, err := newSearch(ctx, transaction, &Repository{}, userID, Selection{})
 	if err != nil {
